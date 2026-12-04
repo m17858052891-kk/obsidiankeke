@@ -1,0 +1,1812 @@
+                                                  Tree Sampling for Reinforcement Learning in
+                                                    Automated Algorithm Design with LLMs
+
+
+                                                      Rui Zhang1 , Ping Guo2∗, Liyong Lin3 , Zhichao Lu1 , Qingfu Zhang1
+                                                           1
+                                                             Department of Computer Science, City University of Hong Kong
+                                                                       2
+                                                                         Hong Kong Yuwin Technology Co., Ltd
+                                                                    3
+                                                                      Contemporary Amperex Technology Limited
+
+
+
+
+arXiv:2611.39893v1 [cs.AI] 29 Nov 2026
+                                                           rui.zhang.cs@my.cityu.edu.hk, pingguo@yuyi-hk.com,
+                                                      llin5@e.ntu.edu.sg, {zhichao.lu, qingfu.zhang}@cityu.edu.hk
+
+
+
+                                                                                            Abstract
+                                                    Large Language Model-based Automated Algorithm Design (LLM-AAD) has
+                                                    shown promising results across diverse domains by coupling LLMs with iterative
+                                                    search. Recent efforts have begun to combine this paradigm with reinforcement
+                                                    learning (RL), using reward feedback from algorithm evaluators to update the LLM
+                                                    and better guide subsequent algorithm generation. However, these methods still rely
+                                                    primarily on outcome-level supervision. As a result, intermediate ideas and plans re-
+                                                    ceive no direct credit, even though they guide the direction of algorithm design. We
+                                                    introduce Algorithm Tree Policy Optimization (ATPO), a reinforcement learning
+                                                    method that can be integrated into the algorithm-generation stage of existing LLM-
+                                                    based automated algorithm design methods. ATPO employs tree-based sampling
+                                                    to expand each idea into multiple executable code implementations, using their
+                                                    evaluation outcomes to estimate idea-level quality and provide structured credit
+                                                    at both the idea and code levels. Experiments integrating ATPO with FunSearch,
+                                                    EoH, and OpenEvolve demonstrate improvements over their original counterparts.
+                                                    The learned policy also transfers to held-out problem instances and alternative
+                                                    search methods, suggesting its potential to generalize within the same AAD task.
+                                                    Source code is available at https://github.com/RayZhhh/atpo-aad.
+
+
+                                         1     Introduction
+                                         The emerging field of Large Language Model-based Automated Algorithm Design (LLM-AAD) has
+                                         attracted growing attention for its potential to generate expert-level algorithms [14, 20]. Within this
+                                         field, a prevailing paradigm couples LLMs with iterative search: the LLM serves as a generator that
+                                         proposes candidate algorithms, while the search procedure evaluates, selects, and feeds them back to
+                                         guide the next round of generation [12, 20, 19]. This paradigm has led to notable advances across a
+                                         spectrum of algorithmic development tasks, including machine learning [17, 15, 31, 2], combinatorial
+                                         optimization [12, 33], and scientific discovery [20, 16, 25, 19].
+                                         Despite these advances, most existing LLM-AAD approaches rely on off-the-shelf LLMs, which
+                                         pose two key limitations: ❶ improvements come entirely from better prompts and better outer-loop
+                                         search, while the generator itself remains untouched; and ❷ these LLMs are not trained to generate
+                                         reusable algorithmic ideas or to improve from evaluator feedback collected online. Recent efforts
+                                         like EvoTune [26], CALM [7], and ThetaEvolve [29] extend algorithm search with online policy
+                                         optimization, using raw trajectories generated during the search to provide evaluator feedback to
+                                         improve the LLM. Figure 1(a) provides a conceptual overview of this paradigm: the search process
+                                         continually generates and evaluates candidate algorithms, while the resulting rollout data is used
+                                             ∗ Corresponding author.
+
+
+
+                                         40th Conference on Neural Information Processing Systems (NeurIPS 2026).
+                                                                          c
+
+
+
+
+           (a) Search + Online Policy Optimization          (b) Linear Rollout in Existing Methods                 (c) Tree-Based Rollout (Ours)
+                            Population
+                            (Database)
+                                                            Prompt                        ...                                                    Hi
+                                                            Idea/Plan                                                                                 gh
+                                            Rollout                                                                                                      er
+                                                                                                         Idea- and code-level                          ide-sco
+                                                            Code                                           credit assignment                                a rin
+                                                  LLM                                                                                                               g
+
+
+
+
+     Register algorithms
+                             Select and
+                           create prompt
+                                            Generate
+                                           algorithms
+                                                        Outcome-level
+                                                         supervision                      ...                                           ...
+                                                                                                                                        Hi g
+                              Rollout                                     A"#$%
+                                                                           !           A"#$%
+                                                                                        &        A"#$%
+                                                                                                  '      Generate multiple      A($%)
+                                                                                                                                 !          he                          A($%)
+                                                                                                                                                                         *
+                                                                                                                                               r
+                                           Evaluate     Generate one                                          codes                          co -sco
+                                                        code per idea                                                                          de rin
+                                                                                                                                                      g
+
+                               Train                                                      ...                            ...                                ...
+                                                                          A"#$%
+                                                                           !           A"#$%
+                                                                                        &        A"#$%
+                                                                                                  '                   A"#$%
+                                                                                                                       !,!          A"#$%
+                                                                                                                                     !,'                A"#$%
+                                                                                                                                                         *,!                A"#$%
+                                                                                                                                                                             *,'
+
+
+       Figure 1: Overview of the LLM-AAD framework with online policy optimization and comparison
+       of rollout structures. (a) The search framework repeatedly selects existing algorithms to construct
+       prompts that guide the generation of new algorithms, while evaluator feedback from the online rollout
+       is used to optimize the policy. (b) Existing methods follow a linear rollout, with each sampled
+       trajectory containing one idea/plan and one code candidate. The training signal is derived solely
+       from the evaluation of the final code candidate. (c) Our tree-based rollout branches each prompt
+       into multiple ideas and each idea into multiple code implementations, enabling idea-level potential
+Reward      0.2      0.8
+       estimation  from  multiple0.4implementations andReward
+                                                        separate0.3training0.4
+                                                                            signals 0.8
+                                                                                    for ideas0.1
+                                                                                              and code.
+
+
+     to update the policy and guide subsequent generations. However, these attempts supervise the
+     generator only at the outcome-level: the reward depends solely on the algorithm’s performance,
+     while the intermediate reasoning traces, such as ideas and proposed solution plans, receive no direct
+     credit. More critically, ideas and plans occupy a central role in algorithm design: they determine
+     the conceptual direction of search and govern which regions of the solution space are explored [28].
+     Consequently, the explicit rewarding of ideas and plans is crucial, but its reliable estimation demands
+     a specialized rollout structure that existing methods do not support.
+     As illustrated in Figure 1(b), existing methods adopt a linear rollout: each sampled idea is expanded
+     into a single code implementation. However, algorithm design inherently demands broad exploration,
+     as a single conceptual idea can be instantiated in vastly different ways through different implemen-
+     tations and hyperparameter settings. In a linear rollout, a single code implementation yields an
+     unreliable proxy for the underlying idea’s true potential. For example, a promising idea may receive
+     a severely degraded reward due to a trivial coding error or an unfortunate hyperparameter choice. To
+     address this, we use a tree-structured rollout that expands each idea into multiple executable code
+     candidates. As illustrated Figure 1(c), the tree-structured rollout expands each idea into multiple
+     executable code candidates, so that its achievable implementation potential can be estimated more
+     reliably from the performance of multiple code implementations.
+     In this paper, we propose Algorithm Tree Policy Optimization (ATPO), a reinforcement learning
+     method that can be integrated into the algorithm generation stage of existing LLM-AAD search
+     frameworks. As illustrated in Figure 2, once a prompt has been constructed by the search framework,
+     ATPO performs tree-based, two-level exploration by sampling multiple ideas under each prompt
+     and multiple code implementations under each idea. Code leaves are evaluated by the task evaluator
+     and scored, and then aggregated upward to estimate an idea-level potential score. ATPO performs a
+     two-level advantage estimation: At the idea level, advantages are computed across idea segments
+     under the same prompt, rewarding conceptual directions that consistently yield better algorithms. At
+     the code level, advantages are computed independently across code segments under the same idea,
+     rewarding implementations that effectively instantiate it. Empirically, integrating ATPO with three
+     representative search frameworks can improve performance relative to their original counterparts,
+     and the learned policy generalizes to unseen problem instances and alternative search methods. Our
+     main contributions are summarized as follows:
+
+     • We propose ATPO, a reinforcement learning method for automated algorithm design that performs
+       two-level advantage estimation across ideas generated under the same prompt and across code
+       implementations of the same idea. These two signals jointly guide policy optimization at the idea
+       and code levels using feedback from code evaluation.
+     • ATPO can be integrated into existing LLM-AAD search frameworks. In this work, we instantiate it
+       with three representative methods: FunSearch [20], EoH [12], and AlphaEvolve [19]. The policy
+
+
+                                                                                   2
+    learns from evaluator feedback collected during search, and the updated policy generates candidate
+    programs for subsequent search iterations.
+• We evaluate ATPO on three algorithm-design benchmarks (Admissible Set Problem, Online Bin
+  Packing, and Traveling Salesman Problem) and demonstrate improvements over their original
+  counterparts. We further demonstrate the learned policy’s transfer to held-out problem instances
+  and alternative search methods within the same task.
+
+
+2     Preliminary
+
+2.1    LLM-Based Automated Algorithm Design
+
+LLM-based automated algorithm design (LLM-AAD) aims to synthesize a high-performing algorithm
+implementation for a target task. Concretely, the goal is to produce a program f that maximizes the
+expected reward Ex∼D [r(f, x)] over a distribution D of problem instances, where r is a task-specific
+reward function that assigns a scalar score to program f on instance x.
+
+Search Framework. Methods in this area integrate an LLM into an iterative search framework [20,
+12, 33, 32, 37, 1, 10, 35]. As illustrated in Figure 2(a), the search method maintains a population
+(or archive) P of discovered programs together with their evaluation scores. At each iteration, the
+controller selects a subset of programs from P using selection strategies and combines them with
+the task description to form a prompt p. The LLM generates one or more new candidate programs
+conditioned on p. Each candidate is executed, evaluated by r, and registered back into P according
+to the search method’s update rule.
+Representative search frameworks mainly differ in how they organize the population and construct
+prompts. FunSearch [20] uses a multi-island database to preserve diversity. EoH [12] introduces
+evolutionary operators that generate both high-level ideas and their code implementations. AlphaE-
+volve [19] further strengthens population management with finer prompt construction and niche-based
+diversity control.
+
+2.2    Tree-Based Rollout for Reinforcement Learning
+
+Recent work has explored tree-based rollouts for reinforcement learning in LLM post-training to
+address sparse and delayed rewards and improve exploration [34, 5, 8, 4, 11, 9, 3]. Rather than
+treating each sampled completion as an independent chain, these methods organize rollouts into
+trees so that promising prefixes can be expanded and reused, yielding more informative intermediate
+supervision. Existing approaches instantiate this idea at different granularities, such as reasoning
+traces [34, 5], agent steps [8], or response segments [4, 11]. This line of work suggests that the key
+choice is not only whether to branch, but also which unit should receive credit.
+ATPO adapts this perspective to LLM-AAD, where the natural semantic units are the idea/plan
+and the resulting code implementation. It therefore explores multiple ideas under the same prompt
+and multiple implementations of the same idea, and assigns separate training signals to these two
+segments. Unlike methods that partition responses into generic steps or fixed-length segments, our
+segmentation follows the semantic structure of algorithm generation. This design estimates each
+idea’s potential from multiple code implementations, providing a more reliable basis for assigning
+credit to intermediate ideas during online policy optimization within an LLM-AAD search loop.
+
+
+3     Method
+
+In this section, we introduce ATPO, a reinforcement learning method that can be integrated into the
+algorithm generation stage of existing LLM-AAD search frameworks. Figure 2 summarizes the full
+pipeline. Built on top of existing search backbones such as FunSearch, EoH, and AlphaEvolve [20,
+12, 19], ATPO keeps the search loop intact while using the resulting trajectories to optimize the LLM
+policy. The remainder of this section covers the algorithm’s design, including the tree-structured
+rollout procedure, the segment-level advantage estimation, and the policy update. Engineering details
+are provided in Appendix A.
+
+
+                                                   3
+            (a) Search Frameworks (e.g., FunSearch/AlphaEvolve)                                                      (b) Tree-Based Rollout for Algorithm Generation
+                                            Selection and prompting              Prompt buffer           Rollout
+            Database (#iter=k)                                                                         GPU workers           ### Task description                                           Prompt
+                                                       ··                                                                    Design a function to score unvisited nodes
+                                 ···                        # System msg                                                                                                                    Idea/Plan
+                                                                                                                             in a TSP tour. Please generate a better
+                                                       ··                                 ···
+                           Update                           # Task desc                                                ···   algorithm inspired by </> and </>.                             Code
+
+
+ Register
+                       (#iter=k+1)            Prob.         # Examples
+                                  ··                                                      ···
+                                                  Score                                                                             Explore multiple ideas for each prompt
+                                                                                 Replay buffer
+
+                  High-quality prompts                                                                                              Score: 0.62                                       Score: 0.88
+                                                  (d) Policy Update                                           ### Idea and plan                               ### Idea and plan
+                                                                                                              Prioritize the node with the
+                                                                                                              highest regret value. Plan:
+                                                                                                                                                     ...      Apply a weighted combination for
+                                                                                                                                                              local distance and long-term
+     Tree 0                          Create                                     Policy                        (1) ... (2) ... (3) ...                         destination-oriented costs.
+                  ..
+                                batch data                                      update                                                       Try different code
+             ..          ..                                                                                                                  implementations
+                                       Prompt tokens         Idea tokens         Code tokens
+
+             (c) Idea-Level and Code-Level Advantage Estimation                                       ### Code
+                                                                                                               Score: 0.6
+                                                                                                                             ### Code
+                                                                                                                                      Score: -0.5
+                                                                                                                                                        ### Code
+                                                                                                                                                                    Score: 0.9
+                                                                                                                                                                                   ### Code
+                                                                                                                                                                                               Score: 0.5
+
+   Code Idea score Aggr.                              Idea/plan group (prompt index: 𝑖)               l=local_regret         g=global_regret            d=dest_cost                d=dest_cost
+   score aggregation weight                                                                           d=local_distance       d=local_distance           l=local_distance           l=local_distance
+
+                      1.0                                                 ...                         return l-d             return g-d                 return 0.1*d+0.9*l         return 0.5*d+0.5*l
+
+
+
+
+                                                                                                      Feasible
+                                                                          ...
+                                                                                                      Score         0.6              -0.5                         0.9                        0.5
+                                        0             Code group 1              Code group 𝑛
+
+
+Figure 2: Overall pipeline integrating ATPO into an LLM-AAD search framework. (a) Existing
+LLM-AAD search methods, such as FunSearch and AlphaEvolve, maintain an evolving population
+of candidate programs, iteratively select promising algorithms to construct prompts, request LLMs
+to generate new algorithms, and update the population for future exploration. (b) For each selected
+prompt, we perform a tree-structured rollout: we first generate multiple idea candidates and then
+expand each idea into multiple code implementations, which are executed and scored by the task
+evaluator. (c) Code-level scores are computed for each leaf and aggregated upward into idea-level
+scores. We estimate idea-level advantages by comparing ideas generated under the same prompt, and
+code-level advantages by comparing implementations of the same idea. (d) The resulting prompt,
+idea, and code tokens are assembled into training batches for policy optimization. Valid algorithms
+and breakthrough prompts are registered in the population and the replay buffer, respectively.
+
+
+3.1               Tree-Based Sampling
+
+At training step t, the controller selects a batch of prompts {pi }Bi=1 . Each prompt contains the task
+description, along with the search context inherited from the underlying search method, such as
+previously discovered programs and their metadata. As shown in Figure 2(b), each selected prompt is
+expanded into a two-level rollout tree rather than a single linear completion. Given a selected prompt
+pi , the policy samples NI idea candidates,
+                                                                                                  idea            idea
+                                                                                                 zi,1  , . . . , zi,NI
+                                                                                                                       ,
+where each idea is a natural-language plan for improving the target algorithm. Conditioned on the
+prompt and one sampled idea, the policy then samples NC code candidates,
+                                                                                                 code             code
+                                                                                                zi,j,1 , . . . , zi,j,N C
+                                                                                                                          ,
+which instantiate idea j into executable programs. Each leaf trajectory can therefore be written as
+                                                    idea code
+                                                                
+                                     τi,j,k = pi , zi,j , zi,j,k .
+Concretely, each leaf trajectory is associated with two grouping identifiers: a prompt identifier that
+links all leaves generated from the same prompt, and an idea identifier that links all code candidates
+derived from the same idea. These identifiers are used later for advantage estimation. In practice, the
+tree is built in two phases: each idea and an initial code candidate are generated jointly in a single
+forward pass. The remaining NC − 1 code candidates per idea are then generated by conditioning on
+the same prompt–idea context.
+The rollout is robust to invalid generations. If a generated sequence does not conform to the prescribed
+output format, it cannot be parsed into valid idea and code nodes and is treated as an invalid sequence.
+Such sequences are still kept in the batch because they provide direct supervision of the current
+policy’s failure modes. Due to the space limit, readers are referred to Appendix A.1 for more details.
+
+
+                                                                                                              4
+3.2   Code-Level Evaluation and Idea-Level Aggregation
+
+For each leaf node (code node), we extract the program within it and submit it to the task evaluator to
+obtain its score. The raw score si,j,k is assigned as
+                     
+                     −1      parse failure (missing format markers or extraction error),
+             si,j,k = −0.5 runtime error or non-finite evaluator output,
+                     
+                       reval valid execution,
+where reval ∈ [0, 1] is the task evaluator’s output, normalized relative to a reference baseline and a
+performance bound. The task-specific normalization is described in Appendix C.4.
+As illustrated in Figure 2(c), after evaluating the code leaves, we aggregate their scores upward to
+the corresponding parent idea nodes, thereby constructing idea-level supervision from code-level
+outcomes. In algorithm design, an idea’s value lies in its achievable potential when instantiated by
+executable implementations, not in the average quality of its implementations. We therefore weight
+higher-scoring child codes more heavily when forming the idea-level score, rather than averaging all
+siblings uniformly. We then aggregate code-level scores into an idea-level score. For idea node (i, j),
+let Vi,j be the set of valid child codes, and let TopK(Vi,j ) denote the top-K scores in that set. The
+idea score is computed by a temperature-controlled softmax aggregation,
+                                    X               exp(si,j,k /τ )
+                        qi,j =              P                                 si,j,k .
+                                               k ∈TopK(Vi,j ) exp(si,j,k /τ )
+                                                ′                       ′
+                              k∈TopK(Vi,j )
+
+This top-K aggregation reduces the influence of weak implementations while still preserving infor-
+mation from multiple strong descendants.
+
+3.3   Two-Level Credit Assignment with GRPO
+
+ATPO optimizes the policy at two levels: the idea-level objective encourages generating higher-
+scoring algorithmic ideas/plans, while the code-level objective encourages exploring higher-reward
+implementations for each given idea/plan. The two group-relative normalization groups below
+formalize this two-level credit assignment. This two-level grouping follows the prompt-level and
+idea-level organization shown in Figure 2(c).
+We therefore compute two separate group-relative advantages. The idea advantage compares dif-
+ferent ideas generated under the same prompt, while the code advantage compares different code
+implementations generated under the same idea. Let
+                            Gi = {τi,j,k }j,k           and      Hi,j = {τi,j,k }k
+                                                                  idea              code
+denote the prompt-level and idea-level groups, respectively. Let Ri,j,k = qi,j and Ri,j,k = si,j,k be
+the idea-level and code-level returns. We compute
+                                   idea
+                                  Ri,j,k − µidea
+                                            i
+                                                                          code
+                                                                         Ri,j,k − µcode
+                                                                                   i,j
+                       Aidea
+                        i,j,k =                     ,         Acode
+                                                               i,j,k =                     ,
+                                    σiidea + ϵ                               code + ϵ
+                                                                            σi,j
+where (µidea
+        i    , σiidea ) are computed over Gi , and (µcode   code
+                                                     i,j , σi,j ) are computed over Hi,j .
+Let πθ be the current policy, πθold the behavior policy used to collect trajectories, and yi,j,k,t the t-th
+generated token in trajectory τi,j,k . Following GRPO [22], we define the token-wise importance ratio
+                                                 πθ (yi,j,k,t | pi , yi,j,k,<t )
+                               ri,j,k,t (θ) =                                      .
+                                                πθold (yi,j,k,t | pi , yi,j,k,<t )
+
+Weighted Broadcast Advantage. The first variant collapses the two group-relative signals into a
+single scalar advantage,
+                         Aweighted
+                           i,j,k   = αAidea                code
+                                         i,j,k + (1 − α)Ai,j,k ,
+where α ∈ (0, 1) balances achievable potential at the idea level against implementation quality at the
+code level. This mixed scalar is then broadcast to all valid response tokens of trajectory τi,j,k :
+                            Âweighted
+                              i,j,k,t  = Aweighted
+                                          i,j,k    ,             t = 1, . . . , Ti,j,k ,
+
+
+                                                         5
+where Ti,j,k is the total number of generated tokens in τi,j,k . The same weighted combination is
+applied to the returns. The actor is optimized with the standard PPO-style clipped objective
+                                         "        Ti,j,k
+                    weighted                 1 X              
+                  LATPO (θ) = Eτi,j,k                    min ri,j,k,t (θ)Âweighted
+                                                                            i,j,k,t ,
+                                           Ti,j,k t=1
+                                                                                         #
+                                                                                       
+                                                                              weighted
+                                          clip(ri,j,k,t (θ), 1 − ε, 1 + ε) Âi,j,k,t      .
+
+
+Segment-Differentiated Advantage. The second variant keeps the two signals separate and assigns
+them to different response segments, following the same segment-wise credit-allocation intuition as
+SPO. Let ei,j,k denote the boundary between the idea and code segments, i.e., the first code token
+position in the response. We define
+                           midea
+                            i,j,k,t = I[t < ei,j,k ],       mcode
+                                                             i,j,k,t = I[t ≥ ei,j,k ],
+
+so that idea tokens and code tokens are activated by disjoint masks. The token-level training signal is
+then
+                               Âdiff         idea      idea        code     code
+                                 i,j,k,t = mi,j,k,t Ai,j,k + mi,j,k,t Ai,j,k .
+Thus, idea tokens are optimized only with the inter-idea comparison signal, while code tokens are
+optimized only with the within-idea comparison signal. In practice, if an idea has only one sampled
+code implementation, we set Acode
+                                i,j,k = 0 because no within-idea comparison is available. The resulting
+objective can be written in a segment-wise form analogous to the SPO [4] policy-gradient objective:
+                                   "                         Ti,j,k
+               diff                     1         X           X                   
+             LATPO (θ) = Eτi,j,k                                    msi,j,k,t min ri,j,k,t (θ)Asi,j,k ,
+                                     Ti,j,k
+                                            s∈{idea,code} t=1
+                                                                                 #
+                                                                               
+                                                                           s
+                                    clip(ri,j,k,t (θ), 1 − ε, 1 + ε) Ai,j,k ,
+
+where Aidea         code
+         i,j,k and Ai,j,k are the idea-level and code-level normalized advantages, respectively. In
+other words, the loss is decomposed over two semantic segments rather than being driven by a single
+trajectory-wide scalar.
+When a reference policy is used, we optionally add a KL regularizer to either variant, yielding
+                                                                                                             
+                                            Ti,j,k
+              variant                  1     X
+Lactor (θ) = LATPO (θ) − β Eτi,j,k                DKL (πθ (· | pi , yi,j,k,<t ) ∥ πref (· | pi , yi,j,k,<t )) .
+                                     Ti,j,k t=1
+
+This objective directly encourages the policy to generate ideas with higher achievable implementation
+potential given a prompt, and high-quality implementations given an idea, ultimately maximizing
+the evaluator reward. As a result, both the weighted-broadcast and segment-differentiated variants
+optimize the same two-level training objective, and we compare their empirical performance in the
+ablation study (Section 4.3).
+
+3.4   Register: Writing Back to Search Framework and Replay
+
+After each training step, all valid programs are written back into the search method, which applies its
+own population-management rule. In FunSearch, for instance, each new program is inserted into the
+island of its parent candidate.
+Separately, we maintain a replay buffer of breakthrough prompts, namely prompt contexts that
+produce a new historical best score. As shown in Figure 2(a,d), this buffer complements the main
+search population by storing useful prompt contexts rather than only good programs. When the
+search stagnates, the controller can temporarily switch from the standard prompt selector to this
+buffer, revisiting prompt contexts that are responsible for earlier progress. Each replayed prompt has
+a finite lifetime controlled by a usage budget Umax . In all experiments, we set Umax = 1, so each
+stored prompt is replayed at most once. Due to the space limit, further implementation details are
+demonstrated in Appendix A.2.
+
+
+                                                        6
+4     Experiments
+In this section, we investigate whether ATPO can improve the performance of LLM-AAD along the
+following two dimensions:
+
+• RQ1: Does integrating ATPO into existing LLM-AAD search frameworks improve search perfor-
+  mance under a fixed evaluation budget? Specifically, can online policy optimization use evaluator
+  feedback to guide the LLM toward higher-quality algorithms, as reflected by a lower final average
+  relative gap, across different search frameworks?
+• RQ2: Does the policy learned with ATPO generalize beyond its training setting? We test whether
+  an ATPO-trained model remains effective when combined with a different search method or applied
+  to held-out problem instances, without additional task-specific fine-tuning.
+
+AAD Tasks. We evaluate ATPO on three widely used AAD benchmarks spanning constrained set
+construction, online decision making, and constructive routing: Admissible Set Problem (ASP) [20],
+Online Bin Packing (OBP) [21], and constructive Traveling Salesman Problem (TSP) [18]. These eval-
+uators are adapted from the LLM4AD platform [13]. Due to space limitations, the task descriptions,
+seed algorithms, and reward formulations are detailed in Appendix C.
+
+Experimental Settings. We integrate ATPO with three representative LLM-AAD methods, Fun-
+Search [20], EoH [12], and OpenEvolve [23] (which is an open-source implementation of AlphaE-
+volve [19]). We use Qwen2.5-1.5B-Instruct [27, 30] and Qwen2.5-7B-Instruct [27, 30] as the base
+models, hereafter abbreviated as Qwen2.5-1.5B and Qwen2.5-7B, respectively. Each LLM is fine-
+tuned with LoRA [6], with rank 32 and an alpha parameter of 16. We perform online RL directly from
+the instruction-tuned models without a preceding SFT stage or an external SFT dataset. Supervision
+comes solely from evaluator feedback on generated code. For ATPO, we set NI = NC = 4 for
+tree-structured rollout and K = 2 for idea scoring. The standard GRPO baseline uses a group size of
+16, matching the NI NC = 16 code candidates per prompt in ATPO. Both methods use the same total
+budget of 20,000 evaluated algorithms. This comparison aligns candidate counts and evaluator calls,
+rather than wall-clock time or total compute. Our ATPO-AAD training framework is implemented
+based on the verl library [24]. The experiments are executed on a GPU server equipped with eight
+NVIDIA H20 GPUs. Qwen2.5-1.5B is trained on a single GPU, while Qwen2.5-7B is trained on two
+GPUs for acceleration.
+
+Table 1: Performance comparison of the top-5 algorithms for ASP, OBP, and TSP. Results are reported
+as mean ± standard deviation of the average relative gap (%, lower is better) over three independent
+runs. The best mean result for each setting is highlighted in bold.
+                                      ASP                             OBP                   TSP
+    Method
+                        Qwen2.5-1.5B        Qwen2.5-7B   Qwen2.5-1.5B       Qwen2.5-7B   Qwen2.5-7B
+    FunSearch             7.43±0.24         6.91±0.53     0.57±0.02         0.58±0.02    11.31±0.12
+    FunSearch + GRPO      7.59±0.34         6.37±0.19     0.75±0.03         0.51±0.02    13.41±0.15
+    FunSearch + ATPO      6.17±0.96         6.21±0.28     0.62±0.02         0.51±0.02    7.90±0.12
+    EoH                   6.33±0.40         6.75±0.27     0.91±0.05         0.84±0.13    12.93±0.19
+    EoH + GRPO            6.31±0.44         7.35±0.23     0.88±0.13         0.79±0.13    8.89±0.96
+    EoH + ATPO            6.29±0.16         6.51±0.26     0.69±0.04         0.73±0.08     9.05±2.00
+    OpenEvolve            6.79±0.16         7.19±0.16     0.79±0.02         0.73±0.08    13.23±0.03
+    OpenEvolve + GRPO     7.25±0.21         6.39±0.35     0.56±0.02         0.59±0.02    14.52±0.03
+    OpenEvolve + ATPO     6.27±0.45         5.97±0.58     0.54±0.02         0.55±0.02    8.35±0.14
+
+
+
+4.1    Search Performance with ATPO
+
+To address RQ1, we compare three configurations of each search method on ASP, OBP, and TSP: the
+baseline method alone, the method combined with standard GRPO, and the method combined with
+ATPO. We only use Qwen2.5-7B on TSP, as Qwen2.5-1.5B does not reliably generate high-quality
+algorithms in our tested settings. The total evaluation budget for these three problems is 20,000. We
+perform three independent runs for each method to account for experimental biases.
+
+
+                                                   7
+                             0.040                                  EoH Base Model                            OpenEvolve Base Model
+                                                                    EoH Trained Model                         OpenEvolve Trained Model
+
+
+
+
+Average Relative Gap ( ↓ )
+                             0.035
+                             0.030
+                             0.025
+                             0.020
+                             0.015
+                             0.010
+                                     200 400 600 800 1000 1200 1400 1600 1800 2000 200 400 600 800 1000 1200 1400 1600 1800 2000
+                                                 #Evaluated Algorithms                         #Evaluated Algorithms
+
+Figure 3: Convergence curve comparison on the performance of top-10 algorithms obtained by EoH
+and OpenEvolve with different LLM settings. The y-axis reports the average relative gap on the
+held-out OBP instances, with lower being better. The curve indicates the mean average relative gap
+over three independent runs, while the shaded regions indicate the standard deviation.
+
+
+Results. Table 1 reports results for Qwen2.5-1.5B and Qwen2.5-7B on ASP and OBP, and for
+Qwen2.5-7B on TSP. We make four observations:
+
+• Compared with the corresponding base search methods, ATPO reduces the average relative gap
+  in most settings, with particularly large reductions on TSP. An exception is FunSearch with
+  Qwen2.5-1.5B on OBP, where ATPO performs slightly worse than the base method.
+• Compared with standard GRPO under the matched evaluation budget, ATPO achieves a lower
+  average relative gap in most settings across the three tasks. It is slightly worse than GRPO with
+  EoH on TSP, while FunSearch with Qwen2.5-7B on OBP yields the same gap at the reported
+  precision. We discuss these exceptions and possible explanations in Appendix B.2.
+• Reinforcement learning does not always improve search performance, as GRPO underperforms the
+  corresponding base search methods in several settings. One possible explanation is that feedback
+  from individual implementations may misrepresent idea quality and steer subsequent search toward
+  less productive directions.
+• Both Qwen2.5-1.5B and Qwen2.5-7B achieve comparable performance on ASP and OBP. Despite
+  having fewer parameters, Qwen2.5-1.5B can outperform Qwen2.5-7B in some settings. This
+  suggests that larger model size does not necessarily lead to better search performance. Similar
+  observations have also been reported in prior work [12, 36].
+
+These results suggest that ATPO can improve search efficiency. A possible reason is that the training
+signal encourages the model to explore more valuable ideas within the current search context, which
+in turn guides the search toward more promising directions and helps discover better algorithms
+within the same evaluation budget.
+
+Table 2: Average relative gap of the top-5 algorithms on held-out TSP instances using Qwen2.5-7B
+(%, lower is better). Results are reported as mean ± standard deviation over three independent runs.
+The best mean within each search method is in bold.
+                 Model                     FunSearch       EoH        OpenEvolve
+                                            Base model               10.21±0.79         15.20±0.18   14.84±0.06
+                                            GRPO-trained model       16.11±0.04         13.31±0.07   15.94±0.15
+                                            ATPO-trained model       9.82±0.85          11.26±2.84   13.02±0.09
+
+
+4.2                           Generalization Across Search Methods and Problem Instances
+
+To address RQ2, we evaluate whether a model trained with ATPO generalizes to different search
+methods and to held-out problem instances. Specifically, the GRPO-trained and ATPO-trained models
+
+
+                                                                                 8
+                                                                                                                      1.8
+                     1.8                                                                                              1.6
+                     1.6                                                                                              1.4
+
+
+
+
+Mean Reward on ASP                                                                               Mean Reward on OBP
+                     1.4                                                                                              1.2
+                                                                                                                      1.0
+                     1.2
+                                                                                                                      0.8
+                     1.0
+                                                                  Sampling (w/o Search)                               0.6
+                                                                  FunSearch
+                     0.8                                          EoH                                                 0.4
+                                                                  OpenEvolve                                                                                 FunSearch (NI = 4, NC = 4)
+                                                                  FunSearch (Seg Diff Adv)                            0.2
+                     0.6                                          FunSearch (w/o Train)                                                                      FunSearch (NI = 2, NC = 2)
+                             0       200      400           600          800                                                0   250   500   750   1,000     1,250   1,500    1,750
+                                              Training Step                                                                                 Training Step
+                           (a) Mean reward on ASP over training steps.                                                  (b) Mean reward on OBP over training steps.
+Figure 4: Ablation study results. For both figures, the y-axis reports the mean of idea- and code-level
+scores averaged over the rollout batch. (a) Mean reward on ASP during training across different
+search methods and credit-assignment variants. (b) Mean reward on OBP during training comparing
+two tree size configurations (NI × NC ).
+
+
+are the Qwen2.5-7B models obtained in RQ1 under the FunSearch+GRPO and FunSearch+ATPO
+settings, respectively. We deploy these trained models directly on TSP without any further fine-tuning,
+using all three search methods. Each run uses an evaluation budget of 2,000. Table 2 reports the
+top-5 scores on held-out problem instances generated from a different random seed, covering all three
+search methods paired with the base model, the GRPO-trained model, and the ATPO-trained model.
+We find that the ATPO-trained model consistently outperforms both the base model and the GRPO-
+trained model on these held-out TSP problem instances across all three search methods. This suggests
+that ATPO improves the generalization of algorithmic reasoning by assigning more reliable credit to
+promising ideas, thereby reducing the tendency to over-credit implementation-specific behaviors that
+happen to work on a particular set of sampled problem instances.
+Figure 3 further illustrates this transferability on OBP. Here, we use Qwen2.5-1.5B trained with
+FunSearch+ATPO and deploy it with EoH and OpenEvolve. We test these methods on OBP instances
+sampled from a different random seed. In both cases, the ATPO-trained model converges faster and
+reaches a lower average relative gap than the corresponding base model, suggesting that the learned
+policy transfers both across search methods on the same task and to different problem instances.
+Taken together, these results show that a model trained with ATPO on one search method can
+generalize to different search methods and to unseen problem instances of the same task.
+
+4.3                         Ablation Study
+
+Effect of Search and Training. We study the contributions of search and online policy training
+on ASP using Qwen2.5-1.5B. We evaluate six settings. Three integrate ATPO with FunSearch,
+EoH, and OpenEvolve, respectively. The remaining settings use policy training through sampling
+without search, FunSearch without policy updates, and FunSearch with the segment-differentiated
+advantage variant. Figure 4(a) reports the reward curves for these settings, from which we draw three
+observations.
+
+• First, removing search (Sampling (w/o search)) substantially slows reward improvement. As
+  the population evolves, search framework constructs prompts from different candidate programs,
+  potentially increasing the diversity of the resulting rollout data. Without search, the model trains on
+  a fixed prompt, which may limit rollout diversity and contribute to slower reward improvement.
+• Second, search without policy updates (FunSearch (w/o train)) yields initial reward gains but
+  plateaus later. With ATPO, rewards continue to improve beyond this plateau, indicating that online
+  policy updates help the generator learn more effectively from the collected rollouts.
+• Third, the two credit-assignment variants introduced in Section 3 produce reward curves that
+  converge to comparable levels. Specifically, weighted-broadcast advantage (FunSearch) and
+  segment-differentiated advantage (FunSearch (Seg Diff Adv)) lead to similar final performance.
+  This suggests that both strategies can support effective policy learning in this setting.
+
+
+                                                                                             9
+These results suggest that search and policy training play complementary roles: search supplies
+evolving algorithmic contexts, while policy updates help the generator learn from the resulting
+evaluator feedback.
+
+Sensitivity to Tree Size. To examine how the numbers of sampled ideas and implementations per
+prompt affect learning, we compare two tree configurations on OBP: NI =4, NC =4 with a batch
+size of 2, and NI =2, NC =2 with a batch size of 4. Figure 4(b) reports the corresponding reward
+curves. The larger tree evaluates 32 programs per update step, whereas the smaller tree evaluates 16.
+As a result, the smaller tree requires roughly twice as many training steps to consume a comparable
+evaluation budget, which is why the orange curve extends to about twice the number of steps shown
+for the blue curve. Despite this difference, both configurations converge to similar final reward levels.
+The larger tree reaches that level in fewer steps, suggesting that greater within-prompt diversity, with
+more ideas and more implementations per idea, improves convergence efficiency.
+
+Table 3: Aggregation ablation on ASP with FunSearch + ATPO and Qwen2.5-1.5B. Values are mean
+± standard deviation of the relative gap (%, lower is better). The best mean is in bold.
+                         Aggregation method Average relative gap (%)
+                          Mean                            6.74±0.21
+                          Top-K                           6.17±0.96
+
+
+Effect of Idea-Score Aggregation. Our default top-K scoring estimates an idea’s potential through
+a softmax-weighted aggregation of its top-K code scores. To assess the benefit of emphasizing
+stronger implementations, we consider mean aggregation as a natural alternative, assigning equal
+weight to all child-code scores and using their arithmetic mean as the idea score. We conduct this
+ablation using FunSearch + ATPO on ASP with Qwen2.5-1.5B. As shown in Table 3, top-K achieves
+a lower mean relative gap, suggesting that emphasizing stronger implementations helps estimate an
+idea’s achievable implementation potential.
+Due to space limitations, additional experiments and analysis are provided in Appendix B.
+
+5   Conclusion
+In this paper, we introduce ATPO, a reinforcement learning method that can be integrated into
+the algorithm-generation stage of existing LLM-AAD search frameworks. ATPO uses tree-based
+sampling to explore multiple ideas under each prompt and multiple code implementations under each
+idea. It aggregates evaluator feedback to estimate each idea’s achievable implementation potential
+and assigns credit through inter-idea and within-idea comparisons, enabling the LLM to learn from
+search outcomes and better guide subsequent algorithm generation. Experiments with FunSearch,
+EoH, and OpenEvolve on ASP, OBP, and TSP show improved search performance in most settings
+under a fixed evaluation budget. The learned policy also transfers to held-out instances and alternative
+search methods within the same task.
+
+Limitations. ATPO estimates an idea’s achievable implementation potential from a finite set of
+sampled implementations. Although multiple implementations improve score stability, the estimate
+remains sensitive to implementation quality and sampling randomness. Marker-based parsing does
+not guarantee clean semantic separation, as models may place idea or implementation content in the
+wrong segment. Empirically, ATPO does not outperform the base search or GRPO in every setting.
+Our comparisons control the evaluator-call budget, but do not establish an advantage under equal
+wall-clock time, generated-token budgets, or GPU-hours. Finally, the transfer evidence is limited to
+held-out instances and alternative search frameworks within the same task.
+
+Future Work. We identify two main directions for future work. ❶ Adaptively allocate implemen-
+tation samples according to the uncertainty of idea-level estimates, balancing estimation reliability
+against evaluation cost. ❷ Better integrate ATPO with existing LLM-AAD search methods by coordi-
+nating policy updates with the search process. Since these methods were not originally designed for
+online policy training, improving the cleaning and deduplication of rollout data is a practical step
+toward this integration.
+
+
+                                                   10
+Acknowledgments and Disclosure of Funding
+This work received no specific funding. The authors declare no competing interests.
+
+References
+ [1] Pham Vu Tuan Dat, Long Doan, and Huynh Thi Thanh Binh. Hsevo: Elevating automatic
+     heuristic design with diversity-driven harmony search and genetic algorithm using llms. In
+     Proceedings of the AAAI Conference on Artificial Intelligence, volume 39, pages 26931–26938,
+     2025.
+
+ [2] Shangheng Du, Xiangchao Yan, Jinxin Shi, Zongsheng Cao, Shiyang Feng, Zichen Liang,
+     Boyuan Sun, Xu Guo, Tianshuo Peng, Yifan Zhou, et al. Mlevolve: A self-evolving framework
+     for automated machine learning algorithm discovery. arXiv preprint arXiv:2606.06473, 2026.
+
+ [3] Xidong Feng, Ziyu Wan, Muning Wen, Stephen Marcus McAleer, Ying Wen, Weinan Zhang,
+     and Jun Wang. Alphazero-like tree-search can guide large language model decoding and training.
+     arXiv preprint arXiv:2309.17179, 2023.
+
+ [4] Yiran Guo, Lijie Xu, Jie Liu, Dan Ye, and Shuang Qiu. Segment policy optimization: Ef-
+     fective segment-level credit assignment in rl for large language models. arXiv preprint
+     arXiv:2505.23564, 2025.
+
+ [5] Zhenyu Hou, Ziniu Hu, Yujiang Li, Rui Lu, Jie Tang, and Yuxiao Dong. Treerl: Llm reinforce-
+     ment learning with on-policy tree search. In Proceedings of the 63rd Annual Meeting of the
+     Association for Computational Linguistics (Volume 1: Long Papers), pages 12355–12369, 2025.
+
+ [6] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Liang
+     Wang, Weizhu Chen, et al. Lora: Low-rank adaptation of large language models. Iclr, 1(2):3,
+     2022.
+
+ [7] Ziyao Huang, Weiwei Wu, Kui Wu, Jianping Wang, and Wei-Bin Lee. Calm: Co-evolution of
+     algorithms and language model for automatic heuristic design. arXiv preprint arXiv:2505.12285,
+     2025.
+
+ [8] Yuxiang Ji, Ziyu Ma, Yong Wang, Guanhua Chen, Xiangxiang Chu, and Liaoni Wu. Tree search
+     for llm agent reinforcement learning. arXiv preprint arXiv:2509.21240, 2025.
+
+ [9] Amirhossein Kazemnejad, Milad Aghajohari, Eva Portelance, Alessandro Sordoni, Siva Reddy,
+     Aaron Courville, and Nicolas Le Roux. Vineppo: Refining credit assignment in rl training of
+     llms. arXiv preprint arXiv:2410.01679, 2024.
+
+[10] Robert Tjarko Lange, Yuki Imajuku, and Edoardo Cetin. Shinkaevolve: Towards open-ended
+     and sample-efficient program evolution. arXiv preprint arXiv:2509.19349, 2025.
+
+[11] Yizhi Li, Qingshui Gu, Zhoufutu Wen, Ziniu Li, Tianshun Xing, Shuyue Guo, Tianyu Zheng,
+     Xin Zhou, Xingwei Qu, Wangchunshu Zhou, et al. Treepo: Bridging the gap of policy
+     optimization and efficacy and inference efficiency with heuristic tree-based modeling. arXiv
+     preprint arXiv:2508.17445, 2025.
+
+[12] Fei Liu, Tong Xialiang, Mingxuan Yuan, Xi Lin, Fu Luo, Zhenkun Wang, Zhichao Lu, and
+     Qingfu Zhang. Evolution of heuristics: Towards efficient automatic algorithm design using
+     large language model. In International Conference on Machine Learning, 2024.
+
+[13] Fei Liu, Rui Zhang, Zhuoliang Xie, Rui Sun, Kai Li, Qinglong Hu, Ping Guo, Xi Lin, Xialiang
+     Tong, Mingxuan Yuan, et al. Llm4ad: A platform for algorithm design with large language
+     model. arXiv preprint arXiv:2412.17287, 2024.
+
+[14] Fei Liu, Yiming Yao, Ping Guo, Zhiyuan Yang, Xi Lin, Zhe Zhao, Xialiang Tong, Kun Mao,
+     Zhichao Lu, Zhenkun Wang, et al. A systematic survey on large language models for algorithm
+     design. ACM Computing Surveys, 58(8):1–32, 2026.
+
+
+                                               11
+[15] Chris Lu, Samuel Holt, Claudio Fanconi, Alex J Chan, Jakob Foerster, Mihaela van der Schaar,
+     and Robert T Lange. Discovering preference optimization algorithms with and for large
+     language models. Advances in Neural Information Processing Systems, 37:86528–86573, 2024.
+
+[16] Pingchuan Ma, Tsun-Hsuan Wang, Minghao Guo, Zhiqing Sun, Joshua B Tenenbaum, Daniela
+     Rus, Chuang Gan, and Wojciech Matusik. Llm and simulation as bilevel optimizers: A new
+     paradigm to advance physical scientific discovery. arXiv preprint arXiv:2405.09783, 2024.
+
+[17] Yecheng Jason Ma, William Liang, Guanzhi Wang, De-An Huang, Osbert Bastani, Dinesh
+     Jayaraman, Yuke Zhu, Jim Fan, et al. Eureka: Human-level reward design via coding large
+     language models. In International conference on learning Representations, volume 2024, pages
+     26516–26560, 2024.
+
+[18] Rajesh Matai, Surya Prakash Singh, and Murari Lal Mittal. Traveling salesman problem: an
+     overview of applications, formulations, and solution approaches. Traveling salesman problem,
+     theory and applications, 1(1):1–25, 2010.
+
+[19] Alexander Novikov, Ngân Vũ, Marvin Eisenberger, Emilien Dupont, Po-Sen Huang, Adam Zsolt
+     Wagner, Sergey Shirobokov, Borislav Kozlovskii, Francisco JR Ruiz, Abbas Mehrabian,
+     et al. Alphaevolve: A coding agent for scientific and algorithmic discovery. arXiv preprint
+     arXiv:2506.13131, 2025.
+
+[20] Bernardino Romera-Paredes, Mohammadamin Barekatain, Alexander Novikov, Matej Balog,
+     M Pawan Kumar, Emilien Dupont, Francisco JR Ruiz, Jordan S Ellenberg, Pengming Wang,
+     Omar Fawzi, et al. Mathematical discoveries from program search with large language models.
+     Nature, 625(7995):468–475, 2024.
+
+[21] Steven S Seiden. On the online bin packing problem. Journal of the ACM (JACM), 49(5):
+     640–671, 2002.
+
+[22] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang,
+     Mingchuan Zhang, YK Li, Yang Wu, et al. Deepseekmath: Pushing the limits of mathematical
+     reasoning in open language models. arXiv preprint arXiv:2402.03300, 2024.
+
+[23] Asankhaya Sharma. Openevolve: an open-source evolutionary coding agent, 2025. URL
+     https://github.com/algorithmicsuperintelligence/openevolve.
+
+[24] Guangming Sheng, Chi Zhang, Zilingfeng Ye, Xibin Wu, Wang Zhang, Ru Zhang, Yanghua
+     Peng, Haibin Lin, and Chuan Wu. Hybridflow: A flexible and efficient rlhf framework. arXiv
+     preprint arXiv: 2409.19256, 2024.
+
+[25] Parshin Shojaee, Kazem Meidani, Shashank Gupta, Amir Barati Farimani, and Chandan K
+     Reddy. Llm-sr: Scientific equation discovery via programming with large language models. In
+     International Conference on Learning Representations, 2025.
+
+[26] Anja Surina, Amin Mansouri, Lars Quaedvlieg, Amal Seddas, Maryna Viazovska, Emmanuel
+     Abbé, and Caglar Gulcehre. Algorithm discovery with llms: Evolutionary search meets
+     reinforcement learning. arXiv preprint arXiv:2504.05108, 2025.
+
+[27] Qwen Team. Qwen2.5: A party of foundation models, September 2024. URL https://
+     qwenlm.github.io/blog/qwen2.5/.
+
+[28] Evan Wang, Federico Cassano, Catherine Wu, Yunfeng Bai, Will Song, Vaskar Nath, Ziwen
+     Han, Sean Hendryx, Summer Yue, and Hugh Zhang. Planning in natural language improves llm
+     search for code generation. In International Conference on Learning Representations, 2024.
+
+[29] Yiping Wang, Shao-Rong Su, Zhiyuan Zeng, Eva Xu, Liliang Ren, Xinyu Yang, Zeyi Huang,
+     Xuehai He, Luyao Ma, Baolin Peng, Hao Cheng, Pengcheng He, Weizhu Chen, Shuohang
+     Wang, Simon Shaolei Du, and Yelong Shen. Thetaevolve: Test-time learning on open problems.
+     arXiv preprint arXiv:2511.23473, 2025.
+
+
+                                               12
+[30] An Yang, Baosong Yang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Zhou, Chengpeng Li,
+     Chengyuan Li, Dayiheng Liu, Fei Huang, Guanting Dong, Haoran Wei, Huan Lin, Jialong
+     Tang, Jialin Wang, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin Ma, Jin Xu, Jingren Zhou,
+     Jinze Bai, Jinzheng He, Junyang Lin, Kai Dang, Keming Lu, Keqin Chen, Kexin Yang, Mei Li,
+     Mingfeng Xue, Na Ni, Pei Zhang, Peng Wang, Ru Peng, Rui Men, Ruize Gao, Runji Lin, Shijie
+     Wang, Shuai Bai, Sinan Tan, Tianhang Zhu, Tianhao Li, Tianyu Liu, Wenbin Ge, Xiaodong
+     Deng, Xiaohuan Zhou, Xingzhang Ren, Xinyu Zhang, Xipin Wei, Xuancheng Ren, Yang Fan,
+     Yang Yao, Yichang Zhang, Yu Wan, Yunfei Chu, Yuqiong Liu, Zeyu Cui, Zhenru Zhang, and
+     Zhihao Fan. Qwen2 technical report. arXiv preprint arXiv:2407.10671, 2024.
+
+[31] Xu Yang, Xiao Yang, Shikai Fang, Yifei Zhang, Jian Wang, Bowen Xian, Qizheng Li, Jingyuan
+     Li, Minrui Xu, Yuante Li, et al. R&d-agent: An llm-agent framework towards autonomous data
+     science. arXiv preprint arXiv:2505.14738, 2025.
+
+[32] Shunyu Yao, Fei Liu, Xi Lin, Zhichao Lu, Zhenkun Wang, and Qingfu Zhang. Multi-objective
+     evolution of heuristic using large language model. In AAAI Conference on Artificial Intelligence,
+     2025.
+
+[33] Haoran Ye, Jiarui Wang, Zhiguang Cao, Federico Berto, Chuanbo Hua, Haeyeon Kim, Jinkyoo
+     Park, and Guojie Song. Reevo: Large language models as hyper-heuristics with reflective
+     evolution. In Advances in neural information processing systems, 2024.
+
+[34] Dan Zhang, Sining Zhoubian, Ziniu Hu, Yisong Yue, Yuxiao Dong, and Jie Tang. Rest-mcts*:
+     Llm self-training via process reward guided tree search. Advances in Neural Information
+     Processing Systems, 37:64735–64772, 2024.
+
+[35] Rui Zhang and Zhichao Lu. Rethinking code similarity for automated algorithm design with
+     llms. International Conference on Learning Representations, 2026.
+
+[36] Rui Zhang, Fei Liu, Xi Lin, Zhenkun Wang, Zhichao Lu, and Qingfu Zhang. Understanding the
+     importance of evolutionary search in automated heuristic design with large language models. In
+     International Conference on Parallel Problem Solving from Nature, 2024.
+
+[37] Zhi Zheng, Zhuoliang Xie, Zhenkun Wang, and Bryan Hooi. Monte carlo tree search for
+     comprehensive exploration in llm-based automatic heuristic design. In International Conference
+     on Machine Learning, 2025.
+
+
+A     Implementation Details
+
+A.1   Tree Generation
+
+Figure 5 illustrates the two-phase construction used to build the idea–code tree for each prompt.
+To enable separate extraction of idea and code nodes, we modify the search method’s prompts to
+explicitly instruct the model to place its idea and implementation under the ### Idea and ### Code
+headings, respectively.
+
+Phase (a): initialization. The model generates NI responses for prompt pi in a single batched
+forward pass, each containing both an idea plan and an initial code candidate. Each response is
+split at the ### Code delimiter: tokens before it form the idea segment and tokens from ### Code
+onward form the code segment. This produces a skeleton tree of NI idea nodes, each with one child
+code node (Idea 1 Code 1, . . . , Idea NI Code 1 in panel (a)). Responses missing either delimiter
+are treated as invalid leaves, assigned a fixed negative fallback score, and not expanded in Phase (b).
+They are still retained in the batch to provide direct supervision on format failures.
+
+Phase (b): expansion. For each valid idea node, the remaining NC − 1 code candidates are
+generated by conditioning the model on the concatenation of the original prompt and the idea text.
+This keeps the idea fixed while sampling diverse implementations, expanding each idea into NC code
+children and completing the full NI × NC leaf tree shown in panel (b).
+
+
+                                                  13
+   (a) Initialize Tree Nodes                                (b) Expand Ideas Nodes into Multiple Code Implementations
+                                                Prompt
+   Prompt 𝑖                                                                       Prompt 𝑖
+                                                Idea/Plan
+                                                Code
+
+
+
+                       ...                                                                                     ...
+
+                                                            Expand                           Expand                                  Expand
+
+                       ...                                   ...                                 ...           ...                       ...
+ Idea 1
+ Code 1
+              Idea 2
+              Code 1
+                       ...   Idea 𝑁!
+                             Code 1
+                                       Idea 1
+                                       Code 1
+                                                  Idea 1
+                                                  Code 1
+                                                             ... Code
+                                                                  Idea 1
+                                                                      𝑁
+                                                                              Idea 2
+                                                                              Code 1
+                                                                                        Idea 2
+                                                                                        Code 1
+                                                                                                 ... Code
+                                                                                                      Idea 2
+                                                                                                          𝑁
+                                                                                                                     Idea 𝑁!
+                                                                                                                     Code 1
+                                                                                                                               Idea 𝑁!
+                                                                                                                               Code 1
+                                                                                                                                         ... Code
+                                                                                                                                             Idea 𝑁!
+                                                                                                                                                  𝑁
+                                                                          "                                "                                       "
+
+
+Figure 5: Two-phase tree construction. (a) Initialization: for each prompt, the LLM first generates
+NI idea nodes, each paired with one initial code candidate. (b) Expansion: each valid idea node is
+expanded with NC − 1 additional code candidates conditioned on the same idea, completing the full
+               Prompt
+NI × NC leaf tree.    ### Task description ... <idea> ### Idea and plan ... </idea> <code> ### Code ... </code>
+
+
+
+
+                        ### Task description ... <idea> ### Idea and plan ... </idea>                          <code> ### Code ... </code>
+A.1.1      Handling Format   Errors         Prompt + Idea                                                       Expa
+                                                       sequence                                                  nd
+We explicitly detect malformed generations and terminate them early instead of trying to repair them
+heuristically. During Phase (a), a response is considered valid only if it contains both the ### Idea
+and ### Code delimiters. If either delimiter is missing, we convert the entire response into a single
+depth-1 leaf, mark it as an invalid-format sample, and exclude it from the Phase (b) expansion step.
+In other words, malformed initialization trajectories do not produce additional code children.
+During Phase (b), the idea text is already fixed by a valid parent node, so we only check whether the
+newly generated continuation contains the ### Code delimiter. If this delimiter is missing, we still
+keep the resulting leaf in the rollout batch, but we record an empty code field and mark the sample as
+an invalid format. These invalid leaves are retained so that the policy still receives direct supervision,
+as such outputs are undesirable.
+In the reward pipeline, invalid-format leaves are assigned a dedicated state before program extraction
+and execution. They bypass both code extraction and downstream evaluation and receive a fixed
+fallback score of −1.0. This design has two effects: it prevents malformed generations from
+consuming evaluator budget, and it turns formatting mistakes into explicit negative training signals
+rather than silently dropping them from the batch.
+
+A.2       Replay Buffer Details
+
+The data-generation process of LLM-AAD search methods is driven by the evolving population, and
+the prompt contexts supplied to the policy change continuously as search progresses. As a result, the
+prompt distribution is non-stationary and stochastic: whether a breakthrough prompt is revisited in
+the future is not guaranteed by the search method alone. The replay buffer addresses this by explicitly
+retaining prompt contexts that led to genuine historical progress, allowing the controller to revisit
+them when the search stagnates. This mechanism encourages the policy to re-explore previously
+fruitful directions rather than drifting away from them as the search population evolves.
+ATPO-AAD pipeline maintains a replay buffer of breakthrough prompts, i.e., prompt contexts that
+lead to genuine historical progress during online search. Let smax   t     denote the best code score
+produced at step t, and let bt−1 be the best score observed before that step. If smax
+                                                                                  t   > bt−1 , we insert
+the corresponding prompt into the buffer together with its score and a usage counter. The buffer,
+therefore, stores only prompt contexts that improved the search frontier, rather than all prompts or all
+high-scoring prompts.
+Replay is activated only when the online search stagnates. Let ct be the number of consecutive
+iterations without improving the historical best score. Once ct exceeds a preset threshold, the
+controller switches to replay mode with probability ρreplay and replaces the standard prompt-selection
+step with a prompt sampled from the replay buffer. This mechanism revisits prompt contexts that
+drive breakthroughs and helps the search escape from locally stable but mediocre regions.
+
+
+                                                                     14
+                                                                   Updated search context
+
+
+      LLM-AAD Search
+
+        1   Select programs                  2   Construct prompts                    4       Evaluate programs                           7   Update population
+
+       Population / archive                 Task + selected programs               Parallel execution and scoring                        Register valid candidates
+
+
+
+                                                                           Code                     Scores +                                     Programs +
+                                                      Prompts
+                                                                         candidates                 metadata                                      metadata
+
+      ATPO Training
+
+       Prompt replay           Replay on     3   Tree sampling                            5    Two-level credit                           6   Update policy
+                               stagnation                                                                                   Advantages
+
+       Breakthrough contexts                                                          Code → idea scores
+                                            Multiple ideas per prompt
+       Limited reuse budget                                                           Idea-level advantages                              ATPO clipped objective
+                                            Multiple codes per idea
+                                                                                      Code-level advantages
+
+
+                                                                                                Updated policy for the next rollout
+
+
+
+                                                                 Prompts yielding a new historical best
+
+
+Figure 6: Workflow of ATPO integrated with an LLM-AAD search method. The upper row shows
+the LLM-AAD search process, including program selection, prompt construction, evaluation, and
+population update. The lower row shows tree sampling, two-level credit assignment, policy update,
+and prompt replay. Solid arrows indicate the main data flow between these stages, while dashed
+arrows indicate feedback through the updated search context and policy, as well as the storage and
+replay of breakthrough prompts.
+
+
+Each replay prompt has a finite lifetime. Every entry maintains a usage count u and remains active
+only while u < Umax . Whenever a prompt is replayed, its usage count is incremented. Once the
+count reaches Umax , the prompt is permanently retired. In all experiments, we use the default setting
+Umax = 1, meaning that each stored breakthrough prompt is replayed at most once. This tight budget
+prevents the search from over-committing to a small number of lucky prompts while still preserving
+useful historical context.
+
+A.3    Integration with LLM-AAD Search
+
+Figure 6 summarizes how ATPO is integrated into an LLM-AAD search loop. In the upper row,
+the search method selects programs from the population, constructs prompts, evaluates generated
+code candidates in parallel, and registers valid candidates to update the search context. In the lower
+row, the training framework expands each prompt into multiple ideas and code implementations,
+aggregates code scores into idea scores, computes idea-level and code-level advantages, and updates
+the policy with the ATPO clipped objective.
+The solid arrows trace the exchange of prompts, code candidates, evaluation scores, and program
+metadata between the two components. The dashed feedback paths carry the updated search context
+and policy into subsequent iterations. Prompts that yield a new historical best are stored in the replay
+buffer and revisited when search stagnates, subject to a limited reuse budget. This interface preserves
+the search method’s role as the outer exploration controller while allowing the policy to learn from
+trajectories collected during search.
+
+B     Additional Experiments
+B.1    Additional Ablation Results
+
+Replay Buffer Ablation. Figure 7 compares ATPO with and without the replay buffer on ASP,
+measured by the average relative gap of the top-30 programs over the course of search. Both variants
+improve steadily in the early stage, but the version without the replay buffer plateaus earlier and at a
+higher gap. The variant with the replay buffer continues to improve in the later stages, suggesting that
+revisiting breakthrough prompt contexts helps the policy escape stagnation and exploit historically
+productive directions more effectively.
+
+
+                                                                              15
+                                                    10                                                 w/ Replay Buffer
+                                                                                                       w/o Replay Buffer
+
+
+
+
+                     Average Relative Gap (%, ↓ )
+                                                     9
+
+
+                                                     8
+
+
+                                                     7
+
+
+                                                     6
+
+
+                                                     5
+                                                         2000   4000   6000    8000 10000 12000 14000 16000 18000 20000
+                                                                                 #Evaluated Algorithms
+
+
+Figure 7: Top-30 average relative gap convergence curves on ASP comparing ATPO with and without
+the replay buffer. The experiment is conducted with FunSearch + ATPO using Qwen2.5-1.5B as the
+base model. The x-axis reports the number of evaluated algorithms, and the y-axis reports the average
+relative gap (%) of the top-30 programs discovered so far, where lower is better.
+
+
+B.2   Variation Across Search Backbones and Tasks
+
+As shown in Table 1, ATPO improves performance in most evaluated settings, but does not uniformly
+outperform either the base search method or standard GRPO. On OBP, FunSearch with Qwen2.5-1.5B
+obtains a gap of 0.57%, compared with 0.62% for FunSearch + ATPO. The gaps on this benchmark
+are already small, leaving limited room for improvement. Stochastic sampling and search may
+therefore contribute to close or occasionally negative results, although proximity to the reference
+bound alone does not establish the cause of this exception.
+On TSP, EoH + ATPO obtains a gap of 9.05%, slightly above the 8.89% of EoH + GRPO in Table 1,
+whereas ATPO outperforms GRPO with FunSearch and OpenEvolve. To examine this difference,
+Table 4 reports training diagnostics over the final quarter of training. These diagnostics use the
+original reward scale for top-5 performance, rather than the relative gaps in Table 1.
+
+Table 4: TSP training diagnostics across search backbones over the final quarter of training. Top-5
+values are rewards on the original evaluator scale (higher is better). “Adv.” denotes mean absolute
+combined advantage. The idea/code column reports the ratio of idea-level to code-level advantage
+norms.
+                                                          ATPO GRPO                     ATPO GRPO GRPO
+               Backbone                                               ∥Aidea ∥/∥Acode ∥
+                                                          top-5 top-5                    adv. adv. spread
+               FunSearch                                   0.671       0.565           2.05          0.017     0.012       0.39
+               EoH                                         0.631       0.652           3.43          0.076     0.091       2.62
+               OpenEvolve                                  0.663       0.543           2.81          0.104     0.033       1.79
+
+As shown in Table 4, EoH exhibits a larger mean absolute GRPO advantage and a greater GRPO
+reward spread than the other two search backbones, supporting the observation of a stronger and
+more dispersed outcome-level signal. One possible explanation is that EoH’s diverse evolutionary
+operators already provide informative variation in generated ideas, reducing the marginal benefit of
+hierarchical credit assignment. This is a post hoc interpretation supported by the diagnostics, rather
+than a causal conclusion. More generally, the benefit of ATPO depends on the feedback induced by
+the search backbone, and online policy updates do not guarantee improvement in every setting.
+
+B.3   Stability of Idea-Level Scores
+
+We examine whether using multiple implementations makes idea-level scores more stable under
+independent code resampling. For each of 20 prompts, we first generate candidate ideas and then
+hold their text fixed across five independent implementation-resampling rounds. In each round, we
+sample code conditioned on the same prompt and idea, using 1, 4, or 8 implementations per idea.
+
+
+                                                                                     16
+We assess stability using top-2 overlap, which measures agreement between the two highest-ranked
+ideas across rounds, and mean absolute score difference, which measures changes in the score
+assigned to the same idea. Higher overlap and lower score difference indicate greater stability. These
+are diagnostics of idea-score estimation on its original score scale, rather than task-level relative gaps.
+
+Table 5: Stability of idea-level scores under independent implementation resampling. The single-
+implementation setting corresponds to scoring each idea from one outcome, as in linear GRPO.
+       Implementations per idea Top-2 overlap (↑) Mean absolute score difference (↓)
+                1 (GRPO)                    0.574                           0.659
+                    4                       0.613                           0.176
+                    8                       0.655                           0.047
+
+As shown in Table 5, increasing the number of implementations improves ranking agreement and
+reduces score variation across resampling rounds. This supports the use of multiple implementations
+for more stable estimation, while leaving uncertainty about an idea’s potential under finite sampling.
+It does not establish an implementation-independent ground-truth quality for an idea.
+We also compare top-K and mean aggregation with eight implementations per idea (Table 6). Top-K
+produces slightly higher ranking agreement and slightly lower score variation. Together with the
+downstream comparison in Table 3, these results support top-K as a practical scoring choice, while
+the stability differences between the two aggregators remain modest.
+
+Table 6: Stability comparison of top-K and mean aggregation with eight implementations per idea.
+The best value in each column is in bold.
+                Aggregation Top-2 overlap ↑ Mean absolute score difference ↓
+                Mean                  0.640                        0.051
+                Top-K                 0.655                        0.047
+
+
+C     Task Details, Prompt Templates, and Reward Formulation
+For completeness, we collect in one place the exact task-facing descriptions, bundled template
+programs, and reward formulations for the three evaluation tasks in Section 4. We present the prompt
+descriptions and templates in compact boxed form because these assets define the program interface
+exposed to the search policy.
+
+C.1   Admissible Set
+
+This task asks the model to implement a scalar priority function for vectors in {0, 1, 2}15 with exactly
+ten non-zero entries. The evaluator greedily builds an admissible set by ranking candidate vectors
+with the generated priority and filtering out those that violate the combinatorial constraints.
+ Admissible Set: Task Description
+
+ Formally, admissible set problems, denoted as A(n, w), are collections of
+ vectors in {0, 1, 2}^n that satisfy the following constraints:
+
+ 1. Each vector is unique and has exactly w non-zero coordinates.
+ 2. For any three distinct vectors, there exists a coordinate whose three values
+    are one of the following patterns: {0, 1, 2}, {0, 0, 1}, or {0, 0, 2}.
+
+ The objective is to maximize the size of the admissible set while satisfying
+ all constraints. In this task, use n = 15 and w = 10.
+
+ You must implement a function named "priority". Do not change this function
+ name, because the evaluator will extract and call "priority" directly.
+
+ Recommended signature:
+
+
+
+                                                    17
+ - "def priority(el: tuple[int, ...], n: int = 15, w: int = 10) -> float"
+
+ Your job is to design this "priority" function so it helps construct a large
+ admissible set.
+
+
+ Admissible Set: Template Program
+
+ import math
+ import numpy as np
+
+
+ # Do not rename "priority". The evaluator extracts this exact function name.
+ def priority(el: tuple[int, ...], n: int = 15, w: int = 10) -> float:
+     """Return the priority used to rank a candidate vector.
+
+      Args:
+          el: Candidate vector represented as a tuple in {0, 1, 2}^n.
+          n: Length of the vector.
+          w: Number of non-zero coordinates in the vector.
+
+      Returns:
+          A scalar score. Larger values mean the candidate is selected earlier.
+      """
+      return 0.0
+
+
+
+C.2   Online Bin Packing
+
+In the online bin packing task, items arrive sequentially and must be assigned immediately to one of
+the currently feasible bins. The generated program outputs a priority score for each valid bin, and the
+evaluator places the item into the highest-scoring option.
+ Online Bin Packing: Task Description
+
+ Online bin packing receives items one by one and must place each item
+ immediately, without revisiting earlier decisions.
+
+ You must implement a function named "priority". Do not change this function
+ name, because the evaluator will extract and call "priority" directly.
+
+ Recommended signature:
+ - "def priority(item: float, bins: np.ndarray) -> np.ndarray"
+
+ Design this "priority" function so it scores every currently valid bin for the
+ incoming item. The evaluator assigns the item to the valid bin with the highest
+ priority score.
+
+ Inputs:
+ - "item": the size of the arriving item.
+ - "bins": a NumPy array containing the remaining capacities of all bins that can
+   still fit the item.
+
+ Output:
+ - A NumPy array of priority scores with the same shape as "bins".
+
+ Goal:
+ - Minimize the total number of bins used across the evaluation dataset.
+
+
+ Online Bin Packing: Template Program
+
+ import numpy as np
+
+
+
+
+                                                  18
+ # Do not rename "priority". The evaluator extracts this exact function name.
+ def priority(item: float, bins: np.ndarray) -> np.ndarray:
+     """Return a priority score for each currently valid bin.
+
+      Args:
+          item: Size of the arriving item.
+          bins: Remaining capacities of the bins that can still fit the item.
+
+      Returns:
+          One score per valid bin. Larger values mean the bin is preferred.
+      """
+      return -(bins - item)
+
+
+
+C.3   Constructive TSP
+
+For constructive TSP, the model implements a node-selection rule that extends a tour one step at a
+time from the current city to one unvisited city. The evaluator repeatedly queries this rule on random
+Euclidean instances and scores the resulting heuristic by the average completed tour length.
+
+ Constructive TSP: Task Description
+
+ Given a set of nodes with 2D coordinates, construct a Traveling Salesman tour
+ that visits each node exactly once and returns to the starting node.
+
+ You must implement a function named "select_next_node". Do not change this
+ function name, because the evaluator will extract and call "select_next_node"
+ directly.
+
+ Recommended signature:
+ - "def select_next_node(current_node, destination_node, unvisited_nodes, distance_matrix)
+      -> int"
+
+ The evaluator solves the problem step by step:
+ - It starts from node "0".
+ - At each step it calls "select_next_node(...)".
+ - Your function must choose one node from "unvisited_nodes".
+
+ Inputs:
+ - "current_node": index of the current node
+ - "destination_node": index of the designated destination node
+ - "unvisited_nodes": NumPy array of currently unvisited node indices
+ - "distance_matrix": full pairwise distance matrix
+
+ Output:
+ - The index of the next node to visit
+
+ Goal:
+ - Minimize the average tour length across the bundled random instances.
+
+
+ Constructive TSP: Template Program
+
+ import numpy as np
+
+
+ # Do not rename "select_next_node". The evaluator extracts this exact function name.
+ def select_next_node(
+     current_node: int,
+     destination_node: int,
+     unvisited_nodes: np.ndarray,
+     distance_matrix: np.ndarray,
+ ) -> int:
+     """Select the next node in a constructive TSP tour.
+
+
+
+
+                                                 19
+      Args:
+          current_node: Index of the current node.
+          destination_node: Index of the fixed destination node.
+          unvisited_nodes: Array of node indices that have not been visited yet.
+          distance_matrix: Pairwise Euclidean distance matrix.
+
+      Returns:
+          The index of the next node to visit.
+      """
+      next_node = unvisited_nodes[0]
+      return next_node
+
+
+
+C.4   Reward Formulation
+
+All three tasks share a common reward structure: the task evaluator executes the generated code
+and returns a normalized scalar score r ∈ [0, 1], which serves directly as the code-level reward in
+ATPO. The normalization anchors each score against a baseline heuristic (the bundled template)
+and a theoretical performance bound, ensuring that the reward is comparable across tasks and that
+improvements over the template are meaningfully distinguished.
+
+Admissible Set. The evaluator uses the generated priority function to greedily construct an
+admissible set A ⊆ {0, 1, 2}15 of weight-10 vectors, where any three vectors must be mutually
+distinguishable in at least one coordinate. The reward is the fraction of the known reference optimum
+achieved:
+                                                    |A|
+                                              r=         ,                                         (1)
+                                                   3003
+where 3003 is the size of the optimal admissible set for parameters (n=15, w=10). A score of 1.0
+indicates that the greedy construction recovers the full optimal set.
+
+Online Bin Packing. The evaluator runs the generated priority function on 5 instances of 5,000
+items drawn from a Weibull distribution (shape 3, capacity 100) and records the mean number of
+bins used b̄. The reward is defined by a piecewise linear function anchored at three points: the
+worst-case bound bworst = 5000 (one item per bin),Pthe template score btpl (mean bins used by the
+best-fit heuristic), and the L1 lower bound bbest = ⌈ i si /100⌉ (mean over instances):
+                               
+                               
+                                 0                       if b̄ ≥ bworst ,
+                               
+                                       bworst − b̄
+                               
+                               
+                           r = 0.3 · bworst − btpl        if btpl ≤ b̄ < bworst ,
+                               
+                                                                                               (2)
+                               
+                                               b − b̄
+                               
+                               0.3 + 0.7 · tpl
+                               
+                               
+                                                         if b̄ < btpl .
+                                             btpl − bbest
+Matching the template yields r = 0.3. Reaching the L1 bound yields r = 1.0. The two-segment
+design places a larger fraction of the reward range (0.7) in the region above the template, providing
+stronger gradient signal for improvements beyond the baseline.
+
+Constructive TSP. The evaluator runs the generated select_next_node function to construct
+                                                                                     ¯ The reward
+tours on 16 random Euclidean instances of 50 cities and records the mean tour length d.
+follows the same piecewise linear scheme anchored at a worst-case distance dworst = 30.0, the
+template tour length dtpl , and a best-case anchor dbest = 5.0:
+                                                           if d¯ ≥ dworst ,
+                               
+                               
+                                0
+                                        dworst − d¯
+                               
+                               
+                               
+                                     ·                     if dtpl ≤ d¯ < dworst ,
+                               
+                          r=     0.3                                                          (3)
+                                       dworst − d tpl
+                                                       ¯
+                               
+                                               d −d
+                               
+                               0.3 + 0.7 · tpl
+                               
+                                                           if d¯ < dtpl .
+                               
+                               
+                                              dtpl − dbest
+Since shorter tours are better, the reward increases as d¯ decreases, with r > 1.0 possible for heuristics
+that surpass dbest = 5.0.
+
+
+                                                   20
+D    Use of Large Language Models
+Large Language Models are employed in two ways in this work. (i) We use LLMs to aid or polish
+writing in this paper. (ii) This work investigates LLM-based automated algorithm design. Therefore,
+LLMs are used in the experiments.
+
+E    Broader Impacts
+This work introduces Algorithm Tree Policy Optimization (ATPO), a reinforcement learning method
+that can be integrated into the algorithm generation stage of existing LLM-based Automated Algo-
+rithm Design (LLM-AAD) search frameworks. By providing segment-level credit assignment at both
+the idea and code levels, ATPO enables LLMs to learn from evaluator feedback during algorithm
+search. This capability may help reduce reliance on human expertise and hand-crafted heuristics in
+solving complex optimization problems, with demonstrated improvements on benchmarks including
+the Admissible Set Problem, Online Bin Packing, and the Traveling Salesman Problem. We hope this
+method will encourage further research into training LLMs for algorithm design and planning tasks
+beyond those studied here. As a method for improving LLM-AAD search frameworks, ATPO is not
+anticipated to have specific negative societal impacts.
+
+
+
+
+                                                21
+NeurIPS Paper Checklist
+    1. Claims
+      Question: Do the main claims made in the abstract and introduction accurately reflect the
+      paper’s contributions and scope?
+      Answer: [Yes]
+      Justification: The abstract and introduction accurately outline our contributions and the
+      specific problem settings we address.
+      Guidelines:
+         • The answer [N/A] means that the abstract and introduction do not include the claims
+           made in the paper.
+         • The abstract and/or introduction should clearly state the claims made, including the
+           contributions made in the paper and important assumptions and limitations. A [No] or
+           [N/A] answer to this question will not be perceived well by the reviewers.
+         • The claims made should match theoretical and experimental results, and reflect how
+           much the results can be expected to generalize to other settings.
+         • It is fine to include aspirational goals as motivation as long as it is clear that these goals
+           are not attained by the paper.
+    2. Limitations
+      Question: Does the paper discuss the limitations of the work performed by the authors?
+      Answer: [Yes]
+      Justification: The limitations of this work are discussed in the conclusion section of the
+      paper.
+      Guidelines:
+         • The answer [N/A] means that the paper has no limitation while the answer [No] means
+           that the paper has limitations, but those are not discussed in the paper.
+         • The authors are encouraged to create a separate “Limitations” section in their paper.
+         • The paper should point out any strong assumptions and how robust the results are to
+           violations of these assumptions (e.g., independence assumptions, noiseless settings,
+           model well-specification, asymptotic approximations only holding locally). The authors
+           should reflect on how these assumptions might be violated in practice and what the
+           implications would be.
+         • The authors should reflect on the scope of the claims made, e.g., if the approach was
+           only tested on a few datasets or with a few runs. In general, empirical results often
+           depend on implicit assumptions, which should be articulated.
+         • The authors should reflect on the factors that influence the performance of the approach.
+           For example, a facial recognition algorithm may perform poorly when image resolution
+           is low or images are taken in low lighting. Or a speech-to-text system might not be
+           used reliably to provide closed captions for online lectures because it fails to handle
+           technical jargon.
+         • The authors should discuss the computational efficiency of the proposed algorithms
+           and how they scale with dataset size.
+         • If applicable, the authors should discuss possible limitations of their approach to
+           address problems of privacy and fairness.
+         • While the authors might fear that complete honesty about limitations might be used by
+           reviewers as grounds for rejection, a worse outcome might be that reviewers discover
+           limitations that aren’t acknowledged in the paper. The authors should use their best
+           judgment and recognize that individual actions in favor of transparency play an impor-
+           tant role in developing norms that preserve the integrity of the community. Reviewers
+           will be specifically instructed to not penalize honesty concerning limitations.
+    3. Theory assumptions and proofs
+      Question: For each theoretical result, does the paper provide the full set of assumptions and
+      a complete (and correct) proof?
+
+
+                                                 22
+  Answer: [N/A]
+  Justification: The paper does not include theoretical results.
+  Guidelines:
+     • The answer [N/A] means that the paper does not include theoretical results.
+     • All the theorems, formulas, and proofs in the paper should be numbered and cross-
+       referenced.
+     • All assumptions should be clearly stated or referenced in the statement of any theorems.
+     • The proofs can either appear in the main paper or the supplemental material, but if
+       they appear in the supplemental material, the authors are encouraged to provide a short
+       proof sketch to provide intuition.
+     • Inversely, any informal proof provided in the core of the paper should be complemented
+       by formal proofs provided in appendix or supplemental material.
+     • Theorems and Lemmas that the proof relies upon should be properly referenced.
+4. Experimental result reproducibility
+  Question: Does the paper fully disclose all the information needed to reproduce the main ex-
+  perimental results of the paper to the extent that it affects the main claims and/or conclusions
+  of the paper (regardless of whether the code and data are provided or not)?
+  Answer: [Yes]
+  Justification: The experiment section and the supplementary material provide details on the
+  method, LLMs used, hyperparameter configurations, and problem specifications.
+  Guidelines:
+     • The answer [N/A] means that the paper does not include experiments.
+     • If the paper includes experiments, a [No] answer to this question will not be perceived
+       well by the reviewers: Making the paper reproducible is important, regardless of
+       whether the code and data are provided or not.
+     • If the contribution is a dataset and/or model, the authors should describe the steps taken
+       to make their results reproducible or verifiable.
+     • Depending on the contribution, reproducibility can be accomplished in various ways.
+       For example, if the contribution is a novel architecture, describing the architecture fully
+       might suffice, or if the contribution is a specific model and empirical evaluation, it may
+       be necessary to either make it possible for others to replicate the model with the same
+       dataset, or provide access to the model. In general. releasing code and data is often
+       one good way to accomplish this, but reproducibility can also be provided via detailed
+       instructions for how to replicate the results, access to a hosted model (e.g., in the case
+       of a large language model), releasing of a model checkpoint, or other means that are
+       appropriate to the research performed.
+     • While NeurIPS does not require releasing code, the conference does require all submis-
+       sions to provide some reasonable avenue for reproducibility, which may depend on the
+       nature of the contribution. For example
+       (a) If the contribution is primarily a new algorithm, the paper should make it clear how
+            to reproduce that algorithm.
+       (b) If the contribution is primarily a new model architecture, the paper should describe
+            the architecture clearly and fully.
+       (c) If the contribution is a new model (e.g., a large language model), then there should
+            either be a way to access this model for reproducing the results or a way to reproduce
+            the model (e.g., with an open-source dataset or instructions for how to construct
+            the dataset).
+       (d) We recognize that reproducibility may be tricky in some cases, in which case
+            authors are welcome to describe the particular way they provide for reproducibility.
+            In the case of closed-source models, it may be that access to the model is limited in
+            some way (e.g., to registered users), but it should be possible for other researchers
+            to have some path to reproducing or verifying the results.
+5. Open access to data and code
+
+
+                                           23
+   Question: Does the paper provide open access to the data and code, with sufficient instruc-
+   tions to faithfully reproduce the main experimental results, as described in supplemental
+   material?
+  Answer: [No]
+  Justification: The experimental tasks and evaluation protocols are established benchmarks
+  adapted from existing public literature, requiring no new dataset generation. We intend to
+  release our full implementation code and configuration details upon the conclusion of the
+  review process.
+   Guidelines:
+      • The answer [N/A] means that paper does not include experiments requiring code.
+      • Please see the NeurIPS code and data submission guidelines (https://neurips.cc/
+        public/guides/CodeSubmissionPolicy) for more details.
+      • While we encourage the release of code and data, we understand that this might not
+        be possible, so [No] is an acceptable answer. Papers cannot be rejected simply for not
+        including code, unless this is central to the contribution (e.g., for a new open-source
+        benchmark).
+      • The instructions should contain the exact command and environment needed to run to
+        reproduce the results. See the NeurIPS code and data submission guidelines (https:
+        //neurips.cc/public/guides/CodeSubmissionPolicy) for more details.
+      • The authors should provide instructions on data access and preparation, including how
+        to access the raw data, preprocessed data, intermediate data, and generated data, etc.
+      • The authors should provide scripts to reproduce all experimental results for the new
+        proposed method and baselines. If only a subset of experiments are reproducible, they
+        should state which ones are omitted from the script and why.
+      • At submission time, to preserve anonymity, the authors should release anonymized
+        versions (if applicable).
+      • Providing as much information as possible in supplemental material (appended to the
+        paper) is recommended, but including URLs to data and code is permitted.
+6. Experimental setting/details
+   Question: Does the paper specify all the training and test details (e.g., data splits, hyperpa-
+   rameters, how they were chosen, type of optimizer) necessary to understand the results?
+  Answer: [Yes]
+  Justification: We have provided the key hyperparameters in the experiment section.
+   Guidelines:
+      • The answer [N/A] means that the paper does not include experiments.
+      • The experimental setting should be presented in the core of the paper to a level of detail
+        that is necessary to appreciate the results and make sense of them.
+      • The full details can be provided either with the code, in appendix, or as supplemental
+        material.
+7. Experiment statistical significance
+   Question: Does the paper report error bars suitably and correctly defined or other appropriate
+   information about the statistical significance of the experiments?
+  Answer: [Yes]
+  Justification: In our experiments, we report the mean performance and standard deviation
+  aggregated over three runs.
+   Guidelines:
+      • The answer [N/A] means that the paper does not include experiments.
+      • The authors should answer [Yes] if the results are accompanied by error bars, confidence
+        intervals, or statistical significance tests, at least for the experiments that support the
+        main claims of the paper.
+
+
+                                            24
+       • The factors of variability that the error bars are capturing should be clearly stated (for
+          example, train/test split, initialization, random drawing of some parameter, or overall
+          run with given experimental conditions).
+       • The method for calculating the error bars should be explained (closed form formula,
+          call to a library function, bootstrap, etc.)
+       • The assumptions made should be given (e.g., Normally distributed errors).
+       • It should be clear whether the error bar is the standard deviation or the standard error
+          of the mean.
+       • It is OK to report 1-sigma error bars, but one should state it. The authors should
+          preferably report a 2-sigma error bar than state that they have a 96% CI, if the hypothesis
+          of Normality of errors is not verified.
+       • For asymmetric distributions, the authors should be careful not to show in tables or
+          figures symmetric error bars that would yield results that are out of range (e.g., negative
+          error rates).
+       • If error bars are reported in tables or plots, the authors should explain in the text how
+          they were calculated and reference the corresponding figures or tables in the text.
+ 8. Experiments compute resources
+    Question: For each experiment, does the paper provide sufficient information on the com-
+    puter resources (type of compute workers, memory, time of execution) needed to reproduce
+    the experiments?
+    Answer: [Yes]
+    Justification: We have reported the specifications of the GPU server used in this work.
+    Guidelines:
+       • The answer [N/A] means that the paper does not include experiments.
+       • The paper should indicate the type of compute workers CPU or GPU, internal cluster,
+          or cloud provider, including relevant memory and storage.
+       • The paper should provide the amount of compute required for each of the individual
+          experimental runs as well as estimate the total compute.
+       • The paper should disclose whether the full research project required more compute
+          than the experiments reported in the paper (e.g., preliminary or failed experiments that
+          didn’t make it into the paper).
+ 9. Code of ethics
+    Question: Does the research conducted in the paper conform, in every respect, with the
+    NeurIPS Code of Ethics https://neurips.cc/public/EthicsGuidelines?
+    Answer: [Yes]
+    Justification: We have reviewed the NeurIPS Code of Ethics and confirm that our research
+    adheres to all prescribed ethical standards and practices.
+    Guidelines:
+       • The answer [N/A] means that the authors have not reviewed the NeurIPS Code of
+          Ethics.
+       • If the authors answer [No], they should explain the special circumstances that require a
+          deviation from the Code of Ethics.
+       • The authors should make sure to preserve anonymity (e.g., if there is a special consid-
+          eration due to laws or regulations in their jurisdiction).
+10. Broader impacts
+    Question: Does the paper discuss both potential positive societal impacts and negative
+    societal impacts of the work performed?
+    Answer: [Yes]
+    Justification: We have discussed the broader impacts in the appendix.
+    Guidelines:
+       • The answer [N/A] means that there is no societal impact of the work performed.
+
+
+                                              25
+       • If the authors answer [N/A] or [No], they should explain why their work has no societal
+         impact or why the paper does not address societal impact.
+       • Examples of negative societal impacts include potential malicious or unintended uses
+         (e.g., disinformation, generating fake profiles, surveillance), fairness considerations
+         (e.g., deployment of technologies that could make decisions that unfairly impact specific
+         groups), privacy considerations, and security considerations.
+       • The conference expects that many papers will be foundational research and not tied
+         to particular applications, let alone deployments. However, if there is a direct path to
+         any negative applications, the authors should point it out. For example, it is legitimate
+         to point out that an improvement in the quality of generative models could be used to
+         generate Deepfakes for disinformation. On the other hand, it is not needed to point out
+         that a generic algorithm for optimizing neural networks could enable people to train
+         models that generate Deepfakes faster.
+       • The authors should consider possible harms that could arise when the technology is
+         being used as intended and functioning correctly, harms that could arise when the
+         technology is being used as intended but gives incorrect results, and harms following
+         from (intentional or unintentional) misuse of the technology.
+       • If there are negative societal impacts, the authors could also discuss possible mitigation
+         strategies (e.g., gated release of models, providing defenses in addition to attacks,
+         mechanisms for monitoring misuse, mechanisms to monitor how a system learns from
+         feedback over time, improving the efficiency and accessibility of ML).
+11. Safeguards
+    Question: Does the paper describe safeguards that have been put in place for responsible
+    release of data or models that have a high risk for misuse (e.g., pre-trained language models,
+    image generators, or scraped datasets)?
+    Answer: [N/A]
+    Justification: The paper poses no such risks.
+    Guidelines:
+       • The answer [N/A] means that the paper poses no such risks.
+       • Released models that have a high risk for misuse or dual-use should be released with
+         necessary safeguards to allow for controlled use of the model, for example by requiring
+         that users adhere to usage guidelines or restrictions to access the model or implementing
+         safety filters.
+       • Datasets that have been scraped from the Internet could pose safety risks. The authors
+         should describe how they avoided releasing unsafe images.
+       • We recognize that providing effective safeguards is challenging, and many papers do
+         not require this, but we encourage authors to take this into account and make a best
+         faith effort.
+12. Licenses for existing assets
+    Question: Are the creators or original owners of assets (e.g., code, data, models), used in
+    the paper, properly credited and are the license and terms of use explicitly mentioned and
+    properly respected?
+    Answer: [Yes]
+    Justification: We use the Qwen model in our project. We follow the Qwen License and have
+    added corresponding citations.
+    Guidelines:
+       • The answer [N/A] means that the paper does not use existing assets.
+       • The authors should cite the original paper that produced the code package or dataset.
+       • The authors should state which version of the asset is used and, if possible, include a
+         URL.
+       • The name of the license (e.g., CC-BY 4.0) should be included for each asset.
+       • For scraped data from a particular source (e.g., website), the copyright and terms of
+         service of that source should be provided.
+
+
+                                             26
+      • If assets are released, the license, copyright information, and terms of use in the
+        package should be provided. For popular datasets, paperswithcode.com/datasets
+        has curated licenses for some datasets. Their licensing guide can help determine the
+        license of a dataset.
+      • For existing datasets that are re-packaged, both the original license and the license of
+        the derived asset (if it has changed) should be provided.
+      • If this information is not available online, the authors are encouraged to reach out to
+        the asset’s creators.
+13. New assets
+   Question: Are new assets introduced in the paper well documented and is the documentation
+   provided alongside the assets?
+   Answer: [N/A]
+   Justification: This paper does not release new standalone datasets or code in the current
+   submission. All necessary implementation details are fully described in the paper, and the
+   source code will be made publicly available upon the conclusion of the review process.
+   Guidelines:
+      • The answer [N/A] means that the paper does not release new assets.
+      • Researchers should communicate the details of the dataset/code/model as part of their
+        submissions via structured templates. This includes details about training, license,
+        limitations, etc.
+      • The paper should discuss whether and how consent was obtained from people whose
+        asset is used.
+      • At submission time, remember to anonymize your assets (if applicable). You can either
+        create an anonymized URL or include an anonymized zip file.
+14. Crowdsourcing and research with human subjects
+   Question: For crowdsourcing experiments and research with human subjects, does the paper
+   include the full text of instructions given to participants and screenshots, if applicable, as
+   well as details about compensation (if any)?
+   Answer: [N/A]
+   Justification: The paper does not involve crowdsourcing nor research with human subjects
+   Guidelines:
+      • The answer [N/A] means that the paper does not involve crowdsourcing nor research
+        with human subjects.
+      • Including this information in the supplemental material is fine, but if the main contribu-
+        tion of the paper involves human subjects, then as much detail as possible should be
+        included in the main paper.
+      • According to the NeurIPS Code of Ethics, workers involved in data collection, curation,
+        or other labor should be paid at least the minimum wage in the country of the data
+        collector.
+15. Institutional review board (IRB) approvals or equivalent for research with human
+    subjects
+   Question: Does the paper describe potential risks incurred by study participants, whether
+   such risks were disclosed to the subjects, and whether Institutional Review Board (IRB)
+   approvals (or an equivalent approval/review based on the requirements of your country or
+   institution) were obtained?
+   Answer: [N/A]
+   Justification: This research is purely computational and does not involve any human subjects
+   or crowdsourcing experiments.
+   Guidelines:
+      • The answer [N/A] means that the paper does not involve crowdsourcing nor research
+        with human subjects.
+
+
+                                            27
+       • Depending on the country in which research is conducted, IRB approval (or equivalent)
+          may be required for any human subjects research. If you obtained IRB approval, you
+          should clearly state this in the paper.
+       • We recognize that the procedures for this may vary significantly between institutions
+          and locations, and we expect authors to adhere to the NeurIPS Code of Ethics and the
+          guidelines for their institution.
+       • For initial submissions, do not include any information that would break anonymity (if
+          applicable), such as the institution conducting the review.
+16. Declaration of LLM usage
+    Question: Does the paper describe the usage of LLMs if it is an important, original, or
+    non-standard component of the core methods in this research? Note that if the LLM is used
+    only for writing, editing, or formatting purposes and does not impact the core methodology,
+    scientific rigor, or originality of the research, declaration is not required.
+    Answer: [Yes]
+    Justification: We have provided a section in the Appendix to describe the usage of LLMs.
+    Guidelines:
+       • The answer [N/A] means that the core method development in this research does not
+          involve LLMs as any important, original, or non-standard components.
+       • Please refer to our LLM policy in the NeurIPS handbook for what should or should not
+          be described.
+
+
+
+
+                                           28
+

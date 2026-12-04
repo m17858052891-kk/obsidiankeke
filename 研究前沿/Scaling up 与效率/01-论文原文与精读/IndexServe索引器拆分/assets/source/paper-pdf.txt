@@ -1,0 +1,1573 @@
+[PDF page 1]
+INDEXSERVE: DISAGGREGATING THEINDEXER AS A
+SERVICE FOREFFICIENTSPARSE-ATTENTIONLLM SERVING
+Yuzheng Wang1,3 Yilong Luo1,3 Junhao Hu1,3 Tiancheng Hu1,3
+Wenbo Wu1 Wenpin Jiao1 Zhongzhe Hu2 Tao Xie1,3
+1Peking University
+2Huawei Technologies Ltd.
+3Beijing Tongming Lake Information Technology Application Innovation Center
+ABSTRACT
+Sparse attention reduces attention computation by attending to only a small subset
+of historical tokens. However, the indexer introduced to score all historical tokens
+still requires HBM storage that grows linearly with sequence length. In long-
+context serving scenarios, we find that the index state’s growing memory demand
+exhausts HBM at low request concurrency, limiting the batch sizes and leading to
+low serving throughput.
+We present INDEXSERVE, an indexer-as-a-service system that disaggregates the
+indexer’s HBM storage and selection computation from its original serving engine.
+Our key insight is that index selection requires no model weights, allowing a
+separate index service to pool index memory and computation across multiple
+inference instances. Disaggregating the indexer is challenging: remote selection
+lies on the critical path of every sparse-attention layer, while the shared service
+must handle dynamically growing indexes of varying lengths. To tackle these
+challenges, INDEXSERVEleverages direct device-to-device communication and
+builds a graph-compatible runtime to minimize remote selection overhead, while
+introducing PagedIndex and length-aware dynamic scheduling to enable efficient
+index allocation and scheduling across the shared service.
+As a result, INDEXSERVEremoves the last context-growing state from the serv-
+ing engine’s HBM, enabling larger batches and higher throughput. Evaluated
+on Ascend A3 with DeepSeek-V3.2 and GLM-5.1, INDEXSERVE’s peak output
+throughput is 2.46–10.35×that of vLLM, SGLang, and ECHO.
+1 INTRODUCTION
+Large language models (LLMs) increasingly handle workloads such as long-document understanding,
+large code repositories, and agentic tasks, with contexts reaching hundreds of thousands or millions
+of tokens (Bai et al., 2025; GLM-5-Team et al., 2026). Standard attention reads the key–value
+(KV) states of all previous tokens and computes attention over them, so both memory traffic and
+computation grow with context length. Sparse attention reduces this cost by letting each query
+attend to only a small subset of past tokens. Earlier methods typically introduce sparsity at inference
+time without changing model training (Tang et al., 2024; Lee et al., 2024; Liu et al., 2024). Recent
+models instead learn selection during training. DeepSeek Sparse Attention (DSA), adopted by recent
+large models from DeepSeek, GLM, etc. (DeepSeek-AI et al., 2025; GLM-5-Team et al., 2026;
+DeepSeek-AI et al., 2026), uses a lightning indexer to score all past tokens and select only the top-k
+tokens, with k= 2048. As the indexer is learned as part of the model, serving systems must preserve
+its selection rule.
+The lower attention cost of sparse attention cannot fully translate this algorithmic saving into serving
+system’s throughput gains. A DSA model still keeps the full KV cache and additionally maintains
+aK index(referred to as theindexbelow), which stores one compact index key for each past token
+and is scanned to select the top-ktokens (DeepSeek-AI et al., 2025). Both states grow linearly with
+context length. As any past token may be selected at a later step, its KV and index must remain
+in the accelerator’s high-bandwidth memory (HBM), which limits the number of requests that can
+run concurrently and thus caps the batch size the accelerator can reach, avoiding full use of its
+compute resources. This problem is especially severe during decoding: each request produces only
+1
+arXiv:2611.41127v1  [cs.DC]  30 Nov 2026
+[PDF page 2]
+one token per step, so efficient execution relies on batching many requests to amortize weight reads
+and kernel overhead (Kwon et al., 2023; Patel et al., 2024; Zhong et al., 2024; Agrawal et al., 2024).
+Long-context state therefore creates acapacity wallfor the decoding stage in LLM serving: HBM
+limits the batch size before the sparse operators can reach high utilization.
+To relieve this capacity pressure, serving systems such as SGLang and vLLM move KV out of HBM.
+The state-of-the-art approach moves the full KV cache from HBM to local host DRAM, referred
+to asKV offloading(Xie et al., 2026; vLLM Ascend, 2026). Each request keeps only a fixed-size
+sparse-KV bufferin HBM for selected entries, fetching misses from DRAM on demand (Figure 2).
+By removing the full KV cache from HBM, KV offloading allows more requests to run concurrently
+and increases the output throughput.
+However, the other context-growing state in sparse attention, the index, must still remain fully in HBM
+because the indexer scans the complete history to select the top-k tokens. Our measurements show
+that this index state can still make sparse-attention serving concurrency-bound and limit throughput.
+With DeepSeek-V3.2 at context lengths above 120K tokens, the current state-of-the-art KV offloading
+implementation vLLM Ascend (2026) admits only two concurrent requests per data-parallel (DP)
+replica, despite a configured limit of 16 max requests (Sec. 3.1). We characterize three root causes
+that make the index remain the HBM capacity wall. (Section 3.2). First, the index grows with context,
+while the sparse-KV buffer has a fixed size. At long contexts, the index takes most of the per-request
+HBM left after offloading. Second, current engines split HBM between the sparse-KV buffer and
+the index with a static partition set before requests arrive. No single split fits all context lengths, so
+part of HBM stays unused. Third, tensor parallelism (TP) cannot shard the index. All attention heads
+share one index key per token, so every TP rank stores a full copy and repeats the scan.
+We present INDEXSERVE, a shared indexer service for sparse-attention serving. INDEXSERVE
+decouples the index state and scan/select compute from the decode stage and places them in a shared
+pool of accelerators (Figure 2b). This separation is practical because scan/select needs no model
+weights: it uses only the decoder-produced index inputs and the stored index, so the historical index
+can remain in the service itself without model parameters. The decode instances (referred to as
+Decoders) in Prefill-Decode disaggregation Zhong et al. (2024) keep the model weights and the
+remaining decode operators, while INDEXSERVEstores the index and performs token selection.
+INDEXSERVEfollows the model’s original scoring rule, numerical format, and top- k rule, so it
+introduces no approximation to token selection. INDEXSERVEis independent of KV offloading:
+KV offloading removes the KV cache from decoder HBM, while INDEXSERVEremoves the index.
+We build and evaluate INDEXSERVEon top of KV offloading as it is the state-of-the-art for sparse-
+attention serving, and together the two remove all of the growing states from decoder HBM, unlocking
+the high-throughput potential of sparse attention.
+INDEXSERVEis designed to tackle two challenges. First, remote indexer sits on the critical path of
+every sparse-attention layer, so it runs tens of times per decoding step. Host-launched calls and CPU
+copies would break the kernel graph execution (NVIDIA, 2026b) and add their overhead at every
+layer. INDEXSERVEtherefore keeps remote selection inside graph replay, which runs a recorded
+sequence of device operations without launching each one from the host. It registers request and
+response buffers at fixed addresses before capture and moves data directly between device buffers over
+the fast scale-up network on asupernodeZuo et al. (2025); NVIDIA (2026e). Second, one service
+must serve many decoders whose requests have different and growing context lengths. Reserving
+memory for each request’s maximum context wastes HBM, and indiscriminately batching pending
+indexer tasks together delays the completion latency. We introducePagedIndex, which grows each
+request’s index page by page and gives decoders stable logical handles, so the service can share
+memory and change batch members without rebuilding graphs. Moreover,length-aware batching
+uses offline profiles to size batches from currently ready tasks according to the latency objective and
+load. It permits mixed lengths while prioritizing short scans without starving long ones.
+We implement INDEXSERVEon the Huawei CloudMatrix384 supernode (referred to as Ascend
+A3) (Zuo et al., 2025) and compare it with SGLang HiSparseSGLang (2026), vLLM sparse offload-
+ingvLLM Ascend (2026), and ECHOLiu et al. (2026) on DeepSeek-V3.2 and GLM-5.1 at long
+contexts. INDEXSERVE’s peak generation throughput is 2.46–10.35 × that of the three baselines,
+vLLM, SGLang and ECHO.
+2
+[PDF page 3]
+Our contributions are threefold. First, we identify the decoder-resident index as a capacity bottleneck
+that limits sparse-attention batching after KV offloading (Section 3). Second, we design INDEXSERVE
+to move index storage and selection out of decoders without changing the model’s selection rule
+(Section 4). Third, we evaluate INDEXSERVEon two models against three systems, quantifying
+resource-normalized peak throughput gains and their latency cost (Section 5).
+2 BACKGROUND ANDRELATEDWORK
+Sparse attention and its indexer.Sparse attention lets each query attend to a small subset of
+key–value (KV) entries. In DeepSeek Sparse Attention (DSA), the lightningindexerscores each
+causally visible token s for query token t with HI query heads and one shared index key per token,
+then keeps the top-ktoken identities (DeepSeek-AI et al., 2025):
+It,s =
+HIX
+j=1
+wIt,j ReLU (qIt,j)⊤kIs ,S t = TopKIndicess≤t(It,s, k).(1)
+The query vectors qIt,j and weights wIt,j are learned projections of token t; kIs is the compact index
+key for token s. Attention then reads only the KV entries named by St, and combines values with
+softmax weights from scaled query–key dot products. These attention vectors are separate from the
+indexer vectors. The index keys of all visible tokens form theK index, which we call theindexfrom
+here on. Attention touches k tokens, but the index and its per-query scan in Equation 1 still grow with
+the visible context length L. Sparsity comes in two forms. Training-free methods such as QUEST
+add selection to a pretrained dense model (Tang et al., 2024). Training-aware models learn to attend
+sparsely during training as in DSA deployed by DeepSeek-V3.2 and GLM-5.1 (Yuan et al., 2025;
+DeepSeek-AI et al., 2025; GLM-5-Team et al., 2026).
+Algorithm-level optimizations change what is selected.One line of work lowers sparse-attention
+cost by rewriting selection itself. HISA first scores pooled block representatives, then restricts
+token-level selection to the kept blocks, which approximates DSA selections and needs no extra
+training (Xu et al., 2026). IndexCache reuses selected token identities across neighboring layers to
+skip indexer calls (Bai et al., 2026). GLM-5.2’s IndexShare moves cross-layer reuse into training, so
+one indexer supplies selections to a group of four layers (Z.ai, 2026).
+System-level optimizations keep selection fixed.SGLang HiSparse, vLLM sparse offloading
+(Figure 2a), and ECHO preserve selection rules and numerics while offloading full KV to host DRAM
+and retaining a fixed-size sparse-KV buffer of h≥k tokens per request on the accelerator (Xie
+et al., 2026; vLLM Ascend, 2026; Liu et al., 2026). HiSparse integrates cache management and
+transfers into the decode graph, while ECHO overlaps transfers with indexer computation via lossless
+prefetching. All three retain the index on the inference engine.
+Our scope.INDEXSERVEmoves the index of training-aware sparse models such as DSA from
+decoder HBM to other deployed accelerators, preserving the deployed model’s scoring expression,
+numerical format, and top-k rule without adding selection approximations. It complements algorithm-
+level optimizations and can operate with or without KV offloading; our evaluation uses KV offloading.
+3 MOTIVATION: THEK INDEXCAPSDECODEBATCHING
+A DSA request stores two states that grow with context length: the KV cache and the index. KV
+offloading moves the KV cache to DRAM, so decoder HBM then holds a fixed-size sparse-KV buffer
+and a growing index per request. Section 3.1 shows that the decode batch stays small while the sparse
+stages could still use larger batches. Section 3.2 gives three reasons why the index sets this limit, and
+Section 3.3 states the opportunity. All results use the DeepSeek-V3.2 INT8 deployment.
+3.1 INDEXCAPACITYLIMITSDECODEBATCHING
+Sparse attention raises the batch needed to fill the hardware.Decoding is memory-bound at
+small batches, and batching spreads weight reads over more requests (Kwon et al., 2023; Patel et al.,
+3
+[PDF page 4]
+2024; Zhong et al., 2024; Agrawal et al., 2024). Sparse attention makes batching matter more: dense
+long-context attention is bandwidth-bound and saturates early, whereas sparse attention reads only k
+tokens per query, so small batches leave it bound by launch and latency costs. Figure 1a measures
+this gap by profiling each stage alone over batches 4–128: the indexer and sparse attention at a 64K
+context, and dense attention at 32K and 64K. At batch 8, dense attention reaches 89–95% of its
+maximum throughput, versus only 46%, 31%, and 12% for the indexer, sparse attention, and MoE.
+Larger batches improve all three; the indexer levels off near batch 48, while sparse attention and MoE
+continue improving.
+4 16 32 48 64
+Batch per
+DP replica
+0
+25
+50
+75
+100
+Normalized
+throughput (%)
+Indexer + Top-k
+Sparse a/t_tention
+MoE
+Dense a/t_tn., 32K
+Dense a/t_tn., 64K
+(a)
+0 .3 .6 .9 1.2
+Request rate
+(requests/s)
+0
+40
+80
+120
+160
+Throughput
+(tokens/s)
+max batch = 7
+max batch = 4
+max batch = 2
+40K-60K
+80K-100K
+120K-140K (b)
+32K 64K128K w/o
+index
+Prefix length
+0
+30
+60
+90
+120
+HBM/NPU
+(GiB)
+Model
+Sparse-KV
+K index
+Max batch
+0
+20
+40
+60
+80
+Batch/DP
+21
+13 7
+59 (c)
+4K 16K 64K128K256K
+Prefix length
+0
+25
+50
+75
+100
+Cache HBM
+utilization (%)
+115.3K26.4K
+8 24 (d)
+Figure 1: Batching limits in DeepSeek-V3.2 INT8. (a) Stage throughput normalized to each stage’s
+maximum. (b) vLLM sparse offloading on Workloads A–C; labels show maximum active batch per
+DP replica. (c) Analytical HBM capacity with a BF16 index and per-length optimal sparse-KV/index
+split; “w/o index” removes the decoder-resident index. (d) Analytical static-partition HBM utilization
+at maximum concurrency for max-num-seqs of 8 and 24; hatching marks unused HBM and dashed
+lines mark full-utilization prefixes.
+The measured batch stops far below the configured limit.Figure 1b serves the three workloads
+of Section 5.1 with vLLM sparse offloading. Throughput flattens early: as context length grows, the
+maximum active batch per DP replica reaches only 7, 4, and 2, against a configured limit of 16. This
+panel counts admitted requests in end-to-end serving at 40K–140K contexts. Together with Figure 1a,
+this result shows that the batch stays small while the sparse stages would still gain throughput from
+more requests.
+The HBM-resident index leaves substantial batching potential untapped.Figure 1c shows
+analytical upper bounds on the maximum batch size. After model weights, each NPU keeps about
+15.9 GiB of HBM for the sparse-KV buffer and K index. Even under an ideal split optimized
+separately for each prefix length, the bound falls from 21 to 13 to 7 requests between 32K and 128K,
+because each request’s index grows while its sparse-KV buffer stays fixed. Without the index, the
+same budget admits 59 requests at any prefix length, 2.8–8.4×more.
+4
+[PDF page 5]
+3.2 WHY THEINDEXSETS THELIMIT
+Prefix K index
+DRAM full
+KV
+Sparse-KV
+buffer
+32K 0.477 GiB
+2.145 GiB
+(22.2%)
+0.268 GiB
+(1.78×)
+64K 0.953 GiB
+4.289 GiB
+(22.2%)
+0.268 GiB
+(3.56×)
+128K 1.906 GiB
+8.578 GiB
+(22.2%)
+0.268 GiB
+(7.11×)
+Table 1: Per-request payload for DeepSeek-V3.2
+across 61 layers (BF16, 4K-token sparse-KV
+buffer). Parentheses give index/full-KV and
+index/sparse-buffer ratios.
+Index growth dominates the HBM capacity
+requirement.After KV offloading (vLLM As-
+cend, 2026), the index is the only per-request
+state in decoder HBM that still grows. In
+each DeepSeek-V3.2 layer, a context token con-
+tributes 1,152 bytes to the multi-head latent at-
+tention (MLA) KV cache and 256 bytes to the
+index (DeepSeek-AI, 2025), whereas each re-
+quest reserves a fixed 4,096-token sparse-KV
+buffer (SGLang, 2026; vLLM Ascend, 2026). Ta-
+ble 1 quantifies how this imbalance grows with
+context length. Even at a 32K-token context, the
+index occupies 0.477 GiB per request, exceeding
+the 0.268 GiB sparse-KV buffer. At 128K tokens,
+the index grows to 1.906 GiB, 7.11× the sparse-
+KV buffer size, so the index accounts for most of
+the per-request HBM requirement.
+A static partition leaves HBM unused.Current serving engines statically partition HBM between
+the index and the sparse-KV buffer before requests arrive for efficient memory management. Because
+their memory demands scale differently with sequence length, no fixed split is optimal across lengths.
+SGLang HiSparse sets index capacity as a configured multiple of sparse-KV capacity (SGLang,
+2026); vLLM sparse offloading reserves sparse-KV buffers for the configured concurrency and gives
+the rest of HBM to the index. Figure 1d shows what follows. At short prefixes, part of the index pool
+sits idle; at long prefixes, the index pool fills first and reserved sparse-KV slots go unused. A static
+partition therefore wastes HBM on top of the index usage itself.
+TP cannot shard the index.In DeepSeek-V3.2, MLA KV and the index each store one vector
+or key shared across query heads, so neither can be sharded by KV head under tensor parallelism
+(TP). Every TP rank therefore stores the same index keys and repeats scan/select, which duplicates
+both HBM consumption and computation work. This replication makes the HBM capacity wall that
+bounds the batchsize of decoding phase worse.
+3.3 INSIGHT ANDOPPORTUNITY
+Three properties make moving the index out of the serving engine’s HBM practical.
+Scan/select needs no model weights.Unlike projections, scan/select needs only the current token’s
+index query, new index key, and scoring coefficients, plus stored keys (Equation 1), allowing the
+indexer to execute without model parameters. Keeping historical keys there makes the payload
+in each direction independent of context length, at about 8 KiB per layer for fixed HI, dI, and k
+(Appendix E.2).
+Supernode scale-up fabrics provide fast, fine-grained communication.Modern supernode scale-
+up fabrics provide high bandwidth, low latency, and efficient fine-grained data access without
+traversing PCIe or RNIC hops (Zuo et al., 2025; Xiao et al., 2026; NVIDIA, 2026e). We use Huawei
+Huawei Ascend Atlas A3 SuperNode (CloudMatrix384) as a concrete platform to demonstrate
+INDEXSERVE’s design (Appendix A) and discuss its portability to NVIDIA platforms in Appendix F.
+A shared indexer service further improves cluster-wide utilization.The computation of indexer
+occupies only a short portion of each decode step, so an indexer service dedicated to one decoder
+would sit idle while that decoder runs other operators. A shared Indexer Service instead serves
+multiple decoder instances, pooling both their index storage and computation, improving overall
+resource utilization.
+5
+[PDF page 6]
+Full KV cache K indexO(n) context-growing statein HBM
+Model
+weights Projections
+KV lookup
+/ fetch
+Sparse-KV
+buffer
+Sparse attn.
+FFN / MoE
+Host DRAM
+Full KV cache (offloaded)
+Model
+weights Projections
+KV lookup
+/ fetch
+Sparse-KV
+buffer
+Sparse attn.
+FFN / MoE
+Host DRAM
+Full KV cache (offloaded)
+Historical
+K index
+Append key
+Scan + top-k
+Dynamic batching
+Append
+Scan +
+top-k
+Session
+K index
+Proxy
+Session assignment
+Other decoders
+Memory Compute Controla) vLLM sparse offloading b)IndexServe
+Decoder NPU
+HBM Compute
+Decoder NPU
+HBM Compute
+IDs
+No resident
+K index
+Remote
+selection
+Query
+New key
+Score coeffs.
+Indexer service
+Assigned NPU
+Compute HBM
+Token IDs
+Figure 2: Removing the two O(n) HBM states (n: context length). (a) vLLM offloads full KV to
+host DRAM but retains K index storage and scan/select on the decoder. (b) INDEXSERVEmoves both
+to service NPUs. Orange and red outlines mark full KV and K index storage, respectively; dashed
+arrows denote control dependencies.
+4 DESIGN
+4.1 INDEXER AS ASERVICE
+As shown in Figure 2b, INDEXSERVEmoves the index and scan/select into a dedicated accelerator
+pool (Section 3.3), freeing decoder HBM for larger batches. Decoders retain model weights, pro-
+jections, sparse attention, FFN/MoE, and KV storage, which contains a sparse-KV buffer in HBM
+and the full KV cache in host DRAM. The indexer service stores and appends index keys, scans the
+contexts, and returns top-k token IDs. It uses the same scoring expression, numerical format, and
+top-krule as the original serving engine, preserving both selection results and numerical precision.
+In indexer service, a proxy manages the indexes of sessions across multiple decoders. During session
+setup, it selects a service accelerator based on free index capacity and scan load, transfers the full
+context index once, and records the route. The index remains on that selected accelerator throughout
+decoding, and subsequent indexer calls from the session follow the same route. During steady-state
+decoding, only the current-step query, new index key, scoring coefficients, and selected IDs cross the
+decoder–service boundary, none of which grow in size with context length (Appendix E.2).
+4.2 GRAPHREPLAY ANDREMOTECOMMUNICATION
+Remote selection sits on the critical path of every DSA layer, so host-issued launches and CPU
+staging would repeat their overhead tens of times per token. INDEXSERVEtherefore keeps remote
+selection inside graph replay, which runs a recorded sequence of operations without launching each
+one from the host (Figure 3a). Before capture, the runtime registers request and response buffers and
+maps them for remote device access; their addresses stay fixed across replays while their contents
+change with each call.
+After projection, device operations send the inputs over the supernode fabric and wait for the matching
+result, moving tensor data directly between device buffers. The service also replays captured graphs
+for its supported batch sizes. Because each captured graph reads row descriptors from fixed buffers,
+the scheduler changes which sessions occupy which rows by rewriting descriptors, not by rebuilding
+the graph. On both paths, data must be visible before the sender signals readiness or completion.
+4.3 INDEXMEMORY ANDSCHEDULING
+A shared indexer service holds indexes for sessions whose final lengths are unknown. Reserving
+each session’s maximum context would waste the pooled memory, and handles tied to one engine’s
+6
+[PDF page 7]
+Register + map buﬀers
+Decoder graph
+Project Submit
+Match /
+wait
+KV fetch /
+aention
+Request buﬀer
+inputs → ready
+Response buﬀer
+IDs → completion
+Service graph
+Append
+Scan + top-k
+Publish
+Service worker
+PagedIndex · HBM
+Page tables A: B:p2 p5 p1
+p0
+free
+p1
+B
+p2
+A
+p3
+free
+p4
+free
+p5: A
+new
+Grow on demand
+Ready tasks
+Short indexes Long indexes
+Profile-guided batching
+Graph bucket replay
+(a) (b)Memory Compute Control
+One-sided · fixed addresses
+Figure 3: Indexer Service mechanisms. (a) Graph replay with fixed communication buffers and
+device-side synchronization. (b) PagedIndex with on-demand allocation and length-aware, profile-
+guided batching.
+memory layout would make state shared by several engines harder to manage.PagedIndextherefore
+grows each session’s index as needed (Figure 3b). It divides service HBM into fixed-size pages
+and maps logical token positions to those pages. Appending a key fills the last page or allocates
+another, without moving earlier keys. Decoders use stable logical handles, and the service tracks
+page locations and frees pages after their last use.
+Scheduling pooled indexer requests is challenging. Naively batching all queued tasks across decoders
+and sessions can exceed the batch size at which scan throughput saturates and delay the completion
+of short-context indexes. We therefore profile scan throughput and execution time across index
+lengths and supported batch sizes. At each dispatch, the scheduler uses currently ready tasks and
+selects a batch size according to the latency objective and current load. Additionally, Length-aware
+queues guide priority: short-index queues receive more opportunities, while recurring long-index
+opportunities and oldest-first selection prevent starvation. Admission holds back new sessions when
+memory or scan capacity is exhausted. See more details in Appendix E.
+5 EVALUATION
+5.1 SETUP
+We compare INDEXSERVEwith vLLM sparse offloading (vLLM Ascend, 2026), SGLang HiS-
+parse (Xie et al., 2026), and ECHO (Liu et al., 2026) on Ascend A3, using DeepSeek-V3.2 INT8 and
+GLM-5.1 INT4. All baselines run on Ascend backends, including our reimplementation of ECHO’s
+early KV prefetching and indexer-kernel fusion in SGLang. The main comparison uses 16 decoder
+NPUs (TP8×DP2). Workloads A–C replay the same InfiniteBench (Zhang et al., 2024) requests with
+40K–60K, 80K–100K, and 120K–140K contexts and a 128-token output cap. All systems keep full
+KV in DRAM, and we measure decoding only: each request starts generation once its precomputed
+KV cache and index are loaded. We report mean ITL and normalize INDEXSERVEthroughput by
+16/(16 +n), where n is the number of service NPUs used in that run. Idle NPUs on the dedicated
+service server are left out of this count. Appendix B gives evaluation setup details.
+5.2 THROUGHPUT
+Each ratio below compares two systems at their own peak throughput, reached at different request
+rates and latencies, under the accounting of Section 5.1. Freeing index HBM lets more requests share
+decoder weight reads and kernel launches (Section 3.1). In Figure 4, DeepSeek’s maximum batch
+stays at 37 as contexts grow, while baseline batches fall from 7 to 2. This batch gap matches its gain
+over ECHO growing from 3.82 to 8.32×. GLM’s smaller weights leave the baselines more HBM,
+and its gain is 2.46–2.88 ×. The benefit is therefore largest when index memory limits the batch.
+7
+[PDF page 8]
+0
+150
+300
+450
+600
+Throughput
+(tokens/s)
+Workload A
+0 1.25 2.5 3.75 50
+10
+20
+30
+40
+Max batch
+per DP
+0
+125
+250
+375
+500
+Throughput
+(tokens/s)
+Workload B
+0 1.25 2.5 3.75 50
+10
+20
+30
+40
+Max batch
+per DP
+0
+100
+200
+300
+400
+Throughput
+(tokens/s)
+Workload C
+0 1.5 3 4.5 60
+10
+20
+30
+40
+Max batch
+per DP
+0
+150
+300
+450
+600
+Throughput
+(tokens/s)
+0 1.5 3 4.5 60
+25
+50
+75
+100
+Max batch
+per DP
+0
+125
+250
+375
+500
+Throughput
+(tokens/s)
+0 2 4 6 80
+25
+50
+75
+100
+Max batch
+per DP
+0
+100
+200
+300
+400
+Throughput
+(tokens/s)
+0 1.25 2.5 3.75 50
+25
+50
+75
+100
+Max batch
+per DP
+DeepSeek-V3.2 INT8 GLM-5.1 INT4
+Request rate (requests/s)
+SGL/a.sc/n.sc/g.sc HiSparse /v.scLLM sparse oﬀloading /e.sc/c.sc/h.sc/o.sc I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+Figure 4: Generation throughput (upper lines) and maximum batch per DP replica (lower bars) for
+Workloads A–C, TP8×DP2. INDEXSERVEthroughput uses the normalization in Section 5.1. Each
+pair shares a linear request-rate axis; bars have small system-specific offsets around measured rates.
+60 80 100 120 140 1600
+50
+100
+150
+200
+250
+300
+Throughput
+(tokens/s)
+60 80 100 120 140 1600
+70
+140
+210
+280
+DeepSeek-V3.2 INT8 GLM-5.1 INT4
+ITL SLO (ms)
+SGL/a.sc/n.sc/g.sc HiSparse /v.scLLM sparse oﬀloading /e.sc/c.sc/h.sc/o.sc I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+Figure 5: SLO-constrained decoding throughput. Maximum generation throughput under varying
+mean-ITL budgets. INDEXSERVEthroughput uses the normalization in Section 5.1.
+ECHO’s KV prefetching cuts transfer delay but keeps this memory limit. Appendix C tests other
+memory splits.
+SLO-constrained decoding throughput.Figure 5 reports the highest throughput each system
+sustains while mean ITL stays within the Service Level Objective (SLO). Under stringent latency
+constraints (e.g., 80 ms for DeepSeek-V3.2 INT8), INDEXSERVEoffers limited benefits as remote
+selection introduces additional communication and synchronization overhead. As the ITL budget
+is moderately relaxed (e.g., from 80 to 100 ms), INDEXSERVEachieves substantial throughput
+improvements by admitting larger decode batches. In contrast, the colocated baselines quickly reach
+their throughput ceilings because the decoder-resident index limits batch concurrency, preventing
+8
+[PDF page 9]
+0.2
+0.3
+0.4
+0.5
+0.6
+inf
+Request rate
+(requests/s)
+60
+85
+110
+135
+160
+Mean ITL
+(ms)
+SGL/a.sc/n.sc/g.sc
+HiSparse
+/v.scLLM sparse
+oﬀloading
+/e.sc/c.sc/h.sc/o.sc
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+SGL/a.sc/n.sc/g.sc
+/v.scLLM
+/e.sc/c.sc/h.sc/o.sc
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+0
+25
+50
+75
+100
+Latency
+(ms)
+MoE
+A/t_tention
+Indexer
+KV fetch
+Others
+64K 96K 128K
+Context
+length
+0
+6
+12
+18
+24
+Overhead
+(ms)
+11.4713.8116.80
+Send Trans
+/Q_ueueing
+Page Lookup
+Indexer+TopK
+Response Trans
+Others
+0
+5
+10
+15
+20
+DP16/TP1
+DP8/TP2
+DP4/TP4
+DP2/TP8
+0
+0.3
+0.6
+0.9
+1.2
+Max throughput
+(ktokens/s)+16
++16
++13
++7
+/v.scLLM sparse
+oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Indexer
+NPUs
+0
+4
+8
+12
+16
+Total A3
+servers
+0
+1.5
+3
+4.5
+6
+Cluster throughput
+(ktokens/s)
+/v.scLLM sparse
+oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+0
+100
+200
+300
+400
+Throughput
+(tokens/s)
+/v.scLLM sparse
+oﬀloading
++ index decouple
++ graph
++ memory semantic
+communication
++ PagedIndex
++ dynamic batching
+(a) (b) (c) (d) (e) (f)
+Figure 6: Latency and throughput analysis. (a)–(c) and (f): DeepSeek-V3.2 INT8; (d)–(e): GLM-5.1
+INT4, Workload C. (a) Mean ITL versus request rate; inf marks each system’s peak-throughput
+point. (b) Exposed ITL breakdown at 0.2 requests/s. (c) Indexer Service overhead versus context
+length, local batch 12. Times in (b,c) are summed across layers. (d) Peak throughput across DP ×TP
+layouts on 16 decoder NPUs; INDEXSERVEis resource-normalized, with service NPU counts on
+the right axis. (e) Unnormalized cluster throughput versus total A3 servers, TP8 ×DP2, with one
+INDEXSERVEserver dedicated to the service. (f) Cumulative peak-throughput ablation, TP8 ×DP2,
+Workload B; mechanisms accumulate left to right.
+them from effectively exploiting the additional latency budget. As the SLO is relaxed further (e.g.,
+for offline inference or batch processing scenarios), INDEXSERVE’s throughput gains gradually slow
+down and at a 150 ms mean-ITL budget, INDEXSERVEachieves maximum throughput.
+5.3 LATENCY
+Figure 6(a) shows how mean ITL changes as the request rate increases. INDEXSERVEmaintains a
+mean ITL of 75–84 ms as the request rate increases from 0.2 to 0.6 requests/s. Its mean ITL reaches
+149 ms when the system operates at peak throughput. Figure 6(b) breaks down the exposed ITL at 0.2
+requests/s. Remote selection adds data transfer, page lookup, and service waiting to the critical path.
+Summed across all model layers in one decode step, the indexer takes 16.8 ms for INDEXSERVE,
+compared with 9–10 ms for the baselines. ECHO stays faster because it also exposes less KV-fetch
+time. Figure 6(c) further isolates the effect of context length at a fixed batch size of 12. As the context
+length increases from 64K to 128K, the scan-and-select time grows from 6.0 to 10.6 ms, and the total
+Indexer Service latency increases from 11.5 to 16.8 ms.
+5.4 IN-DEPTHANALYSIS
+Decoder parallelism.TP partitions model weights across NPUs but introduces index and KV-cache
+HBM redundancy across TP ranks. DP avoids this cross-rank state redundancy but replicates model
+weights across decoder instances. We evaluate four DP×TP layouts with a fixed budget of 16 decoder
+NPUs. Figure 6(d) shows that INDEXSERVEoutperforms vLLM by 2.30–5.16 ×. The 5.16× gain
+at TP1 shows that the benefit does not depend on eliminating TP-induced index replication. The
+Indexer NPU labels count assigned NPUs rather than fully utilized NPUs, as indexer workloads are
+dispatched across NPUs for better load balancing. Appendix D reports the complete request-rate
+sweeps across all four layouts and workloads.
+Scalability.With one A3 server fixed for the Indexer Service, throughput scales nearly linearly as we
+increase the number of decoder instances, reaching 4,690 tokens/s with 12 decoder instances and 13
+servers in total (Figure 6(e)). Adding more decoder instances causes throughput to drop by 4.7%, as
+the index service reaches its HBM capacity limit, forcing new requests to wait for available index
+9
+[PDF page 10]
+memory. Despite this limit, INDEXSERVEstill achieves 2.96 × the throughput of vLLM at 15 total
+servers. Adding more index service servers is a possible way to handle higher demand and we leave
+this implementation to future work.
+Ablation.We add the mechanisms of Section 4 one at a time, in the order we built INDEXSERVE,
+and measure the peak throughput of each configuration (Figure 6(f)). Moving the index to the
+service alone is slower than the baseline, 45.2 versus 62.4 tokens/s. It admits a much larger batch,
+but host-issued calls and per-layer transfers make each forward pass slower. Graph replay and
+memory-semantic communication (Section 4.2) cut that per-layer cost, which lowers latency and
+raises throughput to 109.9 and 207.5 tokens/s. PagedIndex then removes the service-side static index
+reservation that had capped the batch. It reaches 299.2 tokens/s and needs fewer service NPUs.
+Dynamic batching lowers each request’s indexer latency (Section 4.3) and reaches 346.1 tokens/s,
+5.54×the baseline.
+Scope of the measurements.For the two models and three workloads in Section 5.1, we report
+resource-normalized decoding output throughput. INDEXSERVEpreserves the deployed scoring rule,
+numerical format, and top-k rule by design (Section 4.1). We further validate that its selected token
+IDs and model quality match those of vLLM Ascend, with 100% greedy next-token agreement.
+6 CONCLUSION
+Long-context sparse-attention serving becomes increasingly constrained as the index grows with
+sequence length while remaining in decoder-local HBM. Its growing HBM occupation reduces
+decode concurrency, limits batch size, and prevents sparse attention from translating its computational
+savings into serving throughput. We present INDEXSERVE, which disaggregates index storage and
+selection from decoders and provides them through a shared Indexer Service. The service pools index
+capacity and computation across decoder instances, preserves the original selection semantics, and
+allows decoder and indexer resources to be provisioned independently. Our evaluation demonstrates
+that this service-based disaggregation relieves the decoder HBM capacity bottleneck and enables
+sparse-attention serving to sustain higher concurrency and throughput at long context lengths.
+REFERENCES
+Amey Agrawal, Nitin Kedia, Ashish Panwar, Jayashree Mohan, Nipun Kwatra, Bhargav Gulavani,
+Alexey Tumanov, and Ramachandran Ramjee. Taming throughput-latency tradeoff in LLM infer-
+ence with Sarathi-Serve. In18th USENIX Symposium on Operating Systems Design and Implemen-
+tation (OSDI 24), pages 117–134, 2024. URL https://www.usenix.org/conference/
+osdi24/presentation/agrawal.
+Yushi Bai, Shangqing Tu, Jiajie Zhang, Hao Peng, Xiaozhi Wang, Xin Lv, Shulin Cao, Jiazheng Xu,
+Lei Hou, Yuxiao Dong, Jie Tang, and Juanzi Li. LongBench v2: Towards deeper understanding and
+reasoning on realistic long-context multitasks. InProceedings of the 63rd Annual Meeting of the
+Association for Computational Linguistics (Volume 1: Long Papers), pages 3639–3664, 2025. doi:
+10.18653/v1/2025.acl-long.183. URL https://aclanthology.org/2025.acl-long.
+183/.
+Yushi Bai, Qian Dong, Ting Jiang, Xin Lv, Zhengxiao Du, Aohan Zeng, Jie Tang, and Juanzi Li. Index-
+Cache: Accelerating sparse attention via cross-layer index reuse.arXiv preprint arXiv:2603.12201,
+2026. URLhttps://arxiv.org/abs/2603.12201.
+DeepSeek-AI. DeepSeek-V3.2 model configuration. Official model repository, 2025. URL https:
+//huggingface.co/deepseek-ai/DeepSeek-V3.2/blob/main/config.json.
+Accessed September 16, 2026.
+DeepSeek-AI et al. DeepSeek-V3.2: Pushing the frontier of open large language models.arXiv
+preprint arXiv:2512.02556, 2025. URLhttps://arxiv.org/abs/2512.02556.
+DeepSeek-AI et al. DeepSeek-V4: Towards highly efficient million-token context intelligence.arXiv
+preprint arXiv:2606.19348, 2026. URLhttps://arxiv.org/abs/2606.19348.
+10
+[PDF page 11]
+GLM-5-Team et al. GLM-5: from vibe coding to agentic engineering.arXiv preprint
+arXiv:2602.15763, 2026. URLhttps://arxiv.org/abs/2602.15763.
+Huawei. Atlas 900 A3 SuperNode: Affinity principles. MindCluster 7.3.0 documentation,
+2026a. URL https://www.hiascend.com/document/detail/en/mindcluster/
+730/clustersched/schedulingug/dl_affinity_0007.html. English documen-
+tation; accessed September 23, 2026.
+Huawei. Ascend product models. MindStudio 7.0.0 documentation, 2026b. URL
+https://www.hiascend.com/document/detail/en/mindstudio/700/
+Referenceinformation/productdescription/hardwaredesc_0001.html.
+English documentation; accessed September 23, 2026.
+Huawei. Ascend C API: Basic data transfer. CANN 8.5.0 documentation, n.d. URL
+https://www.hiascend.com/document/detail/en/canncommercial/850/
+API/ascendcopapi/atlasascendc_api_07_0103.html. Accessed September 21,
+2026.
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E.
+Gonzalez, Hao Zhang, and Ion Stoica. Efficient memory management for large language model
+serving with PagedAttention. InProceedings of the 29th Symposium on Operating Systems
+Principles, 2023. URLhttps://arxiv.org/abs/2309.06180.
+Wonbeom Lee, Jungi Lee, Junghwan Seo, and Jaewoong Sim. InfiniGen: Efficient generative
+inference of large language models with dynamic KV cache management. In18th USENIX
+Symposium on Operating Systems Design and Implementation (OSDI 24), pages 155–172, 2024.
+URLhttps://www.usenix.org/conference/osdi24/presentation/lee.
+Di Liu, Meng Chen, Baotong Lu, Huiqiang Jiang, Zhenhua Han, Qianxi Zhang, Qi Chen, Chen-
+gruidong Zhang, Bailu Ding, Kai Zhang, Chen Chen, Fan Yang, Yuqing Yang, and Lili Qiu.
+RetrievalAttention: Accelerating long-context LLM inference via vector retrieval.arXiv preprint
+arXiv:2409.10516, 2024. URLhttps://arxiv.org/abs/2409.10516.
+Guangda Liu, Wenhao Chen, Chengwei Li, Zhenyu Ning, Jing Lin, Yiwu Yao, Quan Chen, Shixuan
+Sun, Jieru Zhao, and Minyi Guo. ECHO: Efficient KV cache offloading with lossless prefetching
+for serving native sparse attention LLMs. In20th USENIX Symposium on Operating Systems
+Design and Implementation (OSDI 26), pages 17–37. USENIX Association, 2026. URL https:
+//www.usenix.org/conference/osdi26/presentation/liu-guangda.
+NVIDIA. Multi-Node NVLink User Guide: Overview. NVIDIA documentation,
+2025. URL https://docs.nvidia.com/multi-node-nvlink-systems/
+mnnvl-user-guide/overview.html. Accessed November 12, 2026.
+NVIDIA. NVIDIA Blackwell Tuning Guide. CUDA documentation, 2026a. URL https://docs.
+nvidia.com/cuda/blackwell-tuning-guide/. Accessed November 12, 2026.
+NVIDIA. CUDA Programming Guide: CUDA Graphs. NVIDIA documentation,
+2026b. URL https://docs.nvidia.com/cuda/cuda-programming-guide/
+04-special-topics/cuda-graphs.html. Accessed September 26, 2026.
+NVIDIA. CUDA Programming Guide: Virtual memory management. NVIDIA documenta-
+tion, 2026c. URL https://docs.nvidia.com/cuda/cuda-programming-guide/
+04-special-topics/virtual-memory-management.html . Accessed November
+12, 2026.
+NVIDIA. NVIDIA GB200 NVL72. NVIDIA product documentation, 2026d. URL https:
+//www.nvidia.com/en-us/data-center/gb200-nvl72/ . Accessed November 12,
+2026.
+NVIDIA. Overview: NVIDIA IMEX service for NVLink networks. NVIDIA documenta-
+tion, 2026e. URL https://docs.nvidia.com/multi-node-nvlink-systems/
+imex-guide/overview.html. Accessed September 16, 2026.
+11
+[PDF page 12]
+NVIDIA. Using NCCL with CUDA Graphs. NCCL documentation, 2026f. URL
+https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/
+cudagraph.html. Accessed November 12, 2026.
+NVIDIA. Overview of the NVSHMEM apis. NVSHMEM documentation, 2026g. URL
+https://docs.nvidia.com/nvshmem/api/latest/api/overview.html. Ac-
+cessed November 12, 2026.
+NVIDIA. Using GPUDirect Async kernel-initiated communication. NVSHMEM documentation,
+2026h. URL https://docs.nvidia.com/nvshmem/api/latest/using.html. Ac-
+cessed November 12, 2026.
+Pratyush Patel, Esha Choukse, Chaojie Zhang, Aashaka Shah,´I˜nigo Goiri, Saeed Maleki, and Ricardo
+Bianchini. Splitwise: Efficient generative LLM inference using phase splitting. InProceedings of
+the 51st Annual International Symposium on Computer Architecture, pages 118–132, 2024. doi:
+10.1109/ISCA59077.2024.00019. URL https://doi.org/10.1109/ISCA59077.2024.
+00019.
+SGLang. HiSparse: Hierarchical sparse attention. SGLang documentation, 2026. URL
+https://github.com/sgl-project/sglang/blob/main/docs/docs/
+advanced_features/hisparse_guide.mdx. Accessed September 16, 2026; documen-
+tation is distinct from the original SGLang paper.
+Jiaming Tang, Yilong Zhao, Kan Zhu, Guangxuan Xiao, Baris Kasikci, and Song Han. QUEST:
+Query-aware sparsity for efficient long-context LLM inference. InProceedings of the 41st
+International Conference on Machine Learning, volume 235 ofProceedings of Machine Learning
+Research, pages 47901–47911, 2024. URL https://proceedings.mlr.press/v235/
+tang24l.html.
+vLLM Ascend. Layerwise and sparse KV cache offloading design. vLLM Ascend docu-
+mentation, 2026. URL https://docs.vllm.ai/projects/ascend/en/latest/
+developer_guide/Design_Documents/layerwise_and_sparse_kv_cache_
+offloading.html. Accessed September 16, 2026.
+Ao Xiao et al. xDeepServe: Model-as-a-service on Huawei CloudMatrix384.arXiv preprint
+arXiv:2508.02520, 2026. URLhttps://arxiv.org/abs/2508.02520.
+Zhiqiang Xie, Zhangheng Huang, Tingwei Huang, Ziyi Xu, Ruiyang Ma, and Christos Kozyrakis.
+HiSparse: Scaling sparse-attention decoding with hierarchical KV cache management.arXiv
+preprint arXiv:2608.07009, 2026. URLhttps://arxiv.org/abs/2608.07009.
+Yufei Xu, Fanxu Meng, Fan Jiang, Yuxuan Wang, Ruijie Zhou, Zhaohui Wang, Jiexi Wu, Zhixin Pan,
+Xiaojuan Tang, Wenjie Pei, Tongxuan Liu, Di Yin, Xing Sun, and Muhan Zhang. HISA: Efficient
+hierarchical indexing for fine-grained sparse attention. InConference on Language Modeling,
+2026. URLhttps://arxiv.org/abs/2603.28458v4.
+Jingyang Yuan, Huazuo Gao, Damai Dai, Junyu Luo, Liang Zhao, Zhengyan Zhang, Zhenda Xie,
+Yuxing Wei, Lean Wang, Zhiping Xiao, Yuqing Wang, Chong Ruan, Ming Zhang, Wenfeng
+Liang, and Wangding Zeng. Native sparse attention: Hardware-aligned and natively trainable
+sparse attention. InProceedings of the 63rd Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 23078–23097, 2025. doi: 10.18653/v1/2025.acl-long.
+1126. URLhttps://aclanthology.org/2025.acl-long.1126/.
+Z.ai. GLM-5.2: Built for long-horizon tasks. Official model release, 2026. URL https://
+huggingface.co/blog/zai-org/glm-52-blog. Published June 17, 2026.
+Xinrong Zhang, Yingfa Chen, Shengding Hu, Zihang Xu, Junhao Chen, Moo Khai Hao, Xu Han,
+Zhen Leng Thai, Shuo Wang, Zhiyuan Liu, and Maosong Sun. ∞Bench: Extending long context
+evaluation beyond 100k tokens. InProceedings of the 62nd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers), pages 15262–15277, 2024. doi: 10.18653/
+v1/2024.acl-long.814. URLhttps://aclanthology.org/2024.acl-long.814/.
+12
+[PDF page 13]
+Yinmin Zhong, Shengyu Liu, Junda Chen, Jianbo Hu, Yibo Zhu, Xuanzhe Liu, Xin Jin, and Hao
+Zhang. DistServe: Disaggregating prefill and decoding for goodput-optimized large language
+model serving. In18th USENIX Symposium on Operating Systems Design and Implementa-
+tion (OSDI 24), pages 193–210, 2024. URL https://www.usenix.org/conference/
+osdi24/presentation/zhong-yinmin.
+Pengfei Zuo et al. Serving large language models on Huawei CloudMatrix384.arXiv preprint
+arXiv:2506.12708, 2025. URLhttps://arxiv.org/abs/2506.12708.
+13
+[PDF page 14]
+A ASCENDA3 SUPERNODE, A3 SERVER,AND910C NPU
+This appendix gives the platform-specific implementation of the graph and memory-semantic commu-
+nication design in Section 4.2. The design needs mapped remote memory, device-initiated transfers,
+and explicit completion ordering. The mechanisms below meet those requirements on Ascend A3;
+their names and topology are not part of the service interface.
+A.1 HARDWARE HIERARCHY AND MEMORY PLACEMENT
+This paper uses three hardware terms at three levels. TheAscend A3 supernodeis the complete
+scale-up system. It spans 12 compute racks and four communication racks and contains 48A3 servers,
+768 Ascend 910C NPUs, and 192 Kunpeng CPU sockets. AnA3 serveris the unit that the public
+CloudMatrix paper calls a compute node. It contains 16910C NPUs, four CPU sockets, and seven
+first-level Unified Bus (UB) switches. We count servers when describing deployment scale and
+NPUs when describing parallelism or resource allocation. Huawei’s English product documentation
+identifies the Atlas 900 A3 SuperNode as the A3 cluster basic unit (Huawei, 2026b). Its English
+scheduling manual gives the corresponding multi-server hierarchy (Huawei, 2026a).
+Figure 7 shows these boundaries. Second-level UB switches connect the 48 A3 servers without
+oversubscribing the scale-up fabric (Zuo et al., 2025). Here,cross-servermeans crossing A3 servers
+within one supernode; it does not mean crossing the separate scale-out network between supernodes.
+Compute
+rack 0
+Compute
+rack 11
+L2 UB fabric · 4 communication racks · non-oversubscribed
+A3 server 0 A3 server 3 A3 server 44 A3 server 47
+64 GB HBM
+910C NPU 0
+64 GB HBM
+910C NPU 1
+64 GB HBM
+910C NPU 14
+64 GB HBM
+910C NPU 15
+7 L1 UB switches · uplinks to L2 fabric in (a)
+CPU socket 0
+DRAM
+CPU socket 1
+DRAM
+CPU socket 2
+DRAM
+CPU socket 3
+DRAM
+(a)Ascend A3 SuperNode 12 compute racks · 48 A3 servers · 768 NPUs · 192 CPU sockets
+… ……
+(b)A3 server 16 Ascend 910C NPUs (4 shown) · 4 CPU sockets
+SIO SIO
+…
+Per NPU: 24 AIC + 48 AIV (MTE2/MTE3); UB 7 × 28 = 196 GB/s.
+Per CPU socket: UB 5 × 28 = 140 GB/s. One-way endpoint peaks; UB links bundled.
+Figure 7: Ascend A3 hardware hierarchy and UB interconnect. (a) The A3 supernode contains 48 A3
+servers across 12 compute racks, connected through the L2 UB fabric in four communication racks.
+(b) Each A3 server has seven L1 UB switches, 16 910C NPUs (four shown), and four CPU sockets.
+Each NPU connects to HBM, each CPU connects to DRAM, and SIO connects paired NPUs. UB
+links are drawn as bundles; individual switch-plane wiring is omitted. Bandwidth annotations are
+one-way endpoint peaks for the reference configuration.
+Each 910C NPU has 64 GB of HBM, 24 AI Cube (AIC) cores, 48 AI Vector (AIV) cores, and up
+to 1.6 TB/s of local memory bandwidth. The four CPU sockets of an A3 server form four NUMA
+domains. All decoder–service traffic in our evaluation shares the NPU ingress and egress path of this
+fabric. Paired NPUs are connected by the SIO interconnect (Zuo et al., 2025). UB attaches both NPU
+memory and CPU DRAM to the scale-up fabric. Placing the indexer on another server therefore adds
+no separate low-bandwidth PCIe-to-RNIC path. The decoder can keep a sparse-KV buffer in HBM,
+back it with a DRAM-resident full KV cache, and exchange requests with a service that holds the
+past index in service HBM.
+14
+[PDF page 15]
+A.2 GLOBAL ADDRESSING AND DEVICE-DRIVEN ACCESS
+UB provides a global physical address space forfabric-attachedmemory. An NPU’s virtual addresses
+reach this space through its memory mappings and hardware address translation. The runtime
+establishes page-table mappings; the memory management unit translates the virtual address used
+by a device kernel into a fabric-attached physical address. This allows byte-addressable access to
+mapped remote HBM or CPU DRAM across the supernode. It does not make every host allocation
+remotely accessible: private host memory is not the same as memory configured for fabric access.
+A global physical address space also does not mean that different processes use the same virtual
+addresses.
+INDEXSERVEuses this fabric for small, memory-semantic transfers between the decoder and the
+remote indexer service. At initialization, the runtime allocates communication regions, registers them
+with the memory backend, and exchanges the information needed to set up accessible mappings. Each
+participant keeps its own mapped address and the offsets of request, response, and control slots. It
+keeps those mappings valid until all graph references and outstanding transfers have drained. Device
+kernels running on compute cores then access mapped remote memory through memory-transfer
+operations (Huawei, n.d.). These kernels gather current-step inputs, transfer them to the service, and
+publish completion without a separate host-issued copy for each field. The same mechanism returns
+selected token IDs to the decoder. This device-driven path is especially useful for the small exchanges
+repeated at every model layer.
+Global reachability does not give a coherent shared heap. The runtime orders payload writes before it
+publishes completion, checks request identity before consuming a response, and delays buffer reuse
+until consumption. These rules keep the graph’s addresses stable while the contents change on each
+replay. Kernel-driven transfers also use device resources, so running more of them in parallel can
+interfere with model execution.
+A.3 ASCEND MAPPING AND CONCURRENT TRANSFER KERNELS
+The Ascend implementation uses MemFabric’s shared-memory mappings to expose the commu-
+nication regions to device kernels. A remote location comes from the mapping’s base, the peer’s
+runtime-provided symmetric-region stride, and its slot offset. The runtime supplies the stride because
+its virtual layout can reserve more space per participant than the memory that participant contributes.
+The kernel uses this mapping metadata to resolve a peer address, and keeps the resulting mappings
+across graph replays.
+Ascend’s compute and transfer resources make this mapped path programmable. Each 910C NPU
+contains the AIC and AIV cores shown in Figure 7. The AIV execution path has on-chip buffering
+and two memory transfer engines, MTE2 and MTE3, for moving data between global memory and
+the local buffer. Ascend C DataCopy operations express these transfers (Huawei, n.d.). With a
+valid remote mapping, global memory can point to a peer’s fabric-attached memory. The kernel can
+therefore gather decoder fields and write remote slots through the memory path without staging the
+numerical payload in a CPU buffer.
+The request kernel gives independent fields to several AIV cores so that their transfer engines can
+run at the same time. The prototype uses nine cores to copy nine segments to fixed, 32-byte-aligned
+offsets. The cores synchronize after their payload transfers; one chosen core publishes the request
+marker and owns the response protocol. The core-local buffer stays part of the transfer path. Memory-
+semantic communication therefore avoids a CPU bounce buffer and can remove an intermediate
+packed HBM buffer; it does not mean that data skips all buffers or moves for free.
+Synchronization must match the execution resources that take part. The prototype uses an AIV-only
+barrier for its communication cores after their payload transfers. Control transfers are padded to the
+backend’s supported granularity, which is 32 bytes here. The chosen publishing core then writes the
+ready or completion marker after the matching payload is visible. Appendix E.2 states these ordering
+rules without Ascend-specific barriers and alignment, and says which copies are removed.
+15
+[PDF page 16]
+A.4 BANDWIDTH AND LATENCY FOR INDEXER DISAGGREGATION
+Endpoint link rates and sustained memory-transfer bandwidth are different quantities. In the reference
+configuration, each NPU has seven 28 GB/s UB links, totaling 196 GB/s in one direction; each
+CPU socket has five such links, totaling 140 GB/s. These are aggregate endpoint line rates, not the
+bandwidth of every NPU–DRAM pair.
+Table 2: Memory-access performance from the reference platform characterization. NPU bandwidth
+is sustained bandwidth when an NPU reads the indicated memory. Latency is the reported access
+latency for that path, not the decoder–service round-trip time. These measurements are distinct from
+endpoint line rates and from INDEXSERVE’s end-to-end results.
+Memory accessed over UB NPU bandwidth (GB/s) Latency (µs)
+Other-package HBM, same server 165 0.7
+HBM, different server 160 2.1
+CPU DRAM, same server 112 0.8
+CPU DRAM, different server 110 2.2
+Low access latency matters because each layer waits for its selection result before sparse attention
+can proceed. Table 2 reports 0.7–2.1 µs for remote HBM access, with cross-server bandwidth close
+to the in-server path. This supports small exchanges over the scale-up fabric, although software
+synchronization and indexer execution add to the full round trip. INDEXSERVEkeeps scans over the
+stored index keys inside the service and sends only current-step inputs and selection results during
+decode.
+A.5 STRIPEDDRAMBACKING ACROSSCPUSOCKETS
+Larger decoder batches also raise the KV traffic that CPU DRAM must supply. Host–accelerator
+bandwidth is a known limit for KV offloading: ECHO, for example, studies recall over a 64 GB/s
+PCIe Gen5 connection between the host and each GPU (Liu et al., 2026). The supernode exposes
+multiple CPU sockets through UB, but placing a KV pool behind one socket can still concentrate its
+reads on that socket’s egress. This matters most for the baseline’s shared full-KV pool in DRAM:
+tensor-parallel ranks in the same data-parallel group share one DRAM-resident full KV cache (vLLM
+Ascend, 2026). Sharing stores one copy while several ranks can still fetch KV at the same time.
+We stripe the pool’s physical backing across CPU sockets so KV reads can use their combined
+egress bandwidth. We apply the same CPU-socket striping optimization to the DRAM-resident
+full-KV pools of all four evaluated systems: vLLM, SGLang HiSparse, ECHO, and INDEXSERVEas
+a system-level memory-placement optimization rather than an INDEXSERVE-specific advantage. A
+stable logical address space maps successive stripes to different sockets; decoder block handles and
+captured graph pointers do not change. The stripes must be fine enough to spread a layer’s working
+set, not just to balance total allocation across all layers. This mapping keeps one CPU socket’s supply
+bandwidth from becoming the bottleneck at large batches. It does not remove contention at NPU
+ingress or elsewhere in the shared fabric.
+B EVALUATIONDETAILS
+B.1 SETUP
+Hardware and models.All servers belong to the same Ascend A3 supernode (Appendix A). Each
+A3 server has 16 Ascend 910C NPUs. The main comparison uses one decoder server and a separate
+service server. The scalability experiment uses up to 14 decoder servers with one service server.
+DeepSeek-V3.2 INT8 occupies 647 GiB across 61 layers; GLM-5.1 INT4 occupies 391 GiB across
+78 layers. Both models use BF16 MLA KV entries; all systems keep the full KV cache in DRAM.
+Like ECHO (Liu et al., 2026), we separate prefill from decode. Each request starts generation after its
+precomputed KV cache and index have been loaded. INDEXSERVEkeeps the index in service HBM.
+16
+[PDF page 17]
+Software versions and Ascend ports.We run SGLang v0.5.17 and vLLM v0.26.0 with their
+Ascend backends, using vLLM Ascend v0.26.0rc1. Our HiSparse baseline uses an Ascend port under
+internal development within the SGLang community. We reimplement ECHO’s early KV prefetching
+and its fusion into the indexer kernels in SGLang’s Ascend backend. All baselines support graph
+execution.
+Baseline decode path.During decoding, each baseline offloads the full KV cache to a DRAM pool
+and keeps the full index in HBM. At each step, it fills an HBM-resident sparse-KV buffer from the
+indexer’s top-kselection, reusing cached entries and fetching only misses.
+Baseline settings.The main throughput comparison uses max-num-seqs=16 for vLLM (vLLM
+Ascend, 2026) and host to device ratio=5 for SGLang HiSparse and ECHO (SGLang, 2026).
+The latter sets the ratio of index-token capacity to sparse-KV-token capacity. Appendix C varies
+the static capacity split. The separate decoder-parallelism sweep uses vLLMmax-num-seqs=24
+(Appendix D).
+Configuration for the model analysis in Section 3.That analysis uses the DeepSeek-V3.2 INT8
+model on vLLM Ascend v0.26.0rc1-a3 with TP8 × DP2, EP16, ACLGraph, vLLM sparse offloading,
+k= 2048, and a 4096-token sparse-KV buffer per request per layer. For Figure 1a, we replay each
+stage for over 20 seconds on two TP8 replicas and time its graph with device events. Throughput
+is normalized to each stage’s maximum throughput. Larger batches did not increase throughput.
+Hardware checks show that these peaks are limited by compute, bandwidth, or data movement. The
+INT8-quantized indexer and sparse attention use a 64K context; dense attention uses 32K and 64K
+contexts with 16 heads per NPU; MoE includes routing and communication. Figure 1b samples
+the same three context-length groups as Workloads A–C and uses vLLM sparse offloading with
+max-num-seqs=16. It replays Poisson arrivals with the same 128-token output cap. Figure 1c
+excludes runtime overhead and page rounding; model weights occupy 45.4 GiB of each NPU’s
+61.3 GiB HBM, and the remaining 15.9 GiB is split between the sparse-KV buffer and index. The
+capacity bound is an idealized example and the stage profile is a microbenchmark, so the two show
+different aspects of the same deployment rather than one configuration.
+Resource accounting.Throughput counts completed output tokens per second. For a 16-NPU
+decoder and n service NPUs, we multiply INDEXSERVEthroughput by 16/(16 +n). Unused NPUs
+on the service server are excluded from this per-NPU accounting. The scalability comparison instead
+counts whole servers, each with 16 NPUs. At a total of m servers, INDEXSERVEuses m−1 decoder
+servers and one service server; vLLM uses all m for decoding. Mean ITL is the time between
+consecutive output tokens.
+C SENSITIVITY TOSTATICCAPACITYPARTITIONS
+Sparse-offloading runtimes split cache HBM between an index and a sparse-KV staging buffer. The
+split is fixed before a request arrives, even though the two pools grow differently with context length
+and concurrency. This appendix first shows how vLLM sparse offloading and SGLang HiSparse
+expose that split. It then gives the full vLLM sensitivity sweep we used to pick the main-paper
+configuration.
+vLLM sparse offloading: per-request sparse-KV slots.vLLM configures a maximum number
+of concurrent sequences through max-num-seqs. Let this value be C. The runtime reserves a
+sparse-KV buffer for each of the C possible sequences and uses the remaining cache HBM for index
+entries. In our configuration, each admitted request can stage 4,096 sparse-KV tokens per layer. If M
+is the cache-HBM budget,m s is the per-request sparse-KV-buffer footprint, andm i(L)is the index
+footprint of a request with context lengthL, a simplified capacity bound is
+BC(L) = min
+
+C, M−Cm s
+mi(L)
+
+, M≥Cm s.(2)
+This expression leaves out allocator metadata, page rounding, graph workspaces, and other runtime
+allocations. A small C can cap the batch while leaving index capacity unused. A large C reserves
+more sparse-KV slots but leaves less HBM for long-context indexes. We evaluateC∈ {8,16,24,32} .
+17
+[PDF page 18]
+SGLang HiSparse: index-to-sparse-KV token ratio.SGLang HiSparse instead sets index-
+token capacity as a multiple of sparse-KV token capacity (SGLang, 2026). Let R be this
+host to device ratio, Ts be the aggregate sparse-KV-token capacity, and Ti =RT s be the
+index-token capacity. If cs and ci are the corresponding bytes per token, the cache-HBM constraint
+gives
+Ts = Mcs +Rc i , B R(L) = min Tsh , RTsL  ,(3)
+where h is the sparse-KV reservation per admitted request. A larger R gives more token capacity
+to the index and less to sparse-KV staging. So vLLM fixes the number of per-request staging slots,
+whereas SGLang fixes a ratio between two aggregate token capacities. Both are static, and their best
+settings depend on the context-length and concurrency distribution.
+Methodology.Figures 8–15 compare only vLLM sparse offloading and INDEXSERVE. Both
+models use TP8×DP2 on 16 decoder NPUs. Each figure follows the Workload A/B/C definitions
+in Section 5.1. The setting in each title applies only to vLLM; INDEXSERVEhas no corresponding
+static partition. We normalize each INDEXSERVEpoint by 16/(16 +n), where n is the service-NPU
+count for that model, workload, and setting, and label itIndexServe (normalized). DeepSeek-V3.2
+under Workload C withmax-num-seqs=32is capacity-unavailable.
+0 1.5 3 4.5 60
+125
+250
+375
+500
+Workload A
+0 1.5 3 4.5 6
+Workload B
+0 1.5 3 4.5 6
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 8: DeepSeek-V3.2 INT8, TP8×DP2, with vLLM max-num-seqs=8. Panels show Work-
+loads A, B, and C. INDEXSERVEis normalized by total allocated NPUs; vLLM uses the 16 decoder
+NPUs.
+0 1.5 3 4.5 60
+125
+250
+375
+500
+Workload A
+0 1.5 3 4.5 6
+Workload B
+0 1.5 3 4.5 6
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 9: DeepSeek-V3.2 INT8, TP8×DP2, with vLLM max-num-seqs=16. Panels show Work-
+loads A, B, and C; INDEXSERVEthroughput is resource-normalized.
+18
+[PDF page 19]
+0 1.5 3 4.5 60
+125
+250
+375
+500
+Workload A
+0 1.5 3 4.5 6
+Workload B
+0 1.5 3 4.5 6
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 10: DeepSeek-V3.2 INT8, TP8 ×DP2, with vLLM max-num-seqs=24. Panels show
+Workloads A, B, and C; INDEXSERVEthroughput is resource-normalized.
+0 1.5 3 4.5 60
+125
+250
+375
+500
+Workload A
+0 1.5 3 4.5 6
+Workload B
+0 1.5 3 4.5 6
+Workload C
+/v.scLLM capacity
+unavailable
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 11: DeepSeek-V3.2 INT8, TP8 ×DP2, with vLLM max-num-seqs=32. Panels show
+Workloads A, B, and C. vLLM cannot admit Workload C; INDEXSERVEthroughput is resource-
+normalized.
+0 2 4 6 80
+125
+250
+375
+500
+Workload A
+0 2 4 6 8
+Workload B
+0 2 4 6 8
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 12: GLM-5.1 INT4, TP8×DP2, with vLLM max-num-seqs=8. Panels show Workloads A,
+B, and C; INDEXSERVEthroughput is resource-normalized.
+19
+[PDF page 20]
+0 2 4 6 80
+125
+250
+375
+500
+Workload A
+0 2 4 6 8
+Workload B
+0 2 4 6 8
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 13: GLM-5.1 INT4, TP8×DP2, with vLLM max-num-seqs=16. Panels show Workloads
+A, B, and C; INDEXSERVEthroughput is resource-normalized.
+0 2 4 6 80
+125
+250
+375
+500
+Workload A
+0 2 4 6 8
+Workload B
+0 2 4 6 8
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 14: GLM-5.1 INT4, TP8×DP2, with vLLM max-num-seqs=24. Panels show Workloads
+A, B, and C; INDEXSERVEthroughput is resource-normalized.
+0 2 4 6 80
+125
+250
+375
+500
+Workload A
+0 2 4 6 8
+Workload B
+0 2 4 6 8
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 15: GLM-5.1 INT4, TP8×DP2, with vLLM max-num-seqs=32. Panels show Workloads
+A, B, and C; INDEXSERVEthroughput is resource-normalized.
+D SENSITIVITY TODECODERPARALLELISM
+This appendix reports request-rate sweeps for the DP ×TP layouts in Section 5. We use GLM-
+5.1 INT4 and hold the decoder budget at 16 NPUs. The four layouts are DP16 ×TP1, DP8×TP2,
+DP4×TP4, and DP2×TP8. A larger TP therefore leaves fewer independent DP replicas while the
+decoder budget stays fixed. This sweep also tests whether INDEXSERVE’s gain comes only from
+removing rank-local index replication under TP. The colocated baseline’s replication factor falls with
+TP and is gone at TP1. A resource-normalized gain at TP1 therefore cannot come from removing TP
+20
+[PDF page 21]
+replication. The full curves across the four layouts show that the gain stays as the replication factor
+changes. All figures use the max-num-seqs=24 source data and follow the Workload A/B/C
+definitions in Section 5.1. The setting applies to vLLM; INDEXSERVEhas no corresponding static
+partition.
+The horizontal axis is the total offered request rate across all DP replicas. The curves therefore show
+both how many independent replicas a layout has and how each wider TP group runs a request. We
+plot only vLLM sparse offloading and INDEXSERVE. Each INDEXSERVEpoint is labeledIndexServe
+(normalized)and scaled by 16/(16 +n) using the service-NPU count n recorded for that layout and
+workload.
+0 10 20 30 400
+500
+1000
+1500
+2000
+Workload A
+0 10 20 30 40
+Workload B
+Indexer service
+HBM wall
+0 10 20 30 40
+Workload C
+Indexer service
+HBM wall
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 16: GLM-5.1 INT4 request-rate sweeps with TP1 ×DP16 on 16 decoder NPUs and vLLM
+max-num-seqs=24. Panels show Workloads A, B, and C; Workloads B and C reach the HBM
+capacity of one A3 server allocated to the Indexer Service.
+0 6 12 18 240
+300
+600
+900
+1200
+Workload A
+0 6 12 18 24
+Workload B
+0 6 12 18 24
+Workload C
+Indexer service
+HBM wall
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 17: GLM-5.1 INT4 request-rate sweeps with TP2 ×DP8 on 16 decoder NPUs and vLLM
+max-num-seqs=24. Panels show Workloads A, B, and C; Workload C reaches the HBM capacity
+of one A3 server allocated to the Indexer Service.
+21
+[PDF page 22]
+0 3 6 9 120
+200
+400
+600
+800
+Workload A
+0 3 6 9 12
+Workload B
+0 3 6 9 12
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 18: GLM-5.1 INT4 request-rate sweeps with TP4 ×DP4 on 16 decoder NPUs and vLLM
+max-num-seqs=24.
+0 2 4 6 80
+125
+250
+375
+500
+Workload A
+0 2 4 6 8
+Workload B
+0 2 4 6 8
+Workload C
+/v.scLLM sparse oﬀloading
+I/n.sc/d.sc/e.sc/x.scS/e.sc/r.sc/v.sc/e.sc
+(normalized)
+Oﬀered request rate (requests/s, all DPs)
+Output throughput (tokens/s)
+Figure 19: GLM-5.1 INT4 request-rate sweeps with TP8 ×DP2 on 16 decoder NPUs and vLLM
+max-num-seqs=24.
+22
+[PDF page 23]
+E DESIGN ANDCOMMUNICATIONDETAILS
+This appendix expands the service setup, graph execution, memory management, and scheduling in
+Section 4. It also gives the payload and metadata behind the fixed-buffer interface in Section 4.2.
+Appendix A describes the Ascend implementation.
+E.1 SESSION SETUP AND SERVICE BOUNDARY
+The proxy assigns a new session to one service accelerator using both free index capacity and expected
+scan load. Admission counts index pages, page tables, graph workspaces, and communication buffers.
+The service loads the initial index and publishes its logical handle only after that index and the
+decoder’s KV backing are ready. This first load sends the full prefix index. The session keeps the
+same owner during ordinary decoding. The proxy sets up this route but does not have to relay each
+call’s tensor data through CPU memory.
+DSA separates model-dependent projections from a scan over the stored index keys (Equation 1).
+At layer ℓ and token step t, the decoder produces HI index queries qIt ∈R HI ×dI , one new index
+key kIt ∈R dI , and scoring coefficients wIt ∈R HI (DeepSeek-AI et al., 2025). The decoder keeps
+these projections, including the model’s positional processing and the chosen numerical format. The
+service owns the past index and the operators that consume these projected values.
+A service task covers one session, token step, and indexer-bearing layer. Tasks may share a batch
+only when they have the same owner and compatible scoring operations and numerical formats. For
+each task, the service appends the new key and its scale to the correct sequence and layer, scans the
+causally visible keys, applies the same top-k rule, and returns the selected token identities. The scan
+sees the update so that the current token can be selected. The full score vector stays on the service.
+Model weights, the decoder hidden state, and the stored index keys do not cross the boundary on
+each decode call. The decoder uses the returned identities to find sparse-KV-buffer hits and fetch
+missing KV before running sparse attention. Each session retains its own index, valid length, and
+output when tasks share a batch.
+E.2 PER-REQUEST PAYLOAD AND COMMUNICATION PROTOCOL
+DeepSeek-V3.2 specifies HI = 64, dI = 128, and k= 2048 (DeepSeek-AI, 2025). Table 3 counts
+the numerical payload for the prototype’s INT8-quantized indexer format. It uses INT8 queries and
+index keys, FP16 scales and scoring coefficients, and INT32 selected identities. A query has one
+scale per head, while each new index key has one scale. Transport alignment, graph-bucket padding,
+and control fields add to the actual transfer.
+Table 3: Numerical payload for one request at one indexer-bearing layer in the DeepSeek-V3.2
+INT8-quantized indexer format. Descriptor, completion, and optional miss-plan bytes are additional;
+the entries do not describe a padded transport-buffer allocation.
+Direction Field Shape and format Bytes
+Decoder→service Index queries64×128INT8 8,192
+Query scales64FP16 128
+Scoring coefficients64FP16 128
+New index key128INT8 128
+New-key scale1FP16 2
+Input numerical payload 8,578
+Service→decoder Selected token IDs2048INT32 8,192
+More generally, for element widthsb q,b w,b I, andb id in bytes, the request and response sizes are
+Sreq =H I dI bq +H I bw +d I bI +S scales +S descriptor,
+Sresp =kb id +S result metadata. (4)
+The INT8-indexer numerical exchange totals 16,770 bytes, approximately 16.38 KiB per layer. As
+a separate format example, BF16 queries alone occupy 16 KiB. With BF16 new keys and FP16
+23
+[PDF page 24]
+coefficients, the unquantized input payload is 16,768 bytes; adding INT32 top-2048 IDs gives 24.375
+KiB. Each example keeps its own numerical configuration.
+A descriptor travels with the numerical payload. It identifies the model adapter, sequence and
+generation, layer, token step, invocation, valid length, index handle, and response slot. These fields
+specify which resident state to update and which decoder may consume the result. A compact miss
+plan also gives destination slots and backing addresses and carries a residency version.
+For fixed HI, dI, and k, this per-call numerical exchange does not grow with context length L,
+although resident index size and scan work do. Setup loads all L index keys for each indexer-bearing
+layer. At 128K tokens, this is 16.25 MiB per layer in the INT8 key/scale format, or 32 MiB in BF16.
+These initial transfers are counted separately from decode calls. The selected KV takes a different
+path, directly from the DRAM-resident full KV cache to the sparse-KV buffer. For DeepSeek-V3.2,
+at k= 2048 and 1152 bytes per BF16 MLA KV entry, an all-miss layer needs 2.25 MiB per request
+on that path. Other model adapters use Equation 4 with their own head counts, dimensions, and
+numerical formats.
+The protocol separates routing information, per-invocation state, and completion state. Routing
+information binds a session to its service owner and registered communication slots. Invocation
+metadata gives the sequence generation, layer, token step, model/format, valid index length, and
+logical index handle. Completion metadata echoes the invocation identity and records status so a
+decoder can distinguish the current result from an earlier use of the same slot.
+On the request path, the decoder writes the numerical inputs and descriptor before publishing a
+ready marker. The service resolves the index handle, installs any needed page mapping, and appends
+the new key before scan/select. On the response path, the service writes selected IDs and response
+identity before publishing completion. The decoder’s device-side wait checks that the completion
+belongs to its current call before releasing the dependent KV lookup, fetch, and attention operations.
+Payload visibility precedes marker visibility on both paths, and marker observation precedes payload
+consumption. The slot remains assigned to its call until the response has been consumed. Identity
+checks and generation changes prevent a late completion from being used as a new result.
+The backend exposes registration, mapped address exchange, request publication, completion obser-
+vation, and deregistration after quiescence. A registration record binds a buffer to its owner, access
+permissions, size, and lifetime. Model code uses logical handles and stable buffers, and the backend
+resolves them to reachable addresses. A direct-pack kernel writes input fields to their assigned offsets
+in the remote slot, removing a separate local packed-request buffer. Block tables are versioned
+and updated when mappings change instead of being copied in full every layer. Zero-copy avoids
+CPU payload staging and needless intermediate buffer copies. The service may gather rows into the
+contiguous local layout used by its scan operator.
+An owner submits one request only after the inputs match across TP ranks. If the model shards query
+projections, an assembly step runs before the service call. Returned IDs go to the ranks that use the
+same selection. Data and completion markers use separate ownership rules so consumers cannot
+overwrite an unread result.
+E.3 GRAPH REPLAY AND STABLE ADDRESSING
+The decoder captures submission, completion observation, and result use with fixed request and
+response buffer addresses. Each replay updates the current inputs, index handle, and invocation
+identity in those buffers. A device-side wait releases KV lookup only after the matching result arrives.
+A change in decoder batch configuration selects the corresponding captured graph.
+The service captures a separate graph for each supported execution bucket. An execution bucket fixes
+the batch shape and the addresses of inputs, outputs, and workspaces. Before replay, the scheduler
+fills row descriptors with the chosen tasks, their index handles, and valid lengths. Unused rows are
+masked. Changing row membership or index length changes runtime data rather than the graph’s
+buffer bindings.
+The communication backend maps a registered region into an address that a device can reach across
+the fabric. Inside the service, PagedIndex maps each logical index position to its HBM page. The
+communication region stays pinned across replays, while the index’s page-table entries grow as the
+24
+[PDF page 25]
+sequence appends tokens. The page-table directory also has a stable address and enough metadata
+capacity for the admitted configuration. Adding an index page updates an entry before the consuming
+graph runs without replacing the directory or moving existing keys. This indirection lets batch
+membership change and indexes grow under graph replay.
+E.4 PAGEDINDEX ALLOCATION AND CAPACITY
+PagedIndex maintains a page table for each session at each indexer-bearing layer. Let P be the
+number of keys per page and sI the bytes per key, including any scale. Token position t uses logical
+page ⌊t/P⌋ and offset tmodP . Physical pages need not be adjacent. Scan/select resolves them
+through the page table, while the decoder keeps the same logical handle.
+For a prefix of length Lr, the initial load allocates ⌈Lr/P⌉ pages per layer. New keys fill the last
+page. When it is full, the allocator takes a free page and publishes its mapping before the append
+runs. Earlier keys stay in place. After a session ends, its pages return to the pool after outstanding
+reads and writes finish.
+Forn I equally sized indexer-bearing layers, the allocated index payload is
+Mindex =
+X
+r
+nI ⌈Lr/P⌉P sI .(5)
+With N nonempty sessions, unused space in the final pages is less than N nI P sI. This bound covers
+payload pages only; admission also counts page tables, alignment, graph buffers, workspaces, and
+scan load. Sessions share free pages as they grow.
+E.5 BATCH SIZING AND DISPATCH
+Each owner organizes ready tasks by the valid history length they will scan. These length groups
+guide dispatch priority but are not hard batch boundaries. Compatible tasks from different groups
+may share a batch, and a growing session can change groups without moving its stored index.
+Offline profiles record execution time Tc(b) for each length group c and supported batch size b. The
+profiled path includes input preparation, key append, scan/select, and result preparation. Its rate is
+b/Tc(b). At each dispatch, the scheduler considers currently ready tasks and selects a supported batch
+size according to the latency objective and current load. A stricter latency objective favors smaller
+batches. A throughput-oriented objective or higher load favors larger batches while avoiding sizes
+with little additional throughput. Mixed-length batches are allowed when their predicted execution
+time meets the objective. The scheduler does not wait to fill a preferred batch and masks unused rows
+in the selected bucket.
+A dispatch opportunity lets one eligible batch run. Short-index groups get more recurring oppor-
+tunities, reducing the number of long batches a short task waits behind. Every active long-index
+group retains recurring opportunities, and tasks within each group run oldest first. Another ready
+group can use an empty group’s opportunity. Batch execution budgets limit how long one dispatch
+holds the device. With bounded execution times, finitely many older admitted tasks, and recurring
+opportunities, long tasks continue to make progress. New sessions wait when index memory or scan
+capacity is exhausted.
+25
+[PDF page 26]
+F PORTABILITY TONVIDIA SYSTEMS
+We implement and evaluate INDEXSERVEonly on Ascend A3. This appendix analyzes the
+requirements to port INDEXSERVE’s designs to NVIDIA GB200 NVL72 supernode/B200 plat-
+forms (NVIDIA, 2026d;a).
+• Service, paging, and scheduling.Indexer disaggregation, PagedIndex’s logical page table,
+admission, and length-aware batching are software policies. CUDA kernels can implement
+append, scan/select, and gather/scatter. CUDA virtual-memory management can reserve
+stable virtual addresses and map physical chunks on demand, although PagedIndex can also
+retain its explicit device page table (NVIDIA, 2026c; Kwon et al., 2023).
+• Graph replay.CUDA Graphs provide capture and replay with fixed topology and
+buffers, matching our per-batch execution buckets; runtime row descriptors carry chang-
+ing sessions and lengths. NCCL collective and point-to-point operations are also graph-
+capturable (NVIDIA, 2026b;f).
+• NVLink scale-up.GB200 NVL72 forms a multi-node NVLink domain NVIDIA (2025).
+IMEX and CUDA fabric-memory handles export and map GPU memory across OS domains,
+providing the registered remote buffers needed by our request slots (NVIDIA, 2026e;c).
+Device kernels can then move payloads and publish completion through an NVIDIA backend
+rather than the A3 Unified Bus backend.
+• Clusters without a rack-scale NVLink domain.NVSHMEM exposes device-side one-
+sided put/get, atomics, memory ordering, and point-to-point synchronization. Its InfiniBand
+GPUDirect Async (IBGDA) transport implements the InfiniBand control and data paths
+on the GPU, avoiding a CPU proxy on the critical path (NVIDIA, 2026g;h). Registered
+symmetric buffers, put-with-signal (or put plus an ordered signal), and device-side waits can
+implement the same ownership, generation, and completion protocol over RDMA.
+Portability boundary.The key mechanisms of INDEXSERVEdo not depend on Ascend’s Uni-
+fied Bus. NVIDIA platforms provide the required capabilities, including remote memory access,
+device-initiated communication, synchronization, and graph replay. Porting INDEXSERVEtherefore
+mainly requires adapting the communication backend and kernels, validating memory ordering and
+completion, and tuning page and batch sizes for the target hardware. While the performance may
+differ across interconnects, particularly between NVLink and InfiniBand, the same architecture and
+execution protocol can be implemented on NVIDIA systems.
+26

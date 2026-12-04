@@ -1,0 +1,2463 @@
+
+
+ConTra: A Training Framework for Effective Contextual Retrieval via Prefix Generation
+
+Skip to main content
+
+Report GitHub Issue
+
+×
+
+Title:
+
+Content selection saved. Describe the issue below:
+
+Description:
+
+Submit without GitHub
+Submit in GitHub
+
+Why HTML?
+
+Report Issue
+
+Back to Abstract
+
+Download PDF
+
+Contents
+
+Reading mode
+
+Colour theme
+
+Abstract.
+
+1 Introduction
+
+2 Related Work
+
+2.1 Retrieval Models and Pipelines
+
+2.2 Contextual Retrieval
+
+3 Observation: The Role of Prefixes in Contextual Retrieval
+
+4 ConTra : Learning to Write Context Prefixes
+
+4.1 Indexing and Retrieval with Context Prefixes
+
+4.2 Training Data
+
+4.3 Reward Design
+
+4.3.1 Embedding and Reranking Rewards
+
+4.3.2 Factual Grounding
+
+4.3.3 Length Control
+
+4.4 Policy Optimization
+
+5 Experimental Evaluation
+
+5.1 Experimental Setup
+
+5.2 Main Results
+
+5.3 Reward Ablation
+
+5.4 Generalization Across Retrieval Configurations
+
+6 RecoBench: Retrieval in Natural and Perturbed Contexts Benchmark
+
+6.1 Dataset Construction
+
+6.2 RecoBench Results
+
+6.3 Combining ConTra Prefixes with PPLX Retrieval
+
+7 Cost and Efficiency
+
+7.1 Measurement Protocol
+
+7.2 Indexing Time
+
+7.3 Disk Storage
+
+8 Case Studies
+
+9 Conclusion
+
+References
+
+License: arXiv.org perpetual non-exclusive license
+
+arXiv:2611.34366v2 [cs.IR] 02 Dec 2026
+
+ConTra: A Training Framework for Effective Contextual Retrieval via Prefix Generation
+
+Conference:  ; ;
+
+Jiajun Hou
+
+Affiliation:  CUHK-Shenzhen , Shenzhen , China
+
+email: jiajunhou@link.cuhk.edu.cn
+
+and
+Jingbang Chen
+
+Note:  Corresponding author.
+
+Affiliation:  CUHK-Shenzhen & SLAI , Shenzhen , China
+
+email: chenjb@cuhk.edu.cn
+
+© none
+
+Abstract.
+
+Modern data management systems store and organize large collections of long documents, such as web pages, encyclopedia articles, and technical manuals, whose effective management is critical to the accuracy and reliability of downstream tasks including information retrieval, question answering, and retrieval-augmented generation. To make these document collections searchable at scale, systems typically split each document into smaller chunks and index them as independent records. However, chunking separates passages from the document-level context needed to identify and rank them. Existing methods address this missing context along two lines. Contextual encoders pack document context into dense chunk vectors, which leaves that context inaccessible to other downstream components. Prompting large language models to prepend a text prefix makes the context readable to both vector search and reranking, yet running large models over every chunk incurs high indexing overhead, and the generated prefixes often underperform specialized contextual encoders. To capture the cross-stage value of readable prefixes efficiently, we introduce ConTra ( Context That Travels ), a reinforcement learning framework that trains lightweight language models to generate one concise prefix per chunk during index construction. Its reward combines feedback from frozen embedding and reranking models with factual verification and length control, and storing the generated prefix allows it to be reused across multiple stages. To evaluate contextual retrieval across workloads and interference levels, we introduce RecoBench ( Retrieval in Natural and Perturbed Contexts Benchmark ), comprising five real-world collections and three controlled conditions that isolate distracting text. Across ConTEB and RecoBench, ConTra -2B outperforms open contextual encoders such as PPLX-4B, commercial models such as Voyage-4, and the prompted 9B baseline using Anthropic’s method. On ConTEB, ConTra -2B surpasses the best overall scores of the prompted 9B baseline and PPLX-4B by up to 3.15 points while indexing short documents $7.74\times$ and $2.15\times$ as fast as those baselines, respectively. Post-trained only on ConTEB, it still achieves the highest overall reranking score on RecoBench and exhibits lower sensitivity to random and topically similar distractors.
+Code, datasets, and trained models are available at https://sstan1.github.io/ConTra-Context-That-Travels/ .
+
+1. Introduction
+
+Data management systems organize text collections spanning millions of source documents  ( Li et al., 2026 ) , whose effective management is critical to the accuracy and reliability of downstream tasks such as finding relevant studies  ( Patel et al., 2025 ) , extracting clauses from contracts  ( Shankar et al., 2025 ) , and generating literature digests  ( Patel et al., 2025 ) .
+To make long documents searchable at scale, systems often split them into smaller units, called chunks   ( Li et al., 2026 ; Chen et al., 2024 ) , that can be stored as separate records and indexed for retrieval  ( Li et al., 2025 ; Sun et al., 2025 ) .
+Retrieval-augmented generation (RAG) systems are commonly used to retrieve chunks from the index  ( Lewis et al., 2020 ; Zhou et al., 2025 ) . The retrieved chunks can be returned directly as search results or used as evidence to answer questions  ( Wang et al., 2026 ) and check factual claims  ( Petroni et al., 2021 ; Patel et al., 2025 ) .
+For RAG over large collections, the index must retrieve the evidence needed for an accurate answer  ( Wang et al., 2026 ; Zhou et al., 2025 ) while remaining affordable to build and fast to query  ( Li et al., 2026 ) .
+In a multi-stage retrieval pipeline, a system first uses a vector index to shortlist chunks by embedding similarity  ( Li et al., 2025 ; Li et al., 2026 ) . To improve ranking accuracy, the system often uses a reranker to score each shortlisted chunk’s text for relevance to the query and reorder the candidates by that score  ( Li et al., 2026 ; Macdonald et al., 2025 ) .
+However, conventional chunking methods can separate a passage from the context that identifies it  ( Wang et al., 2026 ) . For example, consider a query for a company’s operating income in a particular fiscal year  ( Islam et al., 2023 ) : the financial table containing the figure may rely on a preceding heading to identify the company and year.
+If that heading falls in another chunk, vector search may retrieve a similar table for the wrong company or period, and a reranker reading the table alone lacks the evidence to correct the error.
+To improve retrieval quality at scale, systems must address the fundamental data management challenge of keeping chunks independently searchable while preserving the document context needed to find the right candidates and rank them correctly.
+
+The upper pipeline supplies a generated prefix and the original chunk to both the embedding model and reranker. The lower pipeline contextualizes vectors but supplies original chunks to the reranker.
+
+Figure 1. A textual prefix carries document context through embedding retrieval and reranking. Contextual encoders enrich chunk vectors, while the reranker receives only the original chunk text. The upper pipeline supplies a generated prefix and the original chunk to both the embedding model and reranker. The lower pipeline contextualizes vectors but supplies original chunks to the reranker.
+
+Such a challenge of preserving document context has attracted considerable attention from data scientists  ( Conti et al., 2025 ; Günther et al., 2024 ; Wang et al., 2026 ) as well as from AI companies such as Perplexity  ( Eslami et al., 2026 ) , Voyage AI  ( Voyage AI, 2025 ) , and Anthropic  ( Anthropic, 2024b ) .
+Two lines of work address this challenge by encoding document context into chunk vectors or preserving it explicitly in text.
+Figure  1 illustrates how these approaches differ in the context available to the vector index and the reranker.
+The first line of work incorporates surrounding document information into chunk vectors via late chunking  ( Günther et al., 2024 ) .
+Building on this design, InSeNT  ( Conti et al., 2025 ) trains encoders to distinguish chunks from the same document, and PPLX  ( Eslami et al., 2026 ) adapts an autoregressive large language model for contextual encoding.
+These methods can improve candidate selection by changing only the vector representation of each chunk.
+However, this line of work faces several limitations.
+PPLX, for example, requires substantial additional pretraining to enable bidirectional attention, adding to the time and computation required to train the encoder.
+Furthermore, a reranker that reads the original chunk text cannot use document context encoded only in the chunk vector.
+The second line of work preserves document context explicitly in text.
+Anthropic’s method prompts a large language model to read the source document and generate a prefix for each chunk, supplying the augmented text to both retrieval and reranking  ( Anthropic, 2024a ) .
+The prefixes can be reused across queries, a benefit of enriching the index offline  ( Chen et al., 2025 ) .
+The upfront cost is the substantial time and computation needed to generate a prefix for every chunk during index construction. Prompted prefixes have also underperformed leading contextual encoders in prior retrieval evaluations  ( Eslami et al., 2026 ) .
+
+However, those evaluations primarily examined single-stage retrieval, where chunks are ranked by embedding similarity alone, overlooking multi-stage retrieval. We argue that because an LLM-generated prefix makes context available as readable text beyond the chunk vector, it can be reused across retrieval stages and may offer greater benefits than embedding-only evaluations suggest. In Section  3 , we use controlled experiments to measure the contribution of prefixes at each stage and demonstrate this potential.
+
+To realize this potential at a lower indexing cost, we introduce ConTra ( Context That Travels ), a novel reinforcement learning framework for training lightweight language models to write concise, chunk-specific prefixes for both candidate selection and reranking (Section  4 ).
+At indexing time, the trained model generates one prefix per chunk.
+ConTra prepends the prefix to the original text and stores the augmented text and its embedding under the original chunk identifier.
+At query time, the vector index uses the embedding to select candidates, and the reranker reads the same augmented text to refine their order.
+During training, frozen embedding and reranking models evaluate each sampled prefix by scoring the augmented chunk against the training query.
+A frozen judge model checks whether the source supports the information added by each prefix, and a length penalty limits prefix length and reduces competition among chunks from the same document.
+Together, these signals let small models generate accurate prefixes that distinguish the target chunk.
+To accommodate different indexing budgets across deployments, we train ConTra -0.8B, ConTra -2B, and ConTra -4B.
+
+Existing benchmarks such as ConTEB  ( Conti et al., 2025 ) emphasize cases where document context is needed to identify relevant chunks.
+In practice, document collections mix self-contained and context-dependent chunks, and surrounding text can introduce competing entities or topics.
+Evaluating contextual retrieval therefore requires testing both how it uses helpful context and how it handles distracting text.
+To this end, we introduce RecoBench (Section  6 ), a contextual chunk retrieval benchmark spanning web search, technical QA, story comprehension, meetings, and financial analysis, with human annotations mapped to relevant chunks. A separate controlled evaluation holds queries, target chunks, and relevance labels fixed while presenting each chunk in isolation, alongside randomly sampled passages, or with LLM-generated, topically similar but unrelated passages.
+
+Our contributions are summarized as follows:
+
+(1) ConTra Framework: Our controlled experiments demonstrate that readable prefixes can be effectively reused across candidate retrieval and reranking, revealing their potential for contextual retrieval. Building on this finding, we propose ConTra , a reinforcement learning framework combining online embedding and reranking evaluation, factual verification, and length control to train prefix generators across multiple model scales. By encouraging informative, source-supported, and concise prefixes, ConTra improves contextual retrieval quality while lowering indexing cost.
+
+(2) RecoBench Benchmark: We introduce RecoBench, a benchmark for evaluating contextual retrieval on real-world document collections and under controlled interference. Whereas ConTEB emphasizes context-dependent cases, our five application collections retain queries with varying context needs. Three controlled conditions hold queries and target chunks fixed to measure the effect of adding random or topically similar distractors. RecoBench fills a gap in existing evaluations by covering real-world settings and noisy datasets, both essential for testing contextual retrieval models and advancing their practical use.
+
+(3) Extensive Experiments: Through extensive experiments, we show that ConTra delivers state-of-the-art end-to-end retrieval quality with substantially lower indexing cost and that RecoBench reveals which methods remain effective across workloads and under interference.
+Trained only on ConTEB, ConTra -2B outperforms the open PPLX-4B encoder, commercial Voyage-4, and the prompted 9B baseline using Anthropic’s method on both benchmarks. It achieves the highest overall reranking score on RecoBench and surpasses the best overall ConTEB scores of the 9B and PPLX baselines by up to 3.15 points. ConTra -2B also indexes short documents $7.74\times$ as fast as the 9B pipeline and $2.15\times$ as fast as PPLX-4B, while post-training with reinforcement learning reduces total indexing time by up to 52.3% at a fixed 2B model scale.
+
+Outline. Section  1 motivates the study with context loss from chunking and summarizes our contributions. Section  2 reviews retrieval pipelines and contextual retrieval. Section  3 isolates prefix effects on retrieval and reranking. Section  4 introduces ConTra ’s reinforcement learning framework and reward design. Sections  5 and  6 report experimental results and ablations, and introduce our proposed RecoBench benchmark along with its evaluation results. Sections  7 and  8 cover indexing costs, storage, and case studies. Section  9 concludes.
+
+2. Related Work
+
+2.1. Retrieval Models and Pipelines
+
+Evaluating complex relevance models across an entire large corpus is too costly at query time. Modern retrieval pipelines, as supported by frameworks such as PyTerrier-RAG and RAGPerf  ( Li et al., 2026 ; Macdonald et al., 2025 ) , therefore combine fast candidate retrieval with compute-intensive reranking to balance efficiency and accuracy  ( Khattab and Zaharia, 2020 ) . Given a query, a retriever first selects a small candidate set using an embedding model, often paired with lexical matching in multi-way retrieval  ( Formal et al., 2021 ; Xiong et al., 2021 ) . While BM25 relies on term overlap and corpus statistics to match exact names and identifiers  ( Robertson and Zaragoza, 2009 ) , queries and passages frequently express the same meaning with different words.
+
+Embedding models address this lexical gap by mapping queries and passages into a shared continuous vector space to capture semantic similarity  ( Karpukhin et al., 2020 ; Xiong et al., 2021 ; Izacard et al., 2022 ; Ni et al., 2022 ) . Early architectures build upon bidirectional BERT encoders  ( Devlin et al., 2019 ; Luan et al., 2021 ; Reimers and Gurevych, 2019 ) , whereas recent models such as E5-Mistral and Qwen3-Embedding draw on the knowledge encoded in pretrained LLMs  ( Wang et al., 2024 ; Zhang et al., 2025 ) .
+
+Because these retrievers only narrow the corpus down to a candidate set, a reranker must then judge fine-grained relevance by jointly evaluating the query and candidate text  ( Zhuang et al., 2023 ; Pradeep et al., 2023 ) . Cross-encoders such as BERT rerankers and Qwen3-Reranker evaluate individual query–passage pairs independently  ( Nogueira and Cho, 2019 ; Zhang et al., 2025 ) , while monoT5 formulates this judgment as relevance-token generation  ( Nogueira et al., 2020 ) . Rather than judging pairs in isolation, RankGPT compares a group of candidates through listwise ordering  ( Sun et al., 2023 ) , whereas RankRAG unifies reranking with answer generation  ( Yu et al., 2024 ) . The retriever selects the candidates, and the reranker determines their final order.
+
+2.2. Contextual Retrieval
+
+Contextual retrieval mitigates the information loss caused by partitioning documents into isolated chunks. The first paradigm encodes surrounding document context directly into chunk vectors. Late chunking achieves this by encoding an entire source window before pooling token representations within each chunk boundary  ( Günther et al., 2024 ) . Extending this approach, InSeNT trains contextual encoders using in-document negatives, encouraging models to preserve passage-specific details alongside shared document context  ( Conti et al., 2025 ) . Adapting this paradigm to autoregressive LLMs requires overcoming causal attention, which restricts tokens to preceding context. PPLX adapts an LLM backbone via diffusion pretraining on roughly 250 billion tokens to enable bidirectional attention, followed by contrastive retrieval training  ( Eslami et al., 2026 ) . Similarly, Voyage-context-3 and Voyage-context-4 provide document-aware chunk embeddings via proprietary APIs  ( Voyage AI, 2025 ; Voyage AI, 2026 ) . However, PPLX incurs substantial additional pretraining overhead, and storing context implicitly in vectors leaves downstream components reading raw text—such as rerankers—without access to that context.
+
+The second paradigm preserves context explicitly as readable text. Anthropic prompts an LLM to generate a concise prefix situating each chunk within its source document, prepending it to the passage for indexing and reranking  ( Anthropic, 2024b ) . Because prefixes are materialized at indexing time, they are reusable for retrieval and reranking across queries while remaining directly legible to rerankers. The same prefix can therefore be reused across retrieval stages and backbones, independent of the embedding space in which a chunk is indexed. Nevertheless, prompting large LLMs incurs high indexing latency and computational cost, whereas smaller prompted models often produce verbose or imprecise prefixes that limit retrieval gains. ConTra addresses both bottlenecks by training prefix generators with reinforcement learning, combining feedback from the embedding model and reranker, factual verification, and length control to produce concise, accurate prefixes that boost retrieval accuracy while reducing indexing time.
+
+3. Observation: The Role of Prefixes in Contextual Retrieval
+
+We expect retrieval to benefit when several stages can reuse the same readable prefix. Anthropic tried this approach in its contextual retrieval pipeline  ( Anthropic, 2024b ) but did not investigate it in depth. On ConTEB, we vary which stages receive the prefix to measure its contribution at each stage (Table  1 ). Our analysis shows that a readable prefix can serve multiple retrieval stages, with complementary gains. Even with prefixes generated by an untrained 2B model, the resulting pipeline gives better final rankings than retrieving with PPLX-4B and reranking raw chunks.
+
+Table 1. Controlled comparison of prefix placement on ConTEB. Emb. and Rer. report nDCG@10 before and after reranking, respectively. Rec.@15 is the fraction of all chunks labeled relevant to the query that appear among the 15 candidates.
+
+Retrieval view
+Reranker view
+Emb.
+Rec.@15
+Rer.
+
+Raw
+Raw
+.5484
+.7691
+.6483
+
+Prefix + raw
+Raw
+.6547
+.8475
+.6924
+
+Raw
+Prefix + raw
+.5484
+.7691
+.6940
+
+Prefix + raw
+Prefix + raw
+.6547
+.8475
+.7585
+
+PPLX-4B
+Raw
+.8210
+.9387
+.7310
+
+PPLX-4B
+Prefix + raw
+.8210
+.9387
+.8135
+
+Experimental setup for comparing prefix placement.
+Raw denotes the original chunk, and Prefix + raw prepends a prefix generated by an untrained Qwen3.5-2B model using Anthropic’s prompt. Qwen3-Embedding-4B retrieves 15 candidates and Qwen3-Reranker-4B scores them. We give the prefix to the embedding model alone, the reranker alone, both models, or neither. PPLX-4B retrieves its candidates using native contextual embeddings. We hold the candidates fixed when varying the reranker input.
+
+Prefixes improve embedding retrieval and supply more gold chunks to the reranker.
+Prepending document context before encoding helps the embedding model distinguish a relevant chunk from similar passages, strengthening initial retrieval ranking. This better ranking brings more gold chunks into the reranker’s candidate pool, raising Recall@15 from 0.7691 to 0.8475. Even when the reranker reads only raw chunk text, the stronger candidate pool raises final nDCG@10 from 0.6483 to 0.6924.
+
+Prefixes directly help the reranker judge relevance.
+Even without bringing additional gold chunks into the shortlist, prefixes improve the reranker’s relevance judgments. We rerank the same candidates retrieved from raw chunks twice, changing only whether the reranker sees the prefix. Making the prefix visible raises final nDCG@10 from 0.6483 to 0.6940, showing that the added context helps the reranker recognize and promote relevant chunks already in the shortlist.
+
+Higher candidate recall alone does not guarantee a better final ranking.
+PPLX-4B achieves strong initial retrieval at 0.9387 Recall@15 and 0.8210 embedding nDCG@10, bringing more gold chunks into the candidate pool than retrieving with prefixes from an untrained 2B model. Yet when the reranker reads only raw text, the PPLX-4B pipeline yields only 0.7310 final nDCG@10, trailing the 0.7585 achieved when both Qwen3-Embedding-4B and Qwen3-Reranker-4B read those prefixes. PPLX-4B encodes document context in the chunk vectors, so the information that helped select a passage is unavailable to a reranker reading the passage in isolation. Attaching the same readable prefixes to the fixed PPLX-4B candidates tests this explanation. Without retrieving a single additional candidate, the reranker can then rank the relevant chunks higher, raising final nDCG@10 to 0.8135.
+
+Readable prefixes can be reused across retrieval stages.
+Applying the same readable prefix at either stage improves final nDCG@10 from 0.6483 to roughly 0.69. Reusing it across embedding retrieval and reranking reaches 0.7585, a further 6.45-point gain over the stronger of the two single-placement settings. These complementary gains allow even an untrained 2B prefix generator to surpass PPLX-4B retrieval with raw-text reranking, demonstrating the potential of readable prefixes in multi-stage retrieval.
+
+4. ConTra : Learning to Write Context Prefixes
+
+To realize the potential of LLMs in multi-stage retrieval, we introduce ConTra , a framework that trains them to generate more effective context prefixes. For each training instance, the generator reads a source window and target chunk, samples candidate prefixes, and prepends each candidate to the original chunk. Frozen embedding and reranking models then evaluate how well the augmented text matches a training query. A factual judge verifies whether the added information is supported by the source and correctly attributed to the target, while length control discourages superfluous details. We combine these signals into a reward to update the generator. After training, the model generates prefixes during indexing, and the resulting text is reused for embedding retrieval and reranking across queries.
+
+4.1. Indexing and Retrieval with Context Prefixes
+
+Let $D_{i}$ denote a source document and $c_{i}$ denote a target chunk. Our generator $\pi_{\theta}$ receives $x_{i}=(W_{i},c_{i})$ , where $W_{i}$ contains the full document when it fits the source budget, or a window of adjacent complete chunks in source order. The prompt marks the target within this window and also presents it separately, allowing the model to relate the target to a preceding heading or speaker’s earlier remark. Conditioned on this input, the model generates a prefix $p_{i}$ , which is concatenated with the original chunk:
+
+(1)
+
+$\displaystyle p_{i}$
+$\displaystyle\sim\pi_{\theta}(\,\cdot\mid x_{i}),$
+
+$\displaystyle\widetilde{c}_{i}$
+$\displaystyle=p_{i}\mathbin{\|}c_{i}.$
+
+where $\parallel$ denotes concatenation. Because $p_{i}$ depends exclusively on $(W_{i},c_{i})$ without query conditioning, each stored prefix is reusable across arbitrary incoming queries. The original text preserves verbatim passage evidence, while the prefix supplies missing identities or relationships.
+
+At indexing time, we generate one prefix per chunk and store both the augmented text and its vector $\mathbf{e}_{i}=f(\widetilde{c}_{i})$ under the original chunk identifier, where $f$ is an $\ell_{2}$ -normalized embedding model and $z$ is the reranker’s relevance logit. Given a corpus of $N$ chunks and an incoming query $q$ , the pipeline computes:
+
+(2)
+
+$\displaystyle\mathcal{C}_{K}(q)$
+$\displaystyle=\operatorname{TopK}_{i\in\{1,\ldots,N\}}\cos\!\left(f(q),\mathbf{e}_{i}\right),$
+
+$\displaystyle\widehat{\mathcal{C}}_{K}(q)$
+$\displaystyle=\operatorname{argsort}^{\downarrow}_{i\in\mathcal{C}_{K}(q)}z(q,\widetilde{c}_{i}).$
+
+The vector index retrieves $K$ identifiers by vector similarity. Each identifier links the retrieved vector to its augmented text, enabling the reranker to read the prefix and original passage jointly before ordering candidates by relevance.
+
+4.2. Training Data
+
+We construct our training pool from the ConTEB training split  ( Conti et al., 2025 ) , where each triple $(D_{i},c_{i},q_{i})$ pairs a source document $D_{i}$ and target chunk $c_{i}$ with a relevant query $q_{i}$ for reward scoring. During training, a generator can easily converge toward broad, generic descriptions: although low-risk and easy to produce, high-level summaries offer limited retrieval gains and fail to distinguish closely related chunks. Conversely, specific identifying details—such as exact entities, dates, or cross-chunk relations—naturally situate a passage within its broader context while supplying the discriminative cues required for accurate retrieval. To ensure the training data rewards specific details over generic descriptions, we curate query–target pairs via source-based proposals and two screening checks.
+
+Starting from 100,000 query–target pairs randomly sampled from the ConTEB training set, GPT-6 Luna  ( OpenAI, 2026 ) reads $(D_{i},c_{i})$ , proposes a missing entity, date, or relation needed to interpret the target, and locates its supporting source span. For each supported proposal, it writes both a specific prefix $p_{i}^{\mathrm{spec}}$ containing that identifying detail and a generic description $p_{i}^{\mathrm{gen}}$ summarizing the broader topic. We then apply two screening checks to retain instances with clear RL learning signals and a measurable retrieval advantage from specific details.
+
+First, inspired by DAPO’s filtering of zero-variance reward groups  ( Yu et al., 2025 ) , we verify that the policy can explore meaningful contextual variations: a separate 2B proposal model generates eight candidate prefixes per input. Let $\mathcal{V}_{i}$ contain the indices of valid responses and $\mathcal{S}_{i}=(S(p_{ij}))_{j\in\mathcal{V}_{i}}$ denote their screening reward sequence. We retain instances satisfying:
+
+(3)
+
+$\displaystyle Q_{0.9}(\mathcal{S}_{i})-Q_{0.1}(\mathcal{S}_{i})$
+$\displaystyle\geq 0.05,$
+
+$\displaystyle|\mathcal{V}_{i}|\geq 6,\qquad|\{p_{ij}:j\in\mathcal{V}_{i}\}|$
+$\displaystyle\geq 2.$
+
+where $Q_{\alpha}$ denotes the $\alpha$ -quantile. The quantile gap ensures sufficient reward variation across usable alternatives without allowing a single outlier to dominate. The screening reward combines retrieval gains, source support, and prefix length, where the factual term compares the verification rewards of the augmented and original target against the same document.
+
+Second, we verify that the specific detail measurably improves retrieval over generic context. Let $n_{i}(p)$ denote nDCG@10 with the target as the sole relevant chunk for $q_{i}$ . We retrieve and rerank 15 candidates in the training corpus for each text view, changing only the target’s prefix while keeping competing chunks unchanged. We retain instances satisfying:
+
+(4)
+
+$\displaystyle n_{i}(p_{i}^{\mathrm{spec}})-n_{i}(p_{i}^{\mathrm{gen}})$
+$\displaystyle\geq 0.05,$
+
+$\displaystyle n_{i}(p_{i}^{\mathrm{spec}})$
+$\displaystyle\geq n_{i}(\varnothing),$
+
+where $\emptyset$ leaves the target unchanged. The first condition ensures that specific identifying details substantially outperform generic summaries, while the second requires them to match or improve upon the raw chunk.
+
+Together, these two screening checks filter the 100,000 randomly sampled candidates down to 5,760 query–target pairs. Each ConTra model is initialized from Qwen3.5 and trained via RL for one epoch.
+
+4.3. Reward Design
+
+Our reward combines embedding feedback, which aligns the target chunk with the query, with reranking feedback, which refines fine-grained relevance distinctions. Because relevance scores alone can favor unsupported associations or verbose, generic summaries, we pair the two relevance signals with factual grounding and length control:
+
+(5)
+
+$\displaystyle R(p_{i};D_{i},c_{i},q)={}$
+$\displaystyle\underbrace{R_{\mathrm{emb}}+R_{\mathrm{rank}}}_{\text{{retrieval utility}}}$
+
+$\displaystyle+\underbrace{R_{\mathrm{fact}}}_{\text{factual grounding}}+\underbrace{R_{\mathrm{len}}}_{\text{length control}}.$
+
+The generator must output a complete plain-text prefix for direct concatenation. Malformed or truncated outputs receive a fixed penalty of $-1.5$ —strictly below the theoretical minimum of $-1.475$ for valid prefixes—making structural validity a prerequisite for earning retrieval utility.
+
+4.3.1. Embedding and Reranking Rewards
+
+Both utility branches compare the augmented chunk $\widetilde{c}_{i}$ against the raw chunk $c_{i}$ to isolate the marginal contribution of the generated prefix.
+
+For the embedding branch, training queries often contain implicit pronouns or references, such as “he” or “the facility,” that rely on document context to resolve. Scoring prefixes solely against the raw query embedding $f(q)$ can under-reward additions that supply the missing entity identity, whereas relying solely on a context-wrapped query risks shifting the target vector away from the specific question toward general document-opening semantics. We therefore encode the raw query $q$ and a context-wrapped query $\mathrm{ctx}(q,D_{i})$ separately into embeddings of identical dimension and take their normalized weighted sum:
+
+(6)
+
+$\mathbf{q}^{*}=\operatorname{norm}\bigl(0.75f(q)+0.25f(\operatorname{ctx}(q,D_{i}))\bigr),$
+
+where $\mathrm{ctx}(q,D_{i})$ brackets the opening of the document’s first chunk, up to 128 words, with the query on both ends under a fixed disambiguation instruction, and $\mathrm{norm}(\cdot)$ applies $\ell_{2}$ normalization. Retaining a 0.75 weight preserves the core question intent, while the 0.25 contextual embedding supplies disambiguating entity cues. Substituting $\mathbf{q}^{*}$ for $f(q)$ , we compute the embedding reward as:
+
+(7)
+
+$R_{\mathrm{emb}}=\operatorname{clip}\!\left(\cos(\mathbf{q}^{*},f(\widetilde{c}_{i}))-\cos(\mathbf{q}^{*},f(c_{i})),\,-1,\,1\right).$
+
+Subtracting raw chunk similarity establishes a per-instance baseline, rewarding prefixes that pull the target closer to the resolved query. Evaluating this change directly on the target chunk keeps online RL training tractable without full-corpus retrieval, which is reserved for the offline check in Equation  4 and final evaluation, whereas query-time inference encodes raw $f(q)$ as in Equation  2 .
+
+While embedding similarity captures coarse topical alignment, it can miss fine-grained relational distinctions, such as when two prefixes match the same topic but attribute a statement to different entities. Because the reranker jointly attends to the query and the augmented chunk, we add a reranking utility branch derived from its native relevance logit difference:
+
+(8)
+
+$R_{\mathrm{rank}}=0.025\tanh\!\left(z(q,\widetilde{c}_{i})-z(q,c_{i})\right).$
+
+Raw reranker logits are unbounded and highly sensitive to minor wording edits; applying $\tanh$ preserves the direction of relevance gain while bounding extreme logit spikes within $(-1,1)$ . Scaling by 0.025 constrains $R_{\mathrm{rank}}$ within $[-0.025,0.025]$ , allowing it to act as a fine-grained tie-breaker among topically similar prefixes without overwhelming the smoother embedding signal.
+
+4.3.2. Factual Grounding
+
+Relevance utility alone cannot distinguish a truthful prefix from a hallucinated one: inserting fabricated entities, dates, or roles that echo the query often increases both embedding similarity and reranker logits. For instance, if a query asks about a specific executive’s decision, prepending that executive’s name to a chunk describing someone else elevates both $\cos(\mathbf{q}^{*},f(\widetilde{c}_{i}))$ and $z(q,\widetilde{c}_{i})$ even though the claim contradicts the source.
+
+To prevent such hallucinations, a frozen Qwen3.5-4B judge reads the target chunk $c_{i}$ , generated prefix $p_{i}$ , and up to 8,000 tokens of surrounding source evidence $\mathcal{E}_{i}$ to evaluate contextual faithfulness  ( ES et al., 2024 ; Saad-Falcon et al., 2024 ) , verifying both factual support in the source and accurate attribution to $c_{i}$ . Its Yes/No logits define the support confidence:
+
+(9)
+
+$s_{i}=\frac{\exp(a_{\mathrm{Yes}})}{\exp(a_{\mathrm{Yes}})+\exp(a_{\mathrm{No}})}=\sigma(a_{\mathrm{Yes}}-a_{\mathrm{No}}).$
+
+which we convert into a one-sided penalty:
+
+(10)
+
+$R_{\mathrm{fact}}=-0.25\frac{\max(0.75-s_{i},0)}{0.75}.$
+
+We design $R_{\mathrm{fact}}$ to vanish once $s_{i}\geq 0.75$ : after a prefix achieves sufficient factual support, retrieval utility and length alone decide which identifying detail is most advantageous, whereas rewarding confidence above 0.75 would favor safe, generic truisms that are trivial to verify yet unhelpful for retrieval. Meanwhile, scaling the maximum penalty to $-0.25$ ensures that factual errors outweigh spurious utility gains; for example, at $s_{i}=0.45$ , $R_{\mathrm{fact}}$ equals $-0.10$ , four times the maximum positive reranking reward.
+
+4.3.3. Length Control
+
+Because utility is scored independently on each query–target pair, a generator can raise local similarity by collecting broad document-level details shared across neighboring chunks. When applied across an entire corpus, however, prepending every chunk with overlapping background context blurs distinctions between adjacent passages and causes them to compete for the same queries. Length control discourages this behavior by requiring selectivity:
+
+(11)
+
+$R_{\mathrm{len}}=-0.2\min\!\left(\frac{\max(\ell_{i}-16,0)}{96},1\right).$
+
+where $\ell_{i}$ denotes the prefix length in generator tokens. Preliminary analysis showed that concise, informative prefixes average roughly 16 tokens, so leaving $\ell_{i}\leq 16$ unpenalized accommodates essential identifying additions without friction. Beyond 16 tokens, the penalty increases linearly up to a cap of $-0.2$ at 112 tokens, ensuring that additional tokens are retained only when they contribute commensurate retrieval utility rather than generic filler. Keeping prefixes short also reduces autoregressive decoding steps during generation and lowers encoder token overhead at indexing time.
+
+4.4. Policy Optimization
+
+We optimize ConTra using DAPO  ( Yu et al., 2025 ) . For each training input, the policy samples a group of $G=16$ candidate prefixes, which are scored by the frozen embedding model, reranker, and factual judge via Equation  5 . Each rollout batch comprises 32 inputs, totaling 512 sampled responses, and only the generator parameters are updated.
+
+For prefix $j$ within sampling group $\mathcal{G}(j)$ , its advantage is computed by centering its reward around the group mean  ( Shao et al., 2024 ) :
+
+(12)
+
+$A_{j}=R_{j}-\frac{1}{G}\sum_{k\in\mathcal{G}(j)}R_{k}.$
+
+We omit group-wise standard deviation normalization so that the true magnitude of reward differences is preserved across completions. Following DAPO, sampling groups in which all candidates receive identical rewards—yielding zero policy gradient—are dynamically filtered and replaced during rollout. The policy is updated via a token-averaged clipped surrogate objective that reinforces above-average prefixes while suppressing below-average ones, using importance-sampling ratio clipping bounds of $[0.8,1.28]$ and a dual-clipping threshold of $3.0$ for negative advantages.
+
+Table 2. ConTEB nDCG@10 for embedding retrieval (Emb.) and reranking (Rer.). Qwen3.5 rows use Anthropic’s prompt. Green bold and underlining indicate the best and second-best scores, respectively.
+
+Method
+Ins.
+COVID
+Geo.
+ESG
+Football
+SQuAD
+NQA
+MLDR
+Overall
+
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+
+Qwen3-Emb.-4B
+.145
+.166
+.546
+.692
+.719
+.853
+.397
+.483
+.317
+.465
+.726
+.798
+.777
+.846
+.760
+.883
+.5484
+.6483
+
+InSeNT
+.451
+.394
+.360
+.538
+.831
+.885
+.230
+.466
+.252
+.367
+.684
+.790
+.667
+.793
+.719
+.872
+.5242
+.6381
+
+PPLX-0.6B
+.997
+.333
+.561
+.700
+.898
+.880
+.461
+.541
+.714
+.650
+.789
+.838
+.842
+.861
+.867
+.885
+.7662
+.7110
+
+PPLX-4B
+1.000
+.344
+.620
+.741
+.935
+.879
+.631
+.602
+.781
+.677
+.837
+.850
+.869
+.865
+.895
+.890
+.8210
+.7310
+
+Voyage-3
+1.000
+.348
+.547
+.695
+.928
+.880
+.574
+.571
+.796
+.728
+.826
+.850
+.818
+.861
+.896
+.900
+.7983
+.7292
+
+Voyage-4
+.994
+.344
+.554
+.689
+.938
+.884
+.579
+.581
+.802
+.727
+.830
+.853
+.816
+.862
+.873
+.901
+.7981
+.7300
+
+Qwen3.5-0.8B
+.154
+.199
+.487
+.664
+.746
+.859
+.427
+.498
+.310
+.460
+.719
+.785
+.781
+.843
+.807
+.916
+.5538
+.6531
+
+Qwen3.5-2B
+.708
+.809
+.526
+.680
+.798
+.886
+.449
+.607
+.405
+.538
+.735
+.774
+.779
+.843
+.837
+.930
+.6547
+.7585
+
+Qwen3.5-4B
+.997
+1.000
+.523
+.680
+.925
+.928
+.543
+.664
+.601
+.742
+.669
+.719
+.764
+.834
+.797
+.921
+.7274
+.8110
+
+Qwen3.5-9B
+.994
+1.000
+.547
+.691
+.910
+.945
+.552
+.668
+.543
+.700
+.743
+.830
+.778
+.841
+.835
+.948
+.7376
+.8279
+
+ConTra-0.8B
+.127
+.160
+.514
+.691
+.936
+.947
+.507
+.671
+.726
+.833
+.694
+.795
+.772
+.843
+.765
+.936
+.6302
+.7346
+
+ConTra-2B
+.988
+1.000
+.518
+.694
+.922
+.942
+.515
+.730
+.649
+.825
+.766
+.841
+.785
+.851
+.832
+.937
+.7469
+.8525
+
+ConTra-4B
+1.000
+1.000
+.527
+.688
+.938
+.952
+.523
+.692
+.719
+.840
+.705
+.821
+.754
+.842
+.792
+.938
+.7448
+.8465
+
+5. Experimental Evaluation
+
+We evaluate ConTra ’s retrieval quality on ConTEB and analyze the effects of reward components, retrieval model size, and candidate pool size.
+
+5.1. Experimental Setup
+
+Benchmark.
+We evaluate our method on ConTEB  ( Conti et al., 2025 ) because it is specifically designed to measure whether retrieval systems can leverage document-level context to disambiguate isolated chunks, and it also serves as a principal benchmark for contextual encoders such as PPLX  ( Eslami et al., 2026 ) . Across its eight tasks, ConTEB combines broad domain coverage with distinct forms of contextual dependence. Specifically, MLDR and SQuAD cover encyclopedic text  ( Rajpurkar et al., 2016 ) , NarrativeQA spans stories and screenplays  ( Kociský et al., 2018 ) , COVID-QA tests biomedical articles  ( Möller et al., 2020 ) , and ESG Reports draws from corporate sustainability disclosures, alongside Football, Geography, and Insurance.
+
+Baselines and retrieval components.
+To establish retrieval quality without document context, we first include the general-purpose Qwen3-Embedding-4B model  ( Zhang et al., 2025 ) , which encodes each original chunk independently. We then compare against two categories of contextual retrieval methods: contextual encoders that directly embed surrounding document context into chunk representations, and LLM-based methods that generate explicit textual prefixes prior to standard encoding. Within the contextual-encoder category, we evaluate ConTEB’s ModernBERT-Large InSeNT checkpoint trained with in-document negatives using late chunking  ( Conti et al., 2025 ) , Perplexity’s web-scale PPLX-context models at 0.6B and 4B scales where the 4B model sets the prior reported ConTEB state of the art  ( Eslami et al., 2026 ) , and Voyage AI’s API-based Voyage-context-3 together with its flagship successor Voyage-context-4  ( Voyage AI, 2025 ; Voyage AI, 2026 ) .
+
+In the textual-prefix category, we compare ConTra against prompt-based contextual retrieval following Anthropic’s method  ( Anthropic, 2024b ) , instantiated with untrained Qwen3.5-0.8B, 2B, 4B, and 9B generators  ( Qwen Team, 2026 ) . Both ConTra and these prompted baselines prepend the generated prefix to the original chunk and encode the combined text using the same Qwen3-Embedding-4B model. To compare all methods with a common reranker, we rerank each method’s top 15 candidates with Qwen3-Reranker-4B, which receives original chunks for the context-free and contextual-encoder baselines and prefix-augmented chunks for ConTra and the prompted baselines.
+
+5.2. Main Results
+
+ConTra -2B achieves state-of-the-art retrieval quality with smaller model scale.
+As shown in Table  2 , ConTra -2B reaches an overall reranked nDCG@10 of 0.8525, outperforming the reranked results of the flagship contextual encoders PPLX-4B at 0.7310 and Voyage-context-4 at 0.7300 by over 12 points. Even against PPLX-4B’s best result, obtained with embedding retrieval alone, ConTra -2B leads by 3.15 points. Among untrained prompt baselines, 9B is the only model with sufficient capacity to exceed PPLX-4B’s strongest result of 0.8210, reaching 0.8279, yet ConTra -2B surpasses this prompted 9B model by 2.46 points, while ConTra -4B outperforms it at 0.8465. These results demonstrate that targeted RL training enables smaller generators to master context selection and replace much larger models, improving indexing efficiency and reducing computational overhead.
+
+ConTra training generalizes across model sizes.
+With the embedding model and reranker held fixed, Table  2 shows that RL training improves both embedding retrieval and reranking across all three generator sizes. Over same-size Anthropic prompt baselines, ConTra increases final reranked nDCG@10 by 8.15, 9.40, and 3.55 points at 0.8B, 2B, and 4B, respectively.
+
+Model scale shapes generation behavior and task performance.
+Inspecting generated prefixes reveals a clear behavioral divergence between small and large models: smaller generators tend to produce broad, generic topic summaries, whereas larger ones reliably extract specific identifying entities and relations. This contrast appears most clearly on Insurance, which requires matching similarly formatted tables to country headings located elsewhere in a long document. While the 4B and 9B models already reach 1.000 on Insurance prior to training, the 0.8B model performs poorly both before training at 0.199 and after training at 0.160. Thus, RL post-training cannot bridge this gap at 0.8B, as its small parameter capacity limits its ability to parse long-range document structure.
+
+ConTra uses pretrained LLM knowledge without extra pretraining.
+Comparing model families in Table  2 underscores the importance of pretrained LLM knowledge for contextual retrieval: InSeNT, built on an encoder-only ModernBERT-Large backbone, reaches only 0.6381 final nDCG@10 and trails every LLM-based method. However, unlocking an LLM’s world knowledge and reading comprehension for retrieval does not require architectural modification or pretraining. Whereas PPLX relies on costly diffusion pretraining to convert a causal LLM into a bidirectional encoder before retrieval training  ( Eslami et al., 2026 ) , ConTra preserves the generator’s native autoregressive text interface and requires only a single epoch of RL post-training with frozen retrieval models.
+
+5.3. Reward Ablation
+
+Table 3. Reward ablation results on ConTEB. Emb. and Rer. report embedding and reranked nDCG@10, respectively. ConTra rows use the full reward objective. Green bold and underlining denote the best and second-best scores within each model scale.
+
+Method
+Ins.
+COVID
+Geo.
+ESG
+Football
+SQuAD
+NQA
+MLDR
+Overall
+
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+
+ConTra-0.8B
+.127
+.160
+.514
+.691
+.936
+.947
+.507
+.671
+.726
+.833
+.694
+.795
+.772
+.843
+.765
+.936
+.6302
+.7346
+
+0.8B $-\,R_{\mathrm{rank}}$
+.170
+.161
+.488
+.671
+.941
+.957
+.538
+.652
+.658
+.827
+.735
+.812
+.748
+.829
+.805
+.940
+.6353
+.7311
+
+0.8B $-\,R_{\mathrm{fact}}$
+.202
+.223
+.488
+.656
+.939
+.953
+.534
+.595
+.709
+.817
+.710
+.809
+.770
+.842
+.760
+.911
+.6388
+.7257
+
+0.8B $-\,R_{\mathrm{len}}$
+.152
+.178
+.525
+.692
+.945
+.956
+.490
+.637
+.734
+.820
+.673
+.646
+.766
+.838
+.694
+.806
+.6225
+.6966
+
+ConTra-2B
+.988
+1.000
+.518
+.694
+.922
+.942
+.515
+.730
+.649
+.825
+.766
+.841
+.785
+.851
+.832
+.937
+.7469
+.8525
+
+2B $-\,R_{\mathrm{rank}}$
+.140
+.159
+.520
+.688
+.941
+.953
+.508
+.654
+.702
+.831
+.699
+.805
+.766
+.840
+.786
+.929
+.6326
+.7324
+
+2B $-\,R_{\mathrm{fact}}$
+.985
+1.000
+.554
+.700
+.929
+.955
+.469
+.634
+.623
+.813
+.711
+.795
+.737
+.827
+.755
+.913
+.7202
+.8297
+
+2B $-\,R_{\mathrm{len}}$
+.136
+.155
+.528
+.680
+.941
+.950
+.510
+.661
+.731
+.810
+.720
+.700
+.756
+.825
+.713
+.840
+.6293
+.7027
+
+ConTra-4B
+1.000
+1.000
+.527
+.688
+.938
+.952
+.523
+.692
+.719
+.840
+.705
+.821
+.754
+.842
+.792
+.938
+.7448
+.8465
+
+4B $-\,R_{\mathrm{rank}}$
+.985
+1.000
+.537
+.697
+.932
+.949
+.531
+.661
+.700
+.828
+.765
+.839
+.772
+.845
+.806
+.932
+.7535
+.8440
+
+4B $-\,R_{\mathrm{fact}}$
+.997
+1.000
+.558
+.705
+.941
+.956
+.572
+.662
+.731
+.840
+.733
+.803
+.750
+.833
+.768
+.914
+.7561
+.8391
+
+4B $-\,R_{\mathrm{len}}$
+.766
+.899
+.462
+.598
+.897
+.869
+.424
+.621
+.664
+.608
+.619
+.641
+.727
+.784
+.620
+.648
+.6474
+.7084
+
+We remove reranking feedback, factual verification, and length control individually in Table  3 , examining how each component shapes generated prefixes and final retrieval accuracy.
+
+Reranking feedback encourages specific details over generic summaries.
+Tasks such as Insurance test whether a generator can supply concrete identifying details rather than defaulting to broad topic summaries. Because the reranker jointly evaluates the query and augmented chunk, $R_{\mathrm{rank}}$ provides the fine-grained preference signal needed to retain exact attributes. Removing $R_{\mathrm{rank}}$ hits the 2B model hardest, dropping its Insurance nDCG@10 from 1.000 to 0.159, whereas 0.8B and 4B show smaller changes for opposite reasons. The 0.8B model lacks the capacity to parse long-range document structure and stays near 0.16 on Insurance regardless, while the 4B model already extracts country attributes without $R_{\mathrm{rank}}$ and maintains 1.000. Sitting between them, the 2B model can locate country headings in the source document, and $R_{\mathrm{rank}}$ teaches it to keep those identifiers.
+
+Factual verification ensures prefix reliability for retrieval and downstream use.
+At 2B, removing $R_{\mathrm{fact}}$ causes a smaller drop in final retrieval scores than the other ablations, yet it markedly increases factual hallucinations. In a paired manual audit of prefixes for 200 matched target chunks, the factual error rate rises from 4.5% to 16.0% when $R_{\mathrm{fact}}$ is omitted. Because nDCG@10 scores annotated chunk identifiers rather than prefix text, fabricated prefixes that match query keywords can still rank the target chunk near the top and even inflate embedding retrieval scores at 0.8B and 4B while degrading final reranked nDCG@10. More importantly, in downstream RAG and question-answering pipelines where prefix-augmented chunks serve directly as evidence, unfaithful prefixes corrupt the retrieved context. Adding $R_{\mathrm{fact}}$ suppresses unsupported claims and keeps prefixes reliable across the pipeline.
+
+Length control prevents inter-chunk competition and reduces compute overhead.
+Based on our observations, concise prefixes of roughly 16 tokens suffice to convey essential identifying cues, making lengthy descriptions unnecessary. Removing $R_{\mathrm{len}}$ causes the largest overall retrieval decline at every model size: at 4B, mean prefix length grows from 17.7 to 239.2 tokens while final nDCG@10 falls from 0.8465 to 0.7084. An MLDR document about a Thai wildlife sanctuary illustrates how verbose prefixes induce inter-chunk competition: the full 4B model writes distinct prefixes highlighting each passage’s specific topic, whereas removing length control produces lengthy prefixes that repeat the sanctuary’s shared location and protected status. Prepending identical background to multiple chunks makes neighboring passages overly similar and causes non-target chunks to match the same query terms. Enforcing brevity avoids this confusion while reducing autoregressive decoding steps and token overhead during indexing and reranking.
+
+5.4. Generalization Across Retrieval Configurations
+
+To test whether learned prefixes generalize across retrieval configurations, we keep the prefix generators fixed and vary Qwen3 model size and candidate pool size on ConTEB (Table  4 ). For raw Qwen3, Anthropic, and ConTra , we vary both the embedding model and the reranker. InSeNT, PPLX, and Voyage retain their native retrieval embeddings, so only the Qwen3 reranker changes. Across all configurations, we also vary the number of retrieved chunks passed to the reranker.
+
+Table 4. Final nDCG@10 on ConTEB across Qwen3 retrieval model sizes and candidate pool sizes.
+
+Qwen3 0.6B
+Qwen3 8B
+
+Method
+$K{=}10$
+$K{=}15$
+$K{=}20$
+$K{=}10$
+$K{=}15$
+$K{=}20$
+
+Raw Qwen3
+.5668
+.5792
+.5880
+.6609
+.6735
+.6777
+
+InSeNT
+.5819
+.6053
+.6065
+.6237
+.6465
+.6526
+
+PPLX-0.6B
+.6810
+.6649
+.6477
+.7366
+.7295
+.7204
+
+PPLX-4B
+.7158
+.6862
+.6661
+.7675
+.7454
+.7299
+
+Voyage-3
+.7118
+.6839
+.6648
+.7635
+.7445
+.7345
+
+Voyage-4
+.7063
+.6856
+.6653
+.7627
+.7467
+.7315
+
+Anthropic-0.8B
+.5763
+.5905
+.5988
+.6525
+.6663
+.6788
+
+ConTra-0.8B
+.6714
+.6841
+.6898
+.7285
+.7447
+.7513
+
+Anthropic-2B
+.6966
+.7114
+.7189
+.7689
+.7801
+.7856
+
+ConTra-2B
+.7912
+.8045
+.8091
+.8463
+.8558
+.8610
+
+Anthropic-4B
+.7691
+.7820
+.7905
+.7992
+.8129
+.8239
+
+ConTra-4B
+.7808
+.7978
+.8068
+.8397
+.8541
+.8568
+
+Anthropic-9B
+.7675
+.7794
+.7892
+.8118
+.8219
+.8277
+
+Learned prefixes transfer across retrieval component scales.
+Although trained exclusively with feedback from 4B retrieval models, ConTra generates prefixes that can be used directly with retrieval components of different sizes. At each fixed candidate depth in Table  4 , all three ConTra writers outperform their same-size Anthropic baselines with both the 0.6B and the 8B embedding and reranking models. At a fixed depth of 15 candidates, for instance, ConTra -2B outperforms Anthropic-2B by 9.31 nDCG@10 points with the 0.6B components and by 7.57 points with the 8B components.
+
+Learned prefixes remain effective across candidate pool sizes.
+Holding each embedding model and reranker fixed, we vary the number of candidates presented to the reranker. All ConTra writers outperform their corresponding prompted baselines at every tested depth, showing that the training gains do not depend on a particular cutoff. With 8B retrieval components, ConTra -2B improves from 0.8463 at ten candidates to 0.8610 at twenty. The 4B components reach 0.8525 with fifteen candidates, within 0.85 points of the peak while using smaller retrieval models and scoring fewer passages per query. To balance retrieval quality and efficiency, we select the 4B pair and fifteen candidates as our default configuration.
+
+6. RecoBench: Retrieval in Natural and Perturbed Contexts Benchmark
+
+While ConTEB specifically targets scenarios where document context is essential to disambiguate or answer a query, real-world retrieval corpora present a more complex landscape. First, practical collections naturally mix self-contained passages—which already contain complete answers independently—with context-dependent chunks that rely on surrounding text; indiscriminate contextualization risks diluting the crisp representation of self-contained chunks. Second, surrounding text is not always helpful: neighboring passages in long documents frequently introduce competing entities, topic shifts, or topically similar distractions that can pull representations away from the target and induce false matches. Existing benchmarks rarely evaluate whether contextual retrieval preserves precision on self-contained passages or resists interference from noisy surroundings. To bridge this gap, we introduce RecoBench, combining five realistic application corpora with controlled distraction conditions on NanoBEIR to assess both practical utility and robustness against contextual interference.
+
+6.1. Dataset Construction
+
+We cover five application domains: web search, technical question answering, story comprehension, meetings, and financial analysis. For each collection, we retain original questions, split documents into non-overlapping chunks at natural boundaries, and map human-annotated answer spans or supporting evidence to gold chunks. This construction reflects a feature of real collections: some passages can be understood on their own, while others need information from elsewhere in the document. Following ConTEB, we set the chunk size to 1,000 characters, using 2,000 characters for longer Natural Questions pages. Each collection is indexed and searched as a single corpus, with statistics reported in Table  5 .
+
+Table 5. Sizes of the application collections in RecoBench.
+
+Collection
+Queries
+Docs.
+Chunks
+
+NQ
+5,499
+5,181
+99,096
+
+TechQA
+149
+139
+1,036
+
+FairytaleQA
+1,007
+23
+342
+
+QMSum
+244
+35
+2,140
+
+FinanceBench
+146
+84
+45,049
+
+Natural Questions (NQ).
+NQ comprises real Google search queries paired with human-annotated answers on Wikipedia pages  ( Kwiatkowski et al., 2019 ) . We preserve page order and map annotated answer spans to chunks, using short-answer spans to pinpoint evidence whenever a long answer spans multiple chunks.
+
+TechQA.
+TechQA features technical support questions from IBM forums grounded in IBM Technotes  ( Castelli et al., 2020 ) . Using its answerable development queries, we split source documents into chunks and designate the chunk with the highest overlap with the annotated answer span as gold.
+
+FairytaleQA.
+FairytaleQA  ( Xu et al., 2022 ) pairs expert-written questions with supporting sections, which we map to chunks in story order to retain a natural mix of local and cross-section queries. ConTEB’s NarrativeQA  ( Kociský et al., 2018 ) also uses stories, but its design encourages questions that draw on different parts of the narrative. This makes it well suited to testing when broader context helps, while our FairytaleQA collection preserves the varying context needs of the original task.
+
+QMSum.
+QMSum pairs meeting transcripts with human-written queries and annotated supporting utterances for summarization  ( Zhong et al., 2021 ) . We use its specific queries as retrieval questions and construct gold chunks from supporting utterances while preserving speaker labels and turn order.
+
+FinanceBench.
+FinanceBench contains specialist-curated financial questions, answers, and supporting evidence from corporate filings  ( Islam et al., 2023 ) . We preserve readable table formatting during chunking and select the chunk with the greatest overlap with the annotated evidence as gold, supporting queries over company names, reporting periods, and numerical figures.
+
+Table 6. RecoBench nDCG@10. FQA and Finance denote FairytaleQA and FinanceBench; Orig., Rand., and Topic. denote original, random, and topical context conditions.
+
+Application collections
+NanoBEIR context
+
+Method
+NQ
+TechQA
+FQA
+QMSum
+Finance
+Orig.
+Rand.
+Topic.
+Overall
+
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+Emb.
+Rer.
+
+Qwen3-Emb.-4B
+.651
+.710
+.722
+.742
+.628
+.787
+.314
+.357
+.292
+.339
+.689
+.721
+.689
+.721
+.689
+.721
+.5845
+.6373
+
+InSeNT
+.602
+.686
+.653
+.738
+.494
+.720
+.110
+.192
+.088
+.104
+.516
+.606
+.398
+.551
+.494
+.635
+.4194
+.5291
+
+PPLX-0.6B
+.598
+.685
+.728
+.758
+.674
+.798
+.263
+.301
+.247
+.288
+.597
+.685
+.582
+.668
+.596
+.683
+.5357
+.6083
+
+PPLX-4B
+.679
+.717
+.759
+.770
+.722
+.812
+.412
+.405
+.418
+.445
+.629
+.705
+.590
+.678
+.633
+.703
+.6051
+.6542
+
+Voyage-3
+.691
+.735
+.820
+.779
+.657
+.777
+.377
+.410
+.522
+.479
+.651
+.710
+.652
+.713
+.642
+.706
+.6265
+.6636
+
+Voyage-4
+.719
+.741
+.827
+.779
+.651
+.772
+.379
+.402
+.524
+.469
+.677
+.716
+.623
+.698
+.652
+.709
+.6315
+.6608
+
+Qwen3.5-0.8B
+.651
+.705
+.687
+.752
+.611
+.778
+.320
+.349
+.325
+.415
+.667
+.705
+.666
+.703
+.659
+.700
+.5733
+.6384
+
+Qwen3.5-2B
+.672
+.713
+.733
+.755
+.632
+.799
+.323
+.372
+.333
+.443
+.661
+.703
+.647
+.691
+.652
+.690
+.5816
+.6456
+
+Qwen3.5-4B
+.688
+.731
+.710
+.788
+.640
+.811
+.339
+.388
+.331
+.475
+.663
+.698
+.617
+.661
+.646
+.691
+.5793
+.6553
+
+Qwen3.5-9B
+.681
+.727
+.735
+.795
+.631
+.798
+.371
+.404
+.369
+.494
+.657
+.703
+.641
+.692
+.650
+.693
+.5918
+.6632
+
+ConTra-0.8B
+.656
+.725
+.706
+.771
+.636
+.796
+.299
+.347
+.334
+.412
+.686
+.718
+.667
+.698
+.676
+.711
+.5825
+.6471
+
+ConTra-2B
+.683
+.749
+.692
+.765
+.661
+.809
+.338
+.381
+.402
+.525
+.679
+.709
+.678
+.710
+.673
+.706
+.6008
+.6692
+
+ConTra-4B
+.672
+.727
+.711
+.752
+.643
+.812
+.358
+.411
+.391
+.491
+.680
+.719
+.669
+.707
+.671
+.715
+.5992
+.6669
+
+NanoBEIR context conditions.
+NanoBEIR is a small-scale benchmark of 13 BEIR tasks spanning domains such as news, scientific literature, and question answering  ( Thakur et al., 2021 ; Zeta Alpha, ) . Because standard BEIR passages are largely self-contained, NanoBEIR provides an ideal testbed to operationalize the two failure modes motivated above: whether contextualization dilutes self-contained passages or allows noisy neighbors to corrupt target representations. To isolate the effect of surrounding text from corpus differences, we hold queries, target chunks, and gold annotations strictly fixed while varying only surrounding context across three controlled conditions: the original condition presents each target chunk alone as a clean baseline; the random condition prepends two randomly sampled passages before it and appends two after it; and in the topical condition, GPT-6 Luna  ( OpenAI, 2026 ) generates four independent passages on the target’s narrow topic, each describing an unrelated subject, case, or event. Every contextual method receives identical surrounding passages. Random neighbors simulate abrupt topic shifts, while topical neighbors simulate passages that discuss the same subject area but provide no evidence about the target case.
+
+6.2. RecoBench Results
+
+We evaluate ConTra on RecoBench using the embedding model, reranker, and top-15 retrieval pipeline from Section  5.1 , reporting nDCG@10 across the five application collections and three NanoBEIR conditions in Table  6 .
+
+ConTra generalizes to new application tasks.
+The generator receives RL training only on encyclopedic and narrative text, while RecoBench extends evaluation to domains unseen during this training, such as finance, technical support, and meetings. Without further training on these collections, ConTra -2B still outperforms its same-size prompted baseline on all five. Its overall reranked nDCG@10 across the eight settings rises from 0.6456 to 0.6692. The application queries retain their original mix of context requirements. Gains on these collections show that the learned prefix policy transfers both to new domains and to settings in which the value of neighboring passages varies from query to query.
+
+Different model sizes offer complementary strengths across tasks.
+RL training improves performance across most settings at all three scales, with each size excelling on distinct task types. ConTra -2B achieves the strongest overall balance and broadest gains across the benchmark. ConTra -4B leads all trained variants on QMSum and FairytaleQA, where greater capacity helps track speaker turns in meetings or resolve character aliases across long narratives. Conversely, TechQA exhibits a reversed size ordering within the trained family, where ConTra -0.8B at 0.7713 outperforms ConTra -4B at 0.7522. Because technical support passages frequently already contain the target error message or procedure, the smaller model’s broader topical summary establishes relevance without over-narrowing the chunk to a single sub-procedure when a query targets another aspect of the same passage.
+
+Table 7. Comparison of candidate retrieval using ConTra versus PPLX-4B, with ConTra prefixes supplied to the reranker in both cases. Reported metrics are reranked nDCG@10. Bold marks the stronger retriever within each generator size.
+
+2B model
+4B model
+
+Collection
+ConTra
+PPLX
+ConTra
+PPLX
+
+Application collections
+
+NQ
+.7486
+.7382
+.7267
+.7161
+
+TechQA
+.7649
+.7797
+.7522
+.7834
+
+FairytaleQA
+.8092
+.8194
+.8123
+.8234
+
+QMSum
+.3811
+.4140
+.4110
+.4286
+
+FinanceBench
+.5248
+.5250
+.4913
+.5291
+
+NanoBEIR conditions
+
+Original
+.7088
+.6993
+.7190
+.7016
+
+Random
+.7102
+.6729
+.7071
+.6718
+
+Topical
+.7057
+.6909
+.7154
+.7030
+
+Overall
+.6692
+.6675
+.6669
+.6696
+
+Reranking generally helps on real-world collections.
+Reranking raw chunks lowers PPLX-4B accuracy on ConTEB. On the five RecoBench application collections, which retain natural queries, the same reranker improves PPLX-4B on four. The benefit extends across methods: reranking improves nDCG@10 in 60 of the 65 method–collection pairs. These results indicate that multi-stage retrieval is more meaningful in real-world scenarios, and evaluating a model solely on the results of a single stage provides an incomplete assessment. ConTra -2B supports both stages with a shared readable prefix and gains from reranking on all five collections.
+
+Training strengthens robustness against distracting context.
+PPLX encodes surrounding passages into the target’s vector, making retrieval susceptible to distracting neighbors. The prefix-based route instead preserves the original chunk verbatim and adds context as a prefix, retaining the target’s own content as a stable anchor. Even before RL, random context reduces reranked nDCG@10 by only 1.19 points for the prompted 2B prefix baseline, compared with 2.66 points for PPLX-4B. Our training further strengthens this robustness. On NanoBEIR, ConTra -4B raises mean reranked nDCG@10 across the three conditions from 0.6831 to 0.7138 after training, with the largest gain under random context, while ConTra -2B also improves under both random and topical interference. With both the prefix architecture and model size held fixed, these additional gains reflect learned generation behavior. Although training data is filtered for context dependence, some surrounding passages offer little useful information or are difficult to interpret reliably. Relevance rewards and factual verification encourage the generator to distill and reinforce the target’s own content in these cases. This learned selectivity further reduces the influence of random or topically similar distractors, strengthening the protection provided by preserving the original chunk.
+
+6.3. Combining ConTra Prefixes with PPLX Retrieval
+
+Although standalone ConTra achieves strong end-to-end retrieval quality, its text-based output interface allows direct pairing with existing contextual encoders. Extending our observation in Section  3 that reranker-visible prefixes unlock PPLX-4B’s strong candidate recall, we test a hybrid pipeline that uses PPLX-4B to retrieve candidates and attaches ConTra prefixes before reranking them, holding the generator and reranker fixed in Table  7 . Overall averages are closely matched at both 2B and 4B, yet task-level results show distinct performance patterns across settings.
+
+ConTra prefixes improve the reranking of candidates from contextual encoders.
+With PPLX-4B candidates held fixed, attaching ConTra -2B prefixes improves reranked nDCG@10 across all five application collections compared with reranking raw chunks—most notably on FinanceBench, where nDCG@10 rises from 0.4446 to 0.5250. PPLX utilizes document-aware embeddings to recall relevant passages, while ConTra externalizes key attributes such as company names and reporting periods into explicit text that the reranker can verify.
+
+Two vertically stacked bordered cases. The first shows Leo Arnaud's full name added to a neighboring passage. The second shows a passage about the capture of Samaria moving from ninth to fourth in embedding retrieval when its prefix is included.
+
+Figure 2. Case 1: A prefix supplies answer information to a non-gold chunk. Case 2: A prefix highlights relevant information already present in the target chunk. Two vertically stacked bordered cases. The first shows Leo Arnaud's full name added to a neighboring passage. The second shows a passage about the capture of Samaria moving from ninth to fourth in embedding retrieval when its prefix is included.
+
+Better candidates from PPLX improve hybrid retrieval.
+Comparing individual collections at 2B shows that the hybrid configuration outperforms standalone ConTra on QMSum, FairytaleQA, and TechQA, lifting QMSum from 0.3811 to 0.4140. On meeting and story tasks, PPLX’s document-level representations help retrieve passages whose relevance depends on speaker or narrative relationships, while TechQA gains confirm that a strong candidate retriever complements the same readable prefixes across distinct task needs. Because a reranker can only reorder candidates returned by the retriever, combining PPLX’s broader contextual recall with ConTra ’s explicit prefixes improves accuracy on these collections.
+
+Standalone ConTra is more robust when surrounding context is uninformative.
+With the prefixes and reranker held fixed, standalone ConTra outperforms the hybrid across all three NanoBEIR conditions at both generator sizes. Under random interference, for example, the 2B model scores 0.7102 versus 0.6729. The gap between the two configurations is largest under random interference at both model sizes. These results favor standalone ConTra when neighboring passages do not provide useful context.
+
+7. Cost and Efficiency
+
+Practical deployment of contextual retrieval requires balancing retrieval accuracy against indexing latency and storage overhead. In this section, we evaluate the computational and storage costs of ConTra across model scales and compare them against standard dense retrieval, dedicated contextual encoders, and untrained prefix generators.
+
+7.1. Measurement Protocol
+
+We benchmark indexing latency on a single NVIDIA H100 80GB GPU across two subsets chosen to represent distinct document length regimes: 51 long Wikipedia articles from Natural Questions comprising 1,027 chunks, and 23 short narratives from FairytaleQA comprising 342 chunks. All methods process identical chunks under the same source-context budget. After warming up each model, we execute three timed runs per configuration and report median end-to-end latency, covering prefix generation where applicable and dense embedding computation while excluding one-time initialization overhead. To ensure a fair comparison across architectures, we evaluate PPLX-4B using its official ONNX-optimized implementation and run all Qwen3.5 generators on vLLM.
+
+Table 8. Total indexing time in seconds on a single NVIDIA H100 80GB GPU. Paired Qwen3.5–ConTra runs hold all inference settings identical within each model size.
+
+Method
+Long docs.
+Short docs.
+
+Qwen3-Emb.-4B
+7.92
+1.01
+
+PPLX-0.6B
+29.97
+3.51
+
+PPLX-4B
+77.97
+8.08
+
+Qwen3.5-9B
+268.12
+29.02
+
+Qwen3.5-0.8B
+53.39
+6.20
+
+ConTra-0.8B
+38.09
+2.70
+
+Qwen3.5-2B
+76.58
+7.87
+
+ConTra-2B
+55.58
+3.75
+
+Qwen3.5-4B
+124.30
+14.05
+
+ConTra-4B
+114.19
+10.11
+
+7.2. Indexing Time
+
+ConTra -2B substantially reduces indexing latency relative to 9B and PPLX-4B.
+As reported in Table  8 , ConTra -2B indexes the short-document collection $7.74\times$ as fast as the prompted 9B pipeline, cutting total latency from 29.02 s to 3.75 s, and $2.15\times$ as fast as PPLX-4B at 8.08 s. On the long-document collection, ConTra -2B maintains a consistent speed advantage, indexing $4.82\times$ as fast as prompted 9B and $1.40\times$ as fast as PPLX-4B. Within the trained ConTra family, ConTra -0.8B achieves the lowest overall latency across both collections, whereas ConTra -2B combines the strongest retrieval accuracy with substantially lower indexing cost than ConTra -4B.
+
+Prefix caching yields substantially higher reuse on short documents.
+vLLM’s prefix cache reuses attention keys and values for the input tokens that requests share at the start of a prompt. Chunks from the same short document share the full source-document prompt, so this context can be processed once across requests. Long documents use different context windows with fewer shared leading tokens. The cache hit rate reaches 81.9% on short documents versus 24.9% on long ones, helping explain the larger relative speedup on short documents.
+
+RL training accelerates inference at fixed model scale.
+Comparing paired runs before and after training—with prompts, input budgets, batch sizes, and vLLM settings held identical within each model size—demonstrates that RL post-training consistently lowers indexing latency across all three generator scales. At 2B, short-document indexing time drops from 7.87 s to 3.75 s, driven by a 71.1% reduction in generated output length from 82.4 to 23.8 tokens per chunk, compared with 79.7 tokens for prompted 9B. Generating concise prefixes saves both autoregressive decoding steps and input tokens passed to the downstream embedding model. Because high source-cache reuse leaves autoregressive decoding as a larger fraction of runtime on short documents, output length compression translates into wall-clock savings, aligning indexing efficiency with the inter-chunk distinctiveness observed in Section  5.3 .
+
+7.3. Disk Storage
+
+Retaining generated prefixes adds a lightweight text payload to the index without altering its vector layout. Specifically, each prefix-augmented chunk is encoded into a single 2,560-dimensional float32 vector, keeping vector count and dimensionality unchanged. Measuring the UTF-8 size of stored prefixes and separators relative to raw chunk text plus dense vectors, the median of three saved runs adds 36.1 KB on FairytaleQA and 98.2 KB on Natural Questions. The corresponding original text-and-vector payloads are 3.77 MB and 12.46 MB, so the additions represent only 0.96% and 0.79%, respectively. ConTra thus retains a standard single-vector representation while adding less than 1% in text payload to keep readable context available at retrieval time.
+
+8. Case Studies
+
+While aggregate ranking metrics quantify overall retrieval accuracy, inspecting individual predictions reveals how generated prefixes reshape retrieved evidence in practice. Figure  2 examines two cases from ConTra -2B illustrating complementary behaviors across distinct contextual regimes: recovering missing entity information into an adjacent passage in Natural Questions, and foregrounding existing defining features within an isolated passage in NanoBEIR.
+
+Case 1. Recovering an answer from surrounding context. The first query asks for the Winter Olympics theme composer, whose annotated answer is Leo Arnaud. ConTra -2B ranks an adjacent passage first while the annotated gold chunk falls outside the top five, so the first-ranked passage contributes zero to nDCG@10 under the evaluation used above. However, because that passage already describes the composition’s Olympic use and sits adjacent to the gold chunk, ConTra ’s prefix extracts the composer’s full name from the surrounding page and prepends it directly, supplying the answer at rank 1. This indicates that retrieval-only, chunk-ID-based metrics can underestimate ConTra ’s effectiveness, as its prefixes not only aid retrieval but also carry self-contained answer cues that could be reused by downstream tasks such as question answering.
+
+Case 2. Distilling key facts from an isolated passage. The second case illustrates how the generator can foreground the target’s own content when surrounding context is unavailable (Section  6.2 ). In this NanoNQ example, the query asks who the Assyrians conquered in 722 BCE, while the isolated passage embeds the answer among broader historical context. Seeing only the chunk itself, ConTra -2B distills the core facts directly from the passage—Samaria’s capture by Sargon II in 722 BCE—into a concise prefix, making the passage easier to retrieve. Prepending this prefix raises the gold chunk’s embedding retrieval rank from 9 to 4.
+
+Because our relevance rewards measure ranking gains over the unaugmented target chunk, RL training incentivizes the generator not only to extract external context, but also to foreground the target’s core facts when surrounding text adds little signal. At inference, this learned distillation transfers to self-contained passages, making their defining information more explicit to both encoder and reranker.
+
+9. Conclusion
+
+Readable prefixes can be reused across embedding retrieval and reranking. Building on this potential, we introduced ConTra , a reinforcement learning framework that trains small prefix generators using embedding and reranking feedback, factual verification, and length control. Trained only on ConTEB, ConTra -2B outperforms PPLX-4B, Voyage-4, and a prompted 9B model using Anthropic’s method on both ConTEB and RecoBench, achieving the highest overall reranking score on RecoBench. On short documents, it indexes $7.74\times$ as fast as the 9B baseline and $2.15\times$ as fast as PPLX-4B. Future work could tailor prefix generator training to specific downstream tasks, such as question answering, so that the generated context serves the objective of each task.
+
+References
+
+Anthropic (2024a)
+Anthropic
+
+Enhancing RAG with contextual retrieval .
+
+Note: Claude CookbookAccessed November 24, 2026
+
+External Links: Link
+
+Cited by: §1 .
+
+Anthropic (2024b)
+Anthropic
+
+Introducing contextual retrieval .
+
+Note: Accessed November 14, 2026
+
+External Links: Link
+
+Cited by: §1 ,
+§2.2 ,
+§3 ,
+§5.1 .
+
+Castelli et al. (2020)
+V. Castelli, R. Chakravarti, S. Dana, A. Ferritto, R. Florian, M. Franz, D. Garg, D. Khandelwal, J. S. McCarley, M. McCawley, M. Nasr, L. Pan, C. Pendus, J. F. Pitrelli, S. Pujar, S. Roukos, A. Sakrajda, A. Sil, R. Uceda-Sosa, T. Ward, and R. Zhang
+
+The techqa dataset .
+
+In Proceedings of the 58th Annual Meeting of the Association for Computational
+Linguistics, ACL 2020, Online, July 5-10, 2020 , D. Jurafsky, J. Chai, N. Schluter, and J. R. Tetreault (Eds.) ,
+
+pp. 1269–1278 .
+
+External Links: Link ,
+Document
+
+Cited by: §6.1 .
+
+Chen et al. (2025)
+P. B. Chen, T. Wolfson, M. J. Cafarella, and D. Roth
+
+EnrichIndex: using llms to enrich retrieval indices offline .
+
+CoRR abs/2504.03598 .
+
+External Links: Link ,
+Document ,
+2504.03598
+
+Cited by: §1 .
+
+Chen et al. (2024)
+T. Chen, H. Wang, S. Chen, W. Yu, K. Ma, X. Zhao, H. Zhang, and D. Yu
+
+Dense X retrieval: what retrieval granularity should we use? .
+
+In Proceedings of the 2024 Conference on Empirical Methods in Natural
+Language Processing, EMNLP 2024, Miami, FL, USA, November 12-16,
+2024 , Y. Al-Onaizan, M. Bansal, and Y. Chen (Eds.) ,
+
+pp. 15159–15177 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 .
+
+Conti et al. (2025)
+M. Conti, M. Faysse, G. Viaud, A. Bosselut, C. Hudelot, and P. Colombo
+
+Context is gold to find the gold passage: evaluating and training contextual document embeddings .
+
+In Proceedings of the 2025 Conference on Empirical Methods in Natural
+Language Processing, EMNLP 2025, Suzhou, China, November 4-9, 2025 , C. Christodoulopoulos, T. Chakraborty, C. Rose, and V. Peng (Eds.) ,
+
+pp. 22594–22608 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 ,
+§1 ,
+§2.2 ,
+§4.2 ,
+§5.1 ,
+§5.1 .
+
+Devlin et al. (2019)
+J. Devlin, M. Chang, K. Lee, and K. Toutanova
+
+BERT: pre-training of deep bidirectional transformers for language understanding .
+
+In Proceedings of the 2019 Conference of the North American Chapter of
+the Association for Computational Linguistics: Human Language Technologies,
+NAACL-HLT 2019, Minneapolis, MN, USA, June 2-7, 2019, Volume 1 (Long
+and Short Papers) , J. Burstein, C. Doran, and T. Solorio (Eds.) ,
+
+pp. 4171–4186 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+ES et al. (2024)
+S. ES, J. James, L. E. Anke, and S. Schockaert
+
+RAGAs: automated evaluation of retrieval augmented generation .
+
+In Proceedings of the 18th Conference of the European Chapter of the
+Association for Computational Linguistics, EACL 2024 - System Demonstrations,
+St. Julians, Malta, March 17-22, 2024 , N. Aletras and O. D. Clercq (Eds.) ,
+
+pp. 150–158 .
+
+External Links: Link ,
+Document
+
+Cited by: §4.3.2 .
+
+Eslami et al. (2026)
+S. Eslami, M. Gaiduk, M. Krimmel, L. M. Milliken, B. Wang, and D. Bykov
+
+Diffusion-pretrained dense and contextual embeddings .
+
+In Proceedings of the 64th Annual Meeting of the Association for Computational
+Linguistics (Volume 6: Industry Track), ACL 2026, San Diego, California,
+USA, July 2-7, 2026 , Y. Li, G. Rehm, and M. Tu (Eds.) ,
+
+pp. 990–1004 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 ,
+§2.2 ,
+§5.1 ,
+§5.1 ,
+§5.2 .
+
+Formal et al. (2021)
+T. Formal, B. Piwowarski, and S. Clinchant
+
+SPLADE: sparse lexical and expansion model for first stage ranking .
+
+In SIGIR ’21: The 44th International ACM SIGIR Conference on Research
+and Development in Information Retrieval, Virtual Event, Canada, July
+11-15, 2021 , F. Diaz, C. Shah, T. Suel, P. Castells, R. Jones, and T. Sakai (Eds.) ,
+
+pp. 2288–2292 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Günther et al. (2024)
+M. Günther, I. Mohr, B. Wang, and H. Xiao
+
+Late chunking: contextual chunk embeddings using long-context embedding models .
+
+CoRR abs/2409.04701 .
+
+External Links: Link ,
+Document ,
+2409.04701
+
+Cited by: §1 ,
+§2.2 .
+
+Islam et al. (2023)
+P. Islam, A. Kannappan, D. Kiela, R. Qian, N. Scherrer, and B. Vidgen
+
+FinanceBench: A new benchmark for financial question answering .
+
+CoRR abs/2311.11944 .
+
+External Links: Link ,
+Document ,
+2311.11944
+
+Cited by: §1 ,
+§6.1 .
+
+Izacard et al. (2022)
+G. Izacard, M. Caron, L. Hosseini, S. Riedel, P. Bojanowski, A. Joulin, and E. Grave
+
+Unsupervised dense information retrieval with contrastive learning .
+
+Trans. Mach. Learn. Res. 2022 .
+
+External Links: Link
+
+Cited by: §2.1 .
+
+Karpukhin et al. (2020)
+V. Karpukhin, B. Oguz, S. Min, P. Lewis, L. Wu, S. Edunov, D. Chen, and W. Yih
+
+Dense passage retrieval for open-domain question answering .
+
+In Proceedings of the 2020 Conference on Empirical Methods in Natural
+Language Processing, EMNLP 2020, Online, November 16-20, 2020 , B. Webber, T. Cohn, Y. He, and Y. Liu (Eds.) ,
+
+pp. 6769–6781 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Khattab and Zaharia (2020)
+O. Khattab and M. Zaharia
+
+ColBERT: efficient and effective passage search via contextualized late interaction over BERT .
+
+In Proceedings of the 43rd International ACM SIGIR conference on
+research and development in Information Retrieval, SIGIR 2020, Virtual
+Event, China, July 25-30, 2020 , J. X. Huang, Y. Chang, X. Cheng, J. Kamps, V. Murdock, J. Wen, and Y. Liu (Eds.) ,
+
+pp. 39–48 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Kociský et al. (2018)
+T. Kociský, J. Schwarz, P. Blunsom, C. Dyer, K. M. Hermann, G. Melis, and E. Grefenstette
+
+The narrativeqa reading comprehension challenge .
+
+Trans. Assoc. Comput. Linguistics 6 , pp. 317–328 .
+
+External Links: Link ,
+Document
+
+Cited by: §5.1 ,
+§6.1 .
+
+Kwiatkowski et al. (2019)
+T. Kwiatkowski, J. Palomaki, O. Redfield, M. Collins, A. P. Parikh, C. Alberti, D. Epstein, I. Polosukhin, J. Devlin, K. Lee, K. Toutanova, L. Jones, M. Kelcey, M. Chang, A. M. Dai, J. Uszkoreit, Q. Le, and S. Petrov
+
+Natural questions: a benchmark for question answering research .
+
+Trans. Assoc. Comput. Linguistics 7 , pp. 452–466 .
+
+External Links: Link ,
+Document
+
+Cited by: §6.1 .
+
+Lewis et al. (2020)
+P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, N. Goyal, H. Küttler, M. Lewis, W. Yih, T. Rocktäschel, S. Riedel, and D. Kiela
+
+Retrieval-augmented generation for knowledge-intensive NLP tasks .
+
+In Advances in Neural Information Processing Systems 33: Annual Conference
+on Neural Information Processing Systems 2020, NeurIPS 2020, December
+6-12, 2020, virtual , H. Larochelle, M. Ranzato, R. Hadsell, M. Balcan, and H. Lin (Eds.) ,
+
+External Links: Link
+
+Cited by: §1 .
+
+Li et al. (2025)
+G. Li, J. Sun, J. Pan, J. Wang, Y. Xie, R. Liu, and W. Nie
+
+GaussDB-vector: A large-scale persistent real-time vector database for LLM applications .
+
+Proc. VLDB Endow. 18 ( 12 ), pp. 4951–4963 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 .
+
+Li et al. (2026)
+S. Li, Y. Zhou, Y. Xu, K. Chen, D. Waddington, S. Sundararaman, H. Franke, and J. Huang
+
+RAGPerf: an end-to-end benchmarking framework for retrieval-augmented generation systems .
+
+Proc. VLDB Endow. 19 ( 11 ), pp. 3689–3703 .
+
+External Links: Link
+
+Cited by: §1 ,
+§2.1 .
+
+Luan et al. (2021)
+Y. Luan, J. Eisenstein, K. Toutanova, and M. Collins
+
+Sparse, dense, and attentional representations for text retrieval .
+
+Trans. Assoc. Comput. Linguistics 9 , pp. 329–345 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Macdonald et al. (2025)
+C. Macdonald, J. Fang, A. Parry, and Z. Meng
+
+Constructing and evaluating declarative RAG pipelines in pyterrier .
+
+In Proceedings of the 48th International ACM SIGIR Conference on
+Research and Development in Information Retrieval, SIGIR 2025, Padua,
+Italy, July 13-18, 2025 , N. Ferro, M. Maistro, G. Pasi, O. Alonso, A. Trotman, and S. Verberne (Eds.) ,
+
+pp. 4035–4040 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 ,
+§2.1 .
+
+Möller et al. (2020)
+T. Möller, A. Reina, R. Jayakumar, and M. Pietsch
+
+COVID-QA: a question answering dataset for COVID-19 .
+
+In Proceedings of the 1st Workshop on NLP for COVID-19 at ACL 2020 , K. Verspoor, K. B. Cohen, M. Dredze, E. Ferrara, J. May, R. Munro, C. Paris, and B. Wallace (Eds.) ,
+
+Online .
+
+Note: Dataset and code: https://github.com/deepset-ai/COVID-QA . Accessed November 14, 2026
+
+External Links: Link
+
+Cited by: §5.1 .
+
+Ni et al. (2022)
+J. Ni, C. Qu, J. Lu, Z. Dai, G. H. Ábrego, J. Ma, V. Y. Zhao, Y. Luan, K. B. Hall, M. Chang, and Y. Yang
+
+Large dual encoders are generalizable retrievers .
+
+In Proceedings of the 2022 Conference on Empirical Methods in Natural
+Language Processing, EMNLP 2022, Abu Dhabi, United Arab Emirates,
+December 7-11, 2022 , Y. Goldberg, Z. Kozareva, and Y. Zhang (Eds.) ,
+
+pp. 9844–9855 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Nogueira and Cho (2019)
+R. Nogueira and K. Cho
+
+Passage re-ranking with BERT .
+
+CoRR abs/1901.04085 .
+
+External Links: Link ,
+1901.04085
+
+Cited by: §2.1 .
+
+Nogueira et al. (2020)
+R. Nogueira, Z. Jiang, R. Pradeep, and J. Lin
+
+Document ranking with a pretrained sequence-to-sequence model .
+
+In Findings of the Association for Computational Linguistics: EMNLP
+2020, Online Event, 16-20 November 2020 , T. Cohn, Y. He, and Y. Liu (Eds.) ,
+
+Findings of ACL , Vol. EMNLP 2020 , pp. 708–718 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+OpenAI (2026)
+OpenAI
+
+GPT-6 Astra System Card, appendix: GPT-6 Sol, GPT-6 Luna .
+
+Note: Appendix added September 22, 2026. Accessed November 30, 2026
+
+External Links: Link
+
+Cited by: §4.2 ,
+§6.1 .
+
+Patel et al. (2025)
+L. Patel, S. Jha, M. Z. Pan, H. Gupta, P. Asawa, C. Guestrin, and M. Zaharia
+
+Semantic operators and their optimization: towards ai-based data analytics with accuracy guarantees .
+
+Proc. VLDB Endow. 18 ( 11 ), pp. 4171–4184 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 .
+
+Petroni et al. (2021)
+F. Petroni, A. Piktus, A. Fan, P. Lewis, M. Yazdani, N. D. Cao, J. Thorne, Y. Jernite, V. Karpukhin, J. Maillard, V. Plachouras, T. Rocktäschel, and S. Riedel
+
+KILT: a benchmark for knowledge intensive language tasks .
+
+In Proceedings of the 2021 Conference of the North American Chapter of
+the Association for Computational Linguistics: Human Language Technologies,
+NAACL-HLT 2021, Online, June 6-11, 2021 , K. Toutanova, A. Rumshisky, L. Zettlemoyer, D. Hakkani-Tür, I. Beltagy, S. Bethard, R. Cotterell, T. Chakraborty, and Y. Zhou (Eds.) ,
+
+pp. 2523–2544 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 .
+
+Pradeep et al. (2023)
+R. Pradeep, S. Sharifymoghaddam, and J. Lin
+
+RankZephyr: effective and robust zero-shot listwise reranking is a breeze! .
+
+CoRR abs/2312.02724 .
+
+External Links: Link ,
+Document ,
+2312.02724
+
+Cited by: §2.1 .
+
+Qwen Team (2026)
+Qwen Team
+
+Qwen3.5: towards native multimodal agents .
+
+Note: Accessed November 14, 2026
+
+External Links: Link
+
+Cited by: §5.1 .
+
+Rajpurkar et al. (2016)
+P. Rajpurkar, J. Zhang, K. Lopyrev, and P. Liang
+
+SQuAD: 100, 000+ questions for machine comprehension of text .
+
+In Proceedings of the 2016 Conference on Empirical Methods in Natural
+Language Processing, EMNLP 2016, Austin, Texas, USA, November 1-4,
+2016 , J. Su, X. Carreras, and K. Duh (Eds.) ,
+
+pp. 2383–2392 .
+
+External Links: Link ,
+Document
+
+Cited by: §5.1 .
+
+Reimers and Gurevych (2019)
+N. Reimers and I. Gurevych
+
+Sentence-bert: sentence embeddings using siamese bert-networks .
+
+In Proceedings of the 2019 Conference on Empirical Methods in Natural
+Language Processing and the 9th International Joint Conference on
+Natural Language Processing, EMNLP-IJCNLP 2019, Hong Kong, China,
+November 3-7, 2019 , K. Inui, J. Jiang, V. Ng, and X. Wan (Eds.) ,
+
+pp. 3980–3990 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Robertson and Zaragoza (2009)
+S. E. Robertson and H. Zaragoza
+
+The probabilistic relevance framework: BM25 and beyond .
+
+Found. Trends Inf. Retr. 3 ( 4 ), pp. 333–389 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Saad-Falcon et al. (2024)
+J. Saad-Falcon, O. Khattab, C. Potts, and M. Zaharia
+
+ARES: an automated evaluation framework for retrieval-augmented generation systems .
+
+In Proceedings of the 2024 Conference of the North American Chapter of
+the Association for Computational Linguistics: Human Language Technologies
+(Volume 1: Long Papers), NAACL 2024, Mexico City, Mexico, June 16-21,
+2024 , K. Duh, H. Gómez-Adorno, and S. Bethard (Eds.) ,
+
+pp. 338–354 .
+
+External Links: Link ,
+Document
+
+Cited by: §4.3.2 .
+
+Shankar et al. (2025)
+S. Shankar, T. Chambers, T. Shah, A. G. Parameswaran, and E. Wu
+
+DocETL: agentic query rewriting and evaluation for complex document processing .
+
+Proc. VLDB Endow. 18 ( 9 ), pp. 3035–3048 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 .
+
+Shao et al. (2024)
+Z. Shao, P. Wang, Q. Zhu, R. Xu, J. Song, M. Zhang, Y. K. Li, Y. Wu, and D. Guo
+
+DeepSeekMath: pushing the limits of mathematical reasoning in open language models .
+
+CoRR abs/2402.03300 .
+
+External Links: Link ,
+Document ,
+2402.03300
+
+Cited by: §4.4 .
+
+Sun et al. (2023)
+W. Sun, L. Yan, X. Ma, S. Wang, P. Ren, Z. Chen, D. Yin, and Z. Ren
+
+Is chatgpt good at search? investigating large language models as re-ranking agents .
+
+In Proceedings of the 2023 Conference on Empirical Methods in Natural
+Language Processing, EMNLP 2023, Singapore, December 6-10, 2023 , H. Bouamor, J. Pino, and K. Bali (Eds.) ,
+
+pp. 14918–14937 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Sun et al. (2025)
+Z. Sun, C. Chai, Q. Deng, K. Jin, X. Guo, H. Han, Y. Yuan, G. Wang, and L. Cao
+
+QUEST: query optimization in unstructured document analysis .
+
+Proc. VLDB Endow. 18 ( 11 ), pp. 4560–4573 .
+
+External Links: Link ,
+Document
+
+Cited by: §1 .
+
+Thakur et al. (2021)
+N. Thakur, N. Reimers, A. Rücklé, A. Srivastava, and I. Gurevych
+
+BEIR: A heterogeneous benchmark for zero-shot evaluation of information retrieval models .
+
+In Proceedings of the Neural Information Processing Systems Track on
+Datasets and Benchmarks 1, NeurIPS Datasets and Benchmarks 2021, December
+2021, virtual , J. Vanschoren and S. Yeung (Eds.) ,
+
+External Links: Link
+
+Cited by: §6.1 .
+
+Voyage AI (2025)
+Voyage AI
+
+Introducing voyage-context-3: focused chunk-level details with global document context .
+
+Note: Accessed November 14, 2026
+
+External Links: Link
+
+Cited by: §1 ,
+§2.2 ,
+§5.1 .
+
+Voyage AI (2026)
+Voyage AI
+
+Voyage-context-4: stop worrying about chunking with our best-performing model .
+
+Note: Accessed November 14, 2026
+
+External Links: Link
+
+Cited by: §2.2 ,
+§5.1 .
+
+Wang et al. (2024)
+L. Wang, N. Yang, X. Huang, L. Yang, R. Majumder, and F. Wei
+
+Improving text embeddings with large language models .
+
+In Proceedings of the 62nd Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), ACL 2024, Bangkok, Thailand,
+August 11-16, 2024 , L. Ku, A. Martins, and V. Srikumar (Eds.) ,
+
+pp. 11897–11916 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Wang et al. (2026)
+S. Wang, Y. Zhou, and Y. Fang
+
+BookRAG: A hierarchical structure-aware index-based approach for retrieval-augmented generation on complex documents .
+
+Proc. VLDB Endow. 19 ( 9 ), pp. 2358–2371 .
+
+External Links: Link
+
+Cited by: §1 ,
+§1 .
+
+Xiong et al. (2021)
+L. Xiong, C. Xiong, Y. Li, K. Tang, J. Liu, P. N. Bennett, J. Ahmed, and A. Overwijk
+
+Approximate nearest neighbor negative contrastive learning for dense text retrieval .
+
+In 9th International Conference on Learning Representations, ICLR 2021,
+Virtual Event, Austria, May 3-7, 2021 ,
+
+External Links: Link
+
+Cited by: §2.1 ,
+§2.1 .
+
+Xu et al. (2022)
+Y. Xu, D. Wang, M. Yu, D. Ritchie, B. Yao, T. Wu, Z. Zhang, T. J. Li, N. Bradford, B. Sun, T. B. Hoang, Y. Sang, Y. Hou, X. Ma, D. Yang, N. Peng, Z. Yu, and M. Warschauer
+
+Fantastic questions and where to find them: fairytaleqa - an authentic dataset for narrative comprehension .
+
+In Proceedings of the 60th Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), ACL 2022, Dublin, Ireland,
+May 22-27, 2022 , S. Muresan, P. Nakov, and A. Villavicencio (Eds.) ,
+
+pp. 447–460 .
+
+External Links: Link ,
+Document
+
+Cited by: §6.1 .
+
+Yu et al. (2025)
+Q. Yu, Z. Zhang, R. Zhu, Y. Yuan, X. Zuo, Y. Yue, W. Dai, T. Fan, G. Liu, J. Liu, L. Liu, X. Liu, H. Lin, Z. Lin, B. Ma, G. Sheng, Y. Tong, C. Zhang, M. Zhang, R. Zhang, W. Zhang, H. Zhu, J. Zhu, J. Chen, J. Chen, C. Wang, H. Yu, Y. Song, X. Wei, H. Zhou, J. Liu, W. Ma, Y. Zhang, L. Yan, Y. Wu, and M. Wang
+
+DAPO: an open-source LLM reinforcement learning system at scale .
+
+In Advances in Neural Information Processing Systems 38: Annual Conference
+on Neural Information Processing Systems 2025, NeurIPS 2025, San Diego,
+CA, USA, December 2-7, 2025 / Mexico City, Mexico, November 30 - December
+5, 2025 , D. Belgrave, C. Zhang, L. N. Montoya, H. Lin, R. Pascanu, P. Koniusz, M. Ghassemi, N. Chen, I. V. M. Ruíz, and A. Loaiza-Bonilla (Eds.) ,
+
+External Links: Link
+
+Cited by: §4.2 ,
+§4.4 .
+
+Yu et al. (2024)
+Y. Yu, W. Ping, Z. Liu, B. Wang, J. You, C. Zhang, M. Shoeybi, and B. Catanzaro
+
+RankRAG: unifying context ranking with retrieval-augmented generation in llms .
+
+In Advances in Neural Information Processing Systems 37: Annual Conference
+on Neural Information Processing Systems 2024, NeurIPS 2024, Vancouver,
+BC, Canada, December 10 - 15, 2024 , A. Globersons, L. Mackey, D. Belgrave, A. Fan, U. Paquet, J. M. Tomczak, and C. Zhang (Eds.) ,
+
+External Links: Link
+
+Cited by: §2.1 .
+
+[49]
+Zeta Alpha
+
+NanoBEIR .
+
+Note: Accessed November 14, 2026
+
+External Links: Link
+
+Cited by: §6.1 .
+
+Zhang et al. (2025)
+Y. Zhang, M. Li, D. Long, X. Zhang, H. Lin, B. Yang, P. Xie, A. Yang, D. Liu, J. Lin, F. Huang, and J. Zhou
+
+Qwen3 embedding: advancing text embedding and reranking through foundation models .
+
+CoRR abs/2506.05176 .
+
+External Links: Link ,
+Document ,
+2506.05176
+
+Cited by: §2.1 ,
+§2.1 ,
+§5.1 .
+
+Zhong et al. (2021)
+M. Zhong, D. Yin, T. Yu, A. Zaidi, M. Mutuma, R. Jha, A. H. Awadallah, A. Celikyilmaz, Y. Liu, X. Qiu, and D. R. Radev
+
+QMSum: A new benchmark for query-based multi-domain meeting summarization .
+
+In Proceedings of the 2021 Conference of the North American Chapter of
+the Association for Computational Linguistics: Human Language Technologies,
+NAACL-HLT 2021, Online, June 6-11, 2021 , K. Toutanova, A. Rumshisky, L. Zettlemoyer, D. Hakkani-Tür, I. Beltagy, S. Bethard, R. Cotterell, T. Chakraborty, and Y. Zhou (Eds.) ,
+
+pp. 5905–5921 .
+
+External Links: Link ,
+Document
+
+Cited by: §6.1 .
+
+Zhou et al. (2025)
+Y. Zhou, Y. Su, Y. Sun, S. Wang, T. Wang, R. He, Y. Zhang, S. Liang, X. Liu, Y. Ma, and Y. Fang
+
+In-depth analysis of graph-based RAG in a unified framework .
+
+Proc. VLDB Endow. 18 ( 13 ), pp. 5623–5637 .
+
+External Links: Link
+
+Cited by: §1 .
+
+Zhuang et al. (2023)
+H. Zhuang, Z. Qin, R. Jagerman, K. Hui, J. Ma, J. Lu, J. Ni, X. Wang, and M. Bendersky
+
+RankT5: fine-tuning T5 for text ranking with ranking losses .
+
+In Proceedings of the 46th International ACM SIGIR Conference on
+Research and Development in Information Retrieval, SIGIR 2023, Taipei,
+Taiwan, July 23-27, 2023 , H. Chen, W. (. Duh, H. Huang, M. P. Kato, J. Mothe, and B. Poblete (Eds.) ,
+
+pp. 2308–2313 .
+
+External Links: Link ,
+Document
+
+Cited by: §2.1 .
+
+Experimental support, please
+view the build logs
+for errors. Generated by
+
+L
+A
+T
+E
+
+xml
+
+.
+
+Instructions for reporting errors
+
+We are continuing to improve HTML versions of papers, and your feedback helps enhance accessibility and mobile
+support. To report errors in the HTML that will help us improve conversion and rendering, choose any of the
+methods listed below:
+
+Click the "Report Issue" (
+
+) button, located in the page header.
+
+Tip: You can select the relevant text first, to include it in your report.
+
+Our team has already identified the following issues . We appreciate your time reviewing and reporting rendering errors we
+may not have found yet. Your efforts will help us improve the HTML versions for all readers, because disability
+should not be a barrier to accessing research. Thank you for your continued support in championing open access for
+all.
+
+Have a free development cycle? Help support accessibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion , and welcome developer contributions .
+
+We gratefully acknowledge support from our major funders ,
+member institutions , ,
+and all contributors.
+
+About ·
+Help ·
+Contact ·
+Subscribe ·
+Copyright ·
+Privacy ·
+Accessibility ·
+Operational Status (opens in new tab)
+

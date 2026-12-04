@@ -90,4 +90,4 @@ $$P_{11}=p_{XY},\quad P_{10}=p_X-p_{XY},\quad P_{01}=p_Y-p_{XY},\quad P_{00}=1-p
 
 §2式1/2及二元联合推导；§4/5、p7表2；§6.1–6.3；§7。v2表2给出了线上指标数值及95%置信区间。
 
-[论文版本页](https://arxiv.org/abs/2609.28776) · [v2 全文](https://arxiv.org/pdf/2609.28776v2) · [本地原文](<2609.28776.pdf>) · [RecSys DOI](https://doi.org/10.1145/3773078.3831878)
+[论文版本页](https://arxiv.org/abs/2609.28776) · [v2 全文](https://arxiv.org/pdf/2609.28776v2) · [[模型迭代研究知识库/90_原文证据/training/2609.28776.pdf|本地原文]] · [RecSys DOI](https://doi.org/10.1145/3773078.3831878)

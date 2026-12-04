@@ -1,0 +1,1533 @@
+Towards Robust Adaptation of Graph Foundation Models under Label Noise
+Skip to main content
+Report GitHub Issue
+×
+Title:
+Content selection saved. Describe the issue below:
+Description:
+Submit without GitHub
+Submit in GitHub
+Why HTML?
+Report Issue
+Back to Abstract
+Download PDF
+Contents
+Reading mode
+Colour theme
+Abstract
+I Introduction
+II Related Work
+II-A Graph Foundation Models and Adaptation Strategies
+II-B Learning on Graphs under Label Noise
+III Preliminaries and Problem Formulation
+III-A Preliminaries
+III-B Problem Formulation
+IV Method
+IV-A PEFT-FFT Teacher-Student Architecture
+IV-B Graph-aware Prototype Construction
+IV-C Prototype-calibrated Collaborative Supervision
+IV-D Overall Collaborative Optimization
+V Experiments
+V-A Experimental Setup
+V-B Main Results on Noisy Node Classification
+V-C Effectiveness Analysis of PACT
+V-D Generalization and Transferability
+V-E Parameter Sensitivity Analysis
+VI Conclusion
+References
+License: arXiv.org perpetual non-exclusive license
+arXiv:2611.39660v1 [cs.LG] 29 Nov 2026
+Towards Robust Adaptation of Graph Foundation Models under Label NoiseThanks: © 2026 IEEE. Personal use of this material is permitted.
+Permission from IEEE must be obtained for all other uses, in any current or
+future media, including reprinting/republishing this material for advertising
+or promotional purposes, creating new collective works, for resale or
+redistribution to servers or lists, or reuse of any copyrighted component
+of this work in other works.
+Rui Zhao
+Bin Shi
+Bo Dong
+††thanks:
+Rui Zhao and Bin Shi are with the School of Computer Science and Technology, Xi’an Jiaotong University, and also with the Shaanxi Province Key Laboratory of Big Data Knowledge Engineering, Xi’an 710049, China. (e-mail: rayn_z@stu.xjtu.edu.cn; shibin@xjtu.edu.cn)††thanks: Bo Dong is with the School of Distance Education,
+Xi’an Jiaotong University, Xi’an 710049, China. (e-mail: dong.bo@xjtu.edu.cn)
+Abstract
+Graph foundation models (GFMs) have shown promising transferability across tasks, but adapting them to downstream settings still relies heavily on fine-tuning. Under label noise, however, adaptation becomes particularly challenging: GFMs cannot reliably detect corrupted labels before adaptation, yet direct supervised fine-tuning on noisy data may distort the useful priors learned during pre-training. To address this issue, we propose Prototype-calibrated Adaptation with Collaborative Tuning (PACT), a teacher-student distillation framework in which a robust teacher distills guidance to the student, aided by prototypes derived from pre-trained GFM priors. Specifically, PACT first employs a parameter-efficient LoRA teacher, which is less prone to memorizing noisy labels, to provide stable supervision for a high-capacity student and thus prevent pre-trained GFM representations from being rapidly distorted during full fine-tuning. With these representations preserved, PACT further introduces a graph-aware prototype calibration module that constructs class prototypes from frozen representations for reliable sample selection and label correction. Extensive experiments on multiple benchmark datasets across diverse noise settings demonstrate the effectiveness and robustness of PACT.
+Index Terms: Graph foundation models, noisy label learning, graph neural networks, robust adaptation.
+I Introduction
+In recent years, Graph Foundation Models (GFMs) have emerged as a transformative paradigm in graph machine learning, leveraging massive-scale pre-training to capture universal structural and semantic priors [1]. Despite their strong representational capacity, the zero-shot performance of GFMs on downstream tasks is often suboptimal due to significant distribution shifts in both feature spaces and structural patterns [2]. Consequently, adapting these pre-trained models to specific domains through fine-tuning has become an indispensable step to bridge the gap between generalized knowledge and specialized downstream requirements [3, 4].
+Recent studies have proposed various adaptation strategies to better align GFMs with downstream tasks [5, 6, 7]. However, most of these methods assume access to clean annotations. In real-world graph mining scenarios, clean annotations are often difficult to guarantee [8], leaving existing adaptation methods vulnerable to label noise.
+A straightforward solution is to directly apply existing noisy label learning (NLL) methods during fine-tuning. However, most NLL methods require an initial classifier to provide the signals used for noise handling, such as prediction confidence [9], training loss [10, 11], or consistency signals [12]. In practice, such a classifier is usually obtained either from a small warm-up model trained under noisy supervision [13, 8, 14] or from a general-purpose zero-shot model [15, 16, 17] (e.g., CLIP [18] or MMICL[19]), while neither option is well suited to GFMs. Specifically, most GFMs do not come with a readily usable zero-shot classifier for downstream tasks, while a noisy warm-up process may already distort the valuable knowledge encoded in the pre-trained model before robust adaptation begins.
+Fig. 1: Comparison between PEFT (LoRA) and FFT under clean (left) and uniform 50% noisy (right) adaptation conditions. Here, results are obtained by adapting RiemannGFM [7] under its standard setting, comparing LoRA applied to the linear layers with direct full fine-tuning. Error bars denote standard deviations over 5 runs.
+These limitations indicate that the main challenge lies not only in noise handling itself, but also in how to adapt GFMs without destroying their pre-trained priors. This motivates us to examine how different adaptation strategies behave under noisy supervision. As illustrated in Figure 1, we compare full fine-tuning (FFT) with parameter-efficient fine-tuning (PEFT, instantiated by LoRA [20]). The results show that FFT performs better than LoRA in the clean setting, but experiences a larger performance drop under noisy adaptation. This contrast reveals a useful complementarity between the two adaptation regimes: FFT offers stronger adaptation capacity, while PEFT provides better robustness to noisy supervision [21, 22].
+To harness these complementary strengths, we introduce Prototype-calibrated Adaptation with Collaborative Tuning (PACT), a novel framework that couples a stable PEFT teacher with a high-capacity FFT student. Specifically, PACT is designed around two synergistic goals: suppressing noise memorization during adaptation while exploiting pre-trained priors to mitigate label noise. To achieve the first goal, we design a LoRA-FFT teacher-student architecture. Operating within a restricted parameter space, the LoRA teacher acts as a robust filter that screens the corrupted supervision, thereby providing the FFT student with purified learning signals to avoid direct noise corruption. To fulfill the second goal, PACT introduces a graph-aware prototype calibration mechanism that leverages frozen pre-trained representations, which remain insulated from the noisy adaptation process, to help construct robust class prototypes. These prototypes are then used to recalibrate noisy labels, thereby reducing the risk of error accumulation. Finally, guided by these calibrated signals, the FFT student is optimized for more effective downstream adaptation under noisy supervision.
+Our main contributions can be summarized as follows:
+•
+We study the problem of adapting Graph Foundation Models (GFMs) under label noise, where noisy warm-up can easily damage pre-trained GFM priors, making existing noisy label learning methods less suitable for this setting.
+•
+We introduce Prototype-calibrated Adaptation with Collaborative Tuning (PACT). PACT uses a robust LoRA teacher to filter noisy supervision for a high-capacity FFT student, while leveraging frozen GFM representations decoupled from noisy adaptation for prototype-based label recalibration, thereby enabling more robust and effective GFM adaptation under label noise.
+•
+Extensive experiments on multiple benchmark datasets under diverse label noise settings demonstrate that PACT outperforms baselines and confirm the effectiveness of both collaborative tuning and prototype calibration.
+II Related Work
+In this section, we review prior studies most relevant to PACT from two perspectives: graph foundation model adaptation and graph learning under label noise. While these two directions provide important foundations for our method, their combination has received limited attention. The following discussion positions PACT in relation to these lines of work.
+II-A Graph Foundation Models and Adaptation Strategies
+Graph foundation models have significantly advanced graph machine learning by pre-training on large-scale datasets to learn transferable structural and semantic priors [23, 24, 25]. Recent works, such as GraphAny [26], PRODIGY [27], OFA [5], and RiemannGFM [7], aim to unify diverse graph data into a shared representation space, allowing the models to generalize across different domains. However, inherent discrepancies in feature distributions, graph structures, and task objectives between pre-training and downstream settings often limit the effectiveness of direct transfer [3, 2, 7]. As a result, downstream adaptation remains essential for fully exploiting the priors encoded in pre-trained GFMs [1].
+To bridge this gap, various downstream adaptation strategies have been explored. A conventional approach is full fine-tuning (FFT) [3], which updates all pre-trained parameters for task-specific adaptation. To improve efficiency and better preserve pre-trained knowledge, recent studies have increasingly turned to parameter-efficient fine-tuning (PEFT) [28, 29]. PEFT methods generally branch into two directions: (1) architecture-based tuning, which inserts or updates a minimal set of trainable parameters, such as adapters or low-rank modules [30, 31]; and (2) prompt-based tuning, which keeps the model backbone strictly frozen and bridges the downstream task gap using learnable graph prompts [32, 33, 34, 35, 36]. Despite the rapid progress in graph adaptation, robustness under noisy supervision remains largely underexplored. Existing studies mainly focus on efficient transfer under standard downstream settings, while recent findings in vision and language suggest that the restricted parameter space of PEFT may naturally hinder rapid memorization of noisy labels [21]. Motivated by this observation, we explore whether such a property can be leveraged for noisy graph foundation model adaptation through collaborative tuning and prototype-based calibration.
+II-B Learning on Graphs under Label Noise
+Learning with noisy labels has been extensively studied to improve model robustness. In the graph domain, this problem is particularly challenging because standard Graph Neural Networks (GNNs) are highly vulnerable to label noise: their message-passing mechanism can propagate, and even exacerbate, incorrect supervision from mislabeled nodes to their neighbors [8, 37].
+Existing research on graph noisy-label learning can be categorized into two types.
+Label-centric methods mainly improve supervision quality by identifying unreliable annotations and refining them through graph-specific operations such as pseudo-label correction [38], label propagation[39], or reliable-sample selection[40].
+In contrast, representation-centric methods aim to learn noise-robust representations [41], for example through structure enhancement [8] or consistency regularization [14], so as to mitigate the negative impact of corrupted labels during message passing [37]. Despite this progress, existing methods are primarily developed for task-specific GNNs trained directly on downstream graphs. As a result, they mainly study how to suppress noise fitting or improve label reliability during graph training, rather than how to perform robust adaptation when the model already carries valuable pre-trained priors, as in GFMs. This leaves open a different and important question: how to exploit the structural priors already encoded by pre-trained GFMs for noise reduction, without simultaneously corrupting them during downstream adaptation.
+III Preliminaries and Problem Formulation
+This section introduces the background and notation used throughout the paper. It starts with the preliminaries of graph foundation model adaptation, including the instantiation of pre-trained GFMs for downstream tasks and common adaptation strategies, and then moves to the formulation of graph adaptation under label noise.
+III-A Preliminaries
+Graph foundation models. In contrast to traditional GNNs trained from scratch on a single dataset, GFMs are pre-trained on large-scale and diverse graph corpora to capture transferable structural and semantic priors. The goal is to learn a general-purpose graph encoder  $f_{\theta}$ , parameterized by  $\theta$ , that captures reusable knowledge across different graph domains. Formally, given an attributed graph  $\mathcal{G}$  with adjacency matrix  $A$  and node feature matrix  $X$ , a GFM encodes the input graph into transferable latent representations:
+$H=f_{\theta}(A,X),$
+(1)
+where  $H$  denotes the representations produced by the pre-trained encoder. These representations can be further adapted to downstream tasks through task-specific heads or parameter updating strategies.
+Adaptation of GFMs. In this work, we focus on adapting pre-trained GFMs to downstream supervised classification tasks. Inspired by recent unified graph learning paradigms [5], we view downstream GFM adaptation as learning classification predictions over a set of target instances  $\mathcal{S}=\{s_{i}\}_{i=1}^{N}$ . Depending on the task granularity, an instance  $s_{i}$  may correspond to a node, a node pair, or a graph. The downstream supervision is given by a labeled dataset  $\mathcal{D}=\{(s_{i},y_{i})\}_{i=1}^{N}$ , where  $y_{i}\in\mathcal{Y}=\{1,2,\dots,C\}$  and  $C$  is the number of classes. Given a pre-trained graph foundation model encoder  $f_{\theta}$  and a task-specific classifier head  $g_{\phi}$  with parameter  $\phi$ , the adapted predictor is defined as:
+$h_{\psi}(s_{i})=g_{\phi}\big(f_{\theta}(A_{i},X_{i})\big),$
+(2)
+where  $(A_{i},X_{i})$  denotes the adjacency matrix and feature matrix of the contextual graph view associated with instance  $s_{i}$ , and  $\psi=\{\theta,\phi\}$  denotes the parameters of the predictor. The goal of downstream adaptation is to learn a predictor  $h_{\psi}:\mathcal{S}\rightarrow\mathcal{Y}$  from  $\mathcal{D}$  that maps each target instance  $s_{i}$  to its label  $y_{i}$ .
+Adaptation strategies: FFT and PEFT. To optimize the predictor  $h_{\psi}$ , two standard adaptation paradigms are widely used. FFT updates the entire parameter set  $\psi=\{\theta,\phi\}$  on downstream data, with the objective:
+$\min_{\theta,\phi}\frac{1}{N}\sum_{i=1}^{N}\ell\big(h_{\psi}(s_{i}),y_{i}\big),$
+(3)
+where  $\ell$  denotes the classification loss. In contrast, PEFT updates only a small subset of task-specific parameters while keeping most pre-trained parameters fixed. Its objective can be written in a general form as:
+$\min_{\Delta\psi}\frac{1}{N}\sum_{i=1}^{N}\ell\big(h_{(\psi^{*},\Delta\psi)}(s_{i}),y_{i}\big),$
+(4)
+where  $\psi^{*}$  denotes the subset of pre-trained parameters kept frozen during adaptation, and  $\Delta\psi=\{\Delta\theta,\phi\}$  represents the trainable parameter set, which includes the injected parameter-efficient modules  $\Delta\theta$  and the task-specific head  $\phi$ . Therefore, FFT and PEFT reflect two complementary adaptation regimes: FFT favors stronger adaptation capacity, whereas PEFT better preserves pre-trained knowledge and can be more robust under noisy supervision.
+III-B Problem Formulation
+Let  $\mathcal{D}=\{(s_{i},y_{i})\}_{i=1}^{N}$  denote the clean downstream dataset, where  $s_{i}$  is a target instance and  $y_{i}\in\mathcal{Y}$  is its ground-truth label. In this work, we study graph foundation model (GFM) adaptation under label noise, where the learner only observes the noisy dataset  $\widetilde{\mathcal{D}}=\{(s_{i},\tilde{y}_{i})\}_{i=1}^{N}$ , and the annotated label  $\tilde{y}_{i}$  may differ from  $y_{i}$ . Formally, the goal of adaptation under label noise is to learn an adapted predictor  $h_{\psi}:\mathcal{S}\rightarrow\mathcal{Y}$  from the noisy dataset  $\widetilde{\mathcal{D}}$  that correctly maps each target instance  $s_{i}$  to its underlying ground-truth label  $y_{i}$ .
+Fig. 2: Overview of PACT. During adaptation, PACT begins with graph-aware prototype construction, where a prototype-induced class distribution is derived from raw features, frozen GFM representations, and task-adaptive teacher representations. The resulting prototype evidence is then incorporated into teacher training with target correction for teacher refinement and reliable sample selection. Finally, in student training with collaborative supervision, the FFT student is optimized via soft distillation and reliability-aware hard supervision. Here, snowflake and flame icons indicate frozen and trainable modules, respectively;  $\oplus$  denotes LoRA injection, and  $\otimes$  denotes agreement-based operations.
+IV Method
+In this section, we introduce our PACT framework for robust graph foundation model adaptation under label noise. As illustrated in Figure 2, PACT starts from a PEFT-FFT teacher-student architecture, which serves as the adaptation backbone to balance robustness and adaptation capacity (Section IV-A). It then performs graph-aware prototype construction to induce class-level prototype evidence from raw features, frozen GFM representations, and task-adaptive teacher representations (Section IV-B). Based on this prototype evidence, PACT further introduces teacher training with target correction and student training with collaborative supervision (Section IV-C). Finally, we formulate the overall collaborative optimization objective and summarize the complete training procedure (Section IV-D).
+IV-A PEFT-FFT Teacher-Student Architecture
+Adapting graph foundation models under label noise presents a fundamental trade-off. Sufficient model updating is needed to align pre-trained representations with the downstream task, yet under noisy supervision, the same adaptation process can easily corrupt the transferable priors inherited from pre-training.
+To address this trade-off, PACT couples a PEFT teacher with an FFT student in a teacher-student framework. This design is motivated by the empirical complementarity between PEFT and FFT under noisy adaptation: PEFT better preserves pre-trained priors under restricted parameter updates, while FFT offers stronger adaptation capacity. Specifically, given a pre-trained GFM encoder  $f_{\theta}$  with pre-trained parameters  $\theta$ , PACT first instantiates two encoder branches: a teacher encoder  $f_{\theta^{t}}$  with parameters  $\theta^{t}$  and a student encoder  $f_{\theta^{s}}$  with parameters  $\theta^{s}$ , where both  $\theta^{t}$  and  $\theta^{s}$  are initialized from  $\theta$ . A task-specific classifier head is then attached to each branch, yielding a PEFT teacher and an FFT student.
+PEFT teacher architecture. For the teacher branch, PACT adopts LoRA as the PEFT strategy, as its low-rank adaptation form limits rapid memorization of noisy labels, making it better suited for stable teacher supervision under label noise [42]. Starting from the pre-trained backbone  $f_{\theta^{t}}$ , PACT freezes the backbone parameters  $\theta^{t}$  and injects trainable low-rank updates into selected linear transformations. Concretely, for a linear layer with weight matrix  $W\in\mathbb{R}^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$ , where  $d_{\mathrm{in}}$  and  $d_{\mathrm{out}}$  denote the input and output dimensions of the layer, LoRA parameterizes the adapted weight as
+$W^{\prime}=W+\frac{\alpha}{r}EF,$
+(5)
+where  $W$  denotes the frozen pre-trained weight inherited from  $\theta^{t}$ ,  $F\in\mathbb{R}^{r\times d_{\mathrm{in}}}$  and  $E\in\mathbb{R}^{d_{\mathrm{out}}\times r}$  are trainable low-rank matrices,  $r\ll\min(d_{\mathrm{in}},d_{\mathrm{out}})$  is the rank hyperparameter controlling the capacity of the low-rank update, and  $\alpha$  is a scaling hyperparameter that controls the update magnitude.
+Let  $\theta^{t}_{\mathrm{lora}}$  denote all LoRA parameters and  $g_{\phi^{t}}$  denote the teacher classification head. Then, built upon the frozen backbone parameters  $\theta^{t}$ , the teacher predictor is defined as
+$h^{t}(s)=g_{\phi^{t}}\big(f_{(\theta^{t},\theta^{t}_{\mathrm{lora}})}(A_{s},X_{s})\big),$
+(6)
+where  $(A_{s},X_{s})$  denotes the contextual graph view associated with instance  $s$ . Here, the backbone parameters  $\theta^{t}$  are frozen, while the LoRA and head parameters  $\{\theta^{t}_{\mathrm{lora}},\phi^{t}\}$  are trainable.
+FFT student architecture. The student branch performs full fine-tuning for maximum adaptation capacity. Starting from the pre-trained backbone  $f_{\theta^{s}}$ , the student branch attaches a classification head  $g_{\phi^{s}}$  and defines its predictor as
+$h^{s}(s)=g_{\phi^{s}}\big(f_{\theta^{s}}(A_{s},X_{s})\big),$
+(7)
+where all student parameters  $\{\theta^{s},\phi^{s}\}$  are updated during adaptation.
+By combining these two branches, PACT establishes a collaborative architecture that couples stable teacher supervision with high-capacity student adaptation. In the following sections, we describe how this architecture is further integrated with prototype calibration for robust adaptation under label noise.
+IV-B Graph-aware Prototype Construction
+With the PEFT-FFT teacher-student architecture in place, PACT obtains a more stable adaptation basis in which pre-trained knowledge is less likely to be rapidly distorted by noisy supervision. Building on this basis, we further introduce a graph-aware prototype construction module to organize the preserved priors into class-level references. A straightforward solution would be to construct prototypes directly from the current adapted representations. However, such a strategy may still inherit the bias introduced by corrupted supervision. To reduce this risk, PACT constructs prototypes by anchoring them to adaptation-insulated frozen representations that preserve the structural priors captured during pre-training, while also incorporating task-relevant cues from the PEFT teacher under graph structure constraints.
+Prototype representation construction.
+We begin by constructing a dedicated representation for prototype induction that combines the preserved geometric priors of the frozen GFM backbone with the task-adaptive cues provided by the PEFT teacher. Given an instance  $s$  with its contextual graph view  $(A_{s},X_{s})$ , we characterize it from three complementary sources for reliable prototype induction:
+(1) its raw attribute feature  $\boldsymbol{x}$ , which remains uninfluenced by any supervision;
+(2) its frozen geometric representation  $\boldsymbol{z}^{f}=f_{\theta}(A_{s},X_{s})$ , which preserves source-domain structural priors while remaining insulated from noisy labels; and
+(3) its task-adaptive representation  $\boldsymbol{z}^{t}=f_{(\theta^{t},\theta^{t}_{\mathrm{lora}})}(A_{s},X_{s})$ , which reflects target-task information through the robust PEFT teacher. With  $\rho(\cdot)$  denoting  $\ell_{2}$  normalization, the composite prototype representation for instance  $s$  is constructed as
+$\boldsymbol{z}^{p}=\rho\!\left(\left[\rho(\boldsymbol{x}),\,\rho(\boldsymbol{z}^{f}),\,\rho(\boldsymbol{z}^{t})\right]\right),$
+(8)
+where  $[\cdot,\cdot,\cdot]$  denotes feature concatenation. By doing so, PACT represents each instance in a way that is simultaneously anchored to supervision-free attributes, noise-insulated pre-trained geometry, and robust task-adaptive structure, thereby providing a more reliable basis for subsequent prototype induction.
+Prototype induction.
+After obtaining the robust prototype representation  $\boldsymbol{z}^{p}$  for each training instance, PACT constructs class prototypes in a label-decoupled manner. Instead of directly computing class centroids from observed label groups, which can be corrupted by mislabeled instances, we first perform label-agnostic over-clustering on prototype representation space, since instances from the same semantic class may still exhibit multiple local modes under noisy adaptation. We then recover semantic correspondence through cluster-class matching to obtain class-level prototypes.
+Specifically, let  $\mathcal{S}_{\mathrm{tr}}$  denote the set of training instances used for prototype construction, and let  $M>C$  be the number of over-clusters. We first partition  $\{\boldsymbol{z}^{p}\mid s\in\mathcal{S}_{\mathrm{tr}}\}$  into  $M$  clusters via  $k$ -means, yielding a cluster assignment map  $\pi(s)\in\{1,\dots,M\}$ . To associate these clusters with semantic classes, we then inject teacher-side robust soft class information into each cluster. Let  $\boldsymbol{p}^{t}_{s}=\mathrm{softmax}\big(h^{t}(s)\big)\in\mathbb{R}^{C}$
+denote the teacher predictive distribution for instance  $s$ . For each cluster  $\mathcal{C}_{m}=\{\,s\in\mathcal{S}_{\mathrm{tr}}\mid\pi(s)=m\,\}$ , we compute its class score by averaging teacher predictions over the assigned instances:
+$\boldsymbol{u}_{m}=\frac{1}{|\mathcal{C}_{m}|}\sum_{s\in\mathcal{C}_{m}}\boldsymbol{p}^{t}_{s}.$
+(9)
+Collecting all cluster-level scores yields a matrix  $U\in\mathbb{R}^{M\times C}$ , whose  $m$ -th row is given by  $\boldsymbol{u}_{m}^{\top}$ .
+To transform these fine-grained clusters into class-level prototypes, we introduce a binary assignment matrix  $B\in\{0,1\}^{M\times C}$ , where  $B_{mc}=1$  indicates that cluster  $\mathcal{C}_{m}$  is matched to class  $c$ . The matching is determined by
+$\displaystyle\max_{B}\ \sum_{m=1}^{M}\sum_{c=1}^{C}B_{mc}U_{mc}$
+(10)
+$\displaystyle\text{s.t.}$
+$\displaystyle\sum_{c^{\prime}=1}^{C}B_{mc^{\prime}}\leq 1,\ \forall m$
+$\displaystyle\sum_{m^{\prime}=1}^{M}B_{m^{\prime}c}\leq 1,\ \forall c.$
+where  $U_{mc}$  denotes the  $(m,c)$ -th entry of  $U$ , representing the semantic score of assigning cluster  $\mathcal{C}_{m}$  to class  $c$ . In implementation, we approximately solve this assignment problem using greedy matching. Specifically, at each step, the cluster-class pair with the highest semantic score is selected, and the corresponding cluster and class are excluded from subsequent matching until all classes are matched or no valid pair remains.
+The above constraints enforce a one-to-one matching between classes and representative clusters, while the objective favors assignments with high overall semantic consistency. As a result, over-clustering allows PACT to preserve the most semantically representative fine-grained structures for prototype extraction, while leaving unmatched clusters outside subsequent class-level aggregation. For each class  $c$ , we then compute its prototype by averaging the prototype representations of the instances within its matched cluster, i.e.,  $\boldsymbol{p}_{c}=\frac{1}{|\mathcal{C}_{c}|}\sum_{s\in\mathcal{C}_{c}}\boldsymbol{z}_{s}^{p},$  where  $\mathcal{C}_{c}$  denotes the representative cluster assigned to class  $c$ , and  $\boldsymbol{z}_{s}^{p}$  denotes prototype representation  $\boldsymbol{z}^{p}$  for instance  $s$ . By doing so, on the one hand, the one-to-one constraint assigns different prototype anchors to different classes, preventing multiple classes from collapsing onto the same dominant cluster. On the other hand, since over-clustering produces more clusters than classes, only clusters with stronger class correspondence are selected as prototype anchors, while unmatched clusters, including potentially noise-induced abnormal clusters, are excluded from the final class prototype construction. Together, these properties yield more reliable class-level references for subsequent calibration.
+IV-C Prototype-calibrated Collaborative Supervision
+Building upon the constructed graph-aware class prototypes, PACT further uses them to recalibrate the noisy supervision used during adaptation. The key idea is to first convert the prototype space into instance-wise soft class evidence, and then combine it with the teacher prediction to form a corrected supervisory target. This corrected target is subsequently used to refine teacher optimization and to guide student learning.
+Prototype-induced target correction.
+To leverage the GFM-based prototypes for supervision calibration, we first derive instance-wise soft class evidence from the prototype-guided representation and then combine it with the teacher prediction to form a calibrated target.
+Specifically,
+given a training pair  $(s,\tilde{y})\in\widetilde{\mathcal{D}}_{\mathrm{tr}}$ , where  $\widetilde{\mathcal{D}}_{\mathrm{tr}}\subset\widetilde{\mathcal{D}}$  denotes the noisy training set, we first transform its prototype-guided representation  $\boldsymbol{z}^{p}$  into instance-wise class evidence by computing its similarity to each class prototype, yielding a prototype-induced class distribution  $\boldsymbol{q}$ . For each class  $c\in\{1,2,\dots,C\}$ , we define
+$\boldsymbol{q}_{c}=\frac{\exp\!\left(\mathrm{sim}(\boldsymbol{z}^{p},\boldsymbol{p}_{c})/\tau\right)}{\sum_{c^{\prime}=1}^{C}\exp\!\left(\mathrm{sim}(\boldsymbol{z}^{p},\boldsymbol{p}_{c^{\prime}})/\tau\right)},$
+(11)
+where  $\boldsymbol{q}_{c}$  denotes the  $c$ -th component of  $\boldsymbol{q}$ , representing the prototype-induced probability of assigning  $s$  to class  $c$ ,  $\mathrm{sim}(\cdot,\cdot)$  denotes cosine similarity, and  $\tau$  is a temperature parameter.
+Subsequently, we calibrate noisy supervision by leveraging the agreement between the prototype-induced class distribution and the teacher prediction. Let  $\boldsymbol{p}^{t}=\mathrm{softmax}(h^{t}(s))$  denote the teacher predictive distribution for  $s$ . We define an agreement distribution over classes as
+$\boldsymbol{a}=\frac{\boldsymbol{p}^{t}\odot\boldsymbol{q}}{\|\boldsymbol{p}^{t}\odot\boldsymbol{q}\|_{1}},$
+(12)
+where  $\odot$  denotes the Hadamard product and  $\|\cdot\|_{1}$  is the  $\ell_{1}$  norm. Based on this agreement, the calibrated target is constructed as
+$\hat{\boldsymbol{y}}=\begin{cases}\boldsymbol{e}_{\tilde{y}},&\text{if consensus holds},\\
+\beta\,\boldsymbol{e}_{\tilde{y}}+(1-\beta)\,\boldsymbol{a},&\text{otherwise},\end{cases}$
+(13)
+where consensus holds when the observed label  $\tilde{y}$  is the most probable class under both the teacher predictive distribution and the prototype-induced distribution, i.e.,  $\tilde{y}=\arg\max_{c}\boldsymbol{p}^{t}_{c}$  and  $\tilde{y}=\arg\max_{c}\boldsymbol{q}_{c}$ . Here,  $\boldsymbol{e}_{\tilde{y}}$  denotes the one-hot vector of the observed label  $\tilde{y}$ , and  $\beta$  is an interpolation weight controlling the trade-off between the original noisy label and the agreement-induced soft target. In practice, we set  $\beta=\sqrt{\boldsymbol{p}^{t}_{\tilde{y}}\,\boldsymbol{q}_{\tilde{y}}}$  to reflect their joint confidence in the observed label  $\tilde{y}$ . In this way, the calibrated target preserves reliable noisy supervision when consensus is strong, while softly correcting potentially corrupted labels according to the shared belief of the teacher and the prototypes.
+Then, the teacher model  $h^{t}$  is optimized using the calibrated target via the following soft cross-entropy classification loss:
+$\mathcal{L}^{t}=-\frac{1}{|\widetilde{\mathcal{D}}_{\mathrm{tr}}|}\sum_{(s,\tilde{y})\in\widetilde{\mathcal{D}}_{\mathrm{tr}}}\sum_{c=1}^{C}\hat{y}_{c}\log\Big(\mathrm{softmax}(h^{t}(s))_{c}\Big),$
+(14)
+where  $\mathrm{softmax}(h^{t}(s))_{c}$  denotes the teacher predicted probability for instance  $s$  of class  $c$ . This allows the teacher to absorb prototype-aware label corrections during adaptation.
+IV-D Overall Collaborative Optimization
+Algorithm 1  Training Procedure of PACT
+0:
+Noisy training set  $\widetilde{\mathcal{D}}_{\mathrm{tr}}$ , pre-trained GFM encoder, epochs  $T$ , temperatures  $\tau,\tau_{2}$ , balance weight  $\lambda$
+0:
+Adapted student model  $h^{s}$  (and teacher model  $h^{t}$ )
+1:
+Initialize a PEFT teacher  $h^{t}$  and an FFT student  $h^{s}$  from the same pre-trained GFM
+2:
+for  $e=1$  to  $T$  do
+3:
+Construct graph-aware class prototypes  $\{\boldsymbol{p}_{c}\}_{c=1}^{C}$
+4:
+for all  $(s,\tilde{y})\in\widetilde{\mathcal{D}}_{\mathrm{tr}}$  do
+5:
+Compute the prototype-induced distribution  $\boldsymbol{q}$
+6:
+Compute the teacher prediction  $\boldsymbol{p}^{t}$
+7:
+Construct the calibrated target  $\hat{\boldsymbol{y}}$
+8:
+end for
+9:
+Update the teacher by minimizing loss  $\mathcal{L}^{t}$  according to Eq. (14)
+10:
+Compute the teacher-filtered distillation loss  $\mathcal{L}_{\mathrm{kd}}^{s}$  according to Eq. (15)
+11:
+Construct the refined subset  $\mathcal{D}_{\mathrm{r}}$  according to Eq. (16)
+12:
+Compute the reliability-aware supervision loss  $\mathcal{L}_{\mathrm{cls}}^{s}$  according to Eq. (17)
+13:
+Update the student by minimizing loss  $\mathcal{L}^{s}=\mathcal{L}_{\mathrm{kd}}^{s}+\lambda\mathcal{L}_{\mathrm{cls}}^{s}$  according to Eq. (18)
+14:
+end for
+15:
+return   $h^{s}$  and  $h^{t}$
+Teacher-filtered distillation with reliable supervision.
+Although the calibrated target is suitable for refining the teacher, directly using it to supervise the student is less desirable, as the student is more prone to overfitting residual noise and its evolving GFM backbone may cause representation drift. We therefore adopt teacher-filtered soft distillation as the main guidance for student adaptation, leveraging the teacher as an additional noise-filtering layer after prototype-calibrated refinement. In addition, we incorporate reliability-aware hard supervision on a refined sample set to provide trustworthy label anchors.
+Let  $\boldsymbol{p}^{s}=\mathrm{softmax}(h^{s}(s))$  denote the student predictive distribution. For teacher-filtered soft distillation, we distill from the teacher prediction, where the teacher itself has been refined by the above prototype-aware target correction, so that the student is guided by a more stable and noise-filtered soft signal. The corresponding distillation loss is defined as
+$\mathcal{L}_{\mathrm{kd}}^{s}=\frac{\tau_{2}^{2}}{|\widetilde{\mathcal{D}}_{\mathrm{tr}}|}\sum_{(s,\tilde{y})\in\widetilde{\mathcal{D}}_{\mathrm{tr}}}\mathrm{KL}\!\left(\sigma_{\tau_{2}}(h^{t}(s))\;\middle\|\;\sigma_{\tau_{2}}(h^{s}(s))\right),$
+(15)
+where  $\sigma_{\tau_{2}}(h(s))_{c}=\frac{\exp(h_{c}(s)/\tau_{2})}{\sum_{c^{\prime}=1}^{C}\exp(h_{c^{\prime}}(s)/\tau_{2})}$
+denotes the softmax output with distillation temperature  $\tau_{2}$ .
+To complement the soft guidance provided by teacher-filtered distillation, we further perform agreement-aware sample selection to identify a refined subset, on which hard supervision is then imposed. Formally, we construct
+$\displaystyle\mathcal{D}_{\mathrm{r}}=\{(s,\tilde{y})\in\widetilde{\mathcal{D}}_{\mathrm{tr}}\mid$
+$\displaystyle\arg\max_{c}\boldsymbol{p}^{t}_{c}=\arg\max_{c}\boldsymbol{p}^{s}_{c}=$
+(16)
+$\displaystyle\arg\max_{c}\boldsymbol{q}_{c}=\tilde{y},$
+$\displaystyle\max_{c}\boldsymbol{p}^{t}_{c}\geq\eta,\quad\max_{c}\boldsymbol{p}^{s}_{c}\geq\eta\},$
+where  $\eta$  is a confidence threshold that retains only reliable samples for hard supervision of the student. The corresponding classification loss on selected samples is defined as
+$\mathcal{L}_{\mathrm{cls}}^{s}=-\frac{1}{|\mathcal{D}_{\mathrm{r}}|}\sum_{(s,\tilde{y})\in\mathcal{D}_{\mathrm{r}}}\log\Big(\mathrm{softmax}(h^{s}(s))_{\tilde{y}}\Big),$
+(17)
+where  $\mathrm{softmax}(h^{s}(s))_{\tilde{y}}$  denotes the student predicted probability for instance  $s$  of class  $\tilde{y}$ . This provides explicit supervision on samples with four-way agreement among the observed label, the teacher prediction, the student prediction, and the prototype-induced prediction, thereby offering more reliable label anchors to complement the teacher-filtered soft guidance.
+Combining the above components, PACT performs collaborative optimization of the teacher and student under prototype-calibrated supervision. As summarized in Algorithm 1, within each training epoch, PACT first constructs graph-aware class prototypes (line 3), and then derives prototype-induced class evidence and calibrated targets for noisy training pairs (lines 4–8). Based on the agreement between the prototype-induced distribution and the teacher prediction, the teacher is refined via  $\mathcal{L}^{t}$  (line 9), allowing it to absorb prototype-aware label corrections during adaptation.
+After teacher refinement, the student is optimized under two complementary supervisory signals. The primary supervision is teacher-filtered soft distillation over the full noisy training set, through which the prototype-calibrated teacher provides a more stable and noise-filtered soft signal (line 10). In addition, reliability-aware hard supervision is imposed on the refined subset  $\mathcal{D}_{\mathrm{r}}$  (lines 11–12), whose labels are jointly supported by the observed label, the teacher prediction, the student prediction, and the prototype-induced prediction. The overall student objective is defined as
+$\mathcal{L}^{s}=\mathcal{L}_{\mathrm{kd}}^{s}+\lambda\,\mathcal{L}_{\mathrm{cls}}^{s},$
+(18)
+where  $\lambda$  balances the contribution of the reliable hard supervision term (line 13). In this way, the PEFT teacher serves as a prototype-calibrated noise filter, while the FFT student benefits from both stable soft guidance and explicit hard label anchors on four-way consistent samples.
+During inference, PACT uses only the fully fine-tuned student for prediction. The PEFT teacher and prototype-related components are used only during training and introduce no additional inference-time overhead.
+TABLE I: Statistics of the datasets used in the experiments.
+Dataset
+#Nodes
+#Edges
+#Feat.
+#Cls.
+#Train
+#Val
+#Test
+Cora
+2,708
+10,556
+1,433
+7
+140
+500
+1,000
+Citeseer
+3,327
+9,104
+3,703
+6
+120
+500
+1,000
+PubMed
+19,717
+88,648
+500
+3
+60
+500
+1,000
+Airports
+1,190
+13,599
+1,190
+4
+833
+119
+238
+Clothing1M-graph
+15,524
+146,666
+1,000
+14
+4,498
+500
+10,526
+TABLE II: Performance comparison of different adaptation strategies under various label noise settings. The best results are in bold, and the second-best results are underlined.
+Dataset
+Method
+Clean
+Uniform Noise
+Pair Noise
+IDN Noise
+20%
+50%
+20%
+40%
+20%
+50%
+Cora
+LoRA
+80.52 ± 0.72
+68.62 ± 2.97
+52.62 ± 2.16
+67.32 ± 1.68
+45.62 ± 3.42
+71.04 ± 1.71
+31.72 ± 12.08
+FFT
+81.00 ± 2.01
+63.88 ± 1.31
+48.78 ± 0.70
+67.08 ± 2.93
+47.86 ± 1.84
+72.94 ± 2.60
+33.59 ± 16.54
+NRGNN
+77.40 ± 1.85
+60.32 ± 6.17
+31.66 ± 9.65
+71.38 ± 3.79
+41.14 ± 4.77
+69.24 ± 3.87
+53.96 ± 8.83
+ProCon
+66.38 ± 1.46
+64.82 ± 5.51
+43.24 ± 11.03
+67.82 ± 3.13
+47.18 ± 3.05
+72.90 ± 2.17
+30.18 ± 9.39
+Forward
+80.92 ± 0.57
+64.98 ± 2.36
+34.14 ± 10.11
+70.00 ± 2.70
+44.80 ± 2.97
+73.94 ± 1.69
+33.16 ± 10.72
+Co-teaching+
+75.57 ± 1.75
+62.69 ± 4.71
+46.84 ± 5.22
+64.86 ± 1.42
+40.41 ± 3.97
+65.08 ± 4.02
+54.65 ± 4.54
+PACT
+80.82 ± 0.39
+70.78 ± 3.34
+55.28 ± 4.50
+71.94 ± 1.78
+47.90 ± 2.98
+75.82 ± 1.15
+58.64 ± 2.03
+Citeseer
+LoRA
+66.22 ± 1.35
+58.00 ± 2.57
+30.92 ± 2.97
+54.10 ± 1.83
+35.26 ± 3.47
+57.42 ± 1.20
+45.10 ± 3.58
+FFT
+66.66 ± 0.35
+58.24 ± 2.33
+28.66 ± 5.11
+52.90 ± 1.88
+32.72 ± 1.63
+60.85 ± 1.75
+36.92 ± 4.12
+NRGNN
+67.18 ± 1.00
+59.36 ± 1.29
+32.22 ± 7.72
+54.94 ± 1.00
+33.02 ± 3.19
+59.32 ± 3.48
+40.78 ± 5.19
+ProCon
+66.38 ± 1.46
+56.86 ± 3.04
+38.02 ± 6.41
+53.92 ± 1.07
+34.14 ± 1.22
+62.20 ± 1.81
+39.34 ± 2.69
+Forward
+65.86 ± 1.58
+58.38 ± 2.29
+30.24 ± 8.61
+52.92 ± 1.47
+33.78 ± 1.02
+61.36 ± 3.04
+40.38 ± 4.71
+Co-teaching+
+64.05 ± 1.81
+52.84 ± 2.31
+39.26 ± 2.97
+50.87 ± 1.46
+33.44 ± 1.83
+53.54 ± 2.18
+45.65 ± 4.73
+PACT
+68.22 ± 2.15
+60.94 ± 2.36
+48.24 ± 2.10
+57.40 ± 0.95
+37.62 ± 2.12
+64.14 ± 2.55
+53.80 ± 1.65
+PubMed
+LoRA
+73.36 ± 6.75
+61.32 ± 3.49
+48.76 ± 3.37
+64.35 ± 11.92
+55.72 ± 9.28
+63.72 ± 4.23
+26.58 ± 8.14
+FFT
+77.52 ± 0.76
+63.94 ± 5.16
+39.98 ± 4.36
+57.46 ± 6.99
+55.22 ± 6.58
+65.52 ± 4.06
+30.18 ± 10.88
+NRGNN
+47.80 ± 11.55
+54.24 ± 10.34
+53.20 ± 6.14
+45.44 ± 9.67
+51.68 ± 7.75
+55.84 ± 8.78
+24.60 ± 10.79
+ProCon
+77.52 ± 0.91
+61.40 ± 3.54
+43.60 ± 5.42
+48.98 ± 9.81
+50.20 ± 7.64
+65.82 ± 4.07
+30.28 ± 13.01
+Forward
+77.40 ± 1.21
+57.46 ± 8.22
+46.28 ± 4.20
+48.98 ± 10.59
+51.92 ± 3.65
+63.10 ± 5.10
+28.16 ± 10.66
+Co-teaching+
+66.78 ± 4.91
+52.02 ± 7.10
+43.73 ± 3.93
+50.89 ± 9.49
+37.42 ± 5.06
+46.21 ± 5.41
+27.77 ± 8.56
+PACT
+76.72 ± 1.36
+66.60 ± 5.06
+50.66 ± 2.15
+70.14 ± 1.54
+59.98 ± 3.78
+69.06 ± 2.55
+46.82 ± 1.85
+Airports
+LoRA
+54.03 ± 3.47
+53.78 ± 1.25
+39.16 ± 6.26
+52.10 ± 0.84
+32.44 ± 4.90
+54.03 ± 2.77
+40.67 ± 10.09
+FFT
+55.80 ± 2.62
+48.15 ± 4.37
+37.23 ± 3.73
+51.01 ± 2.56
+39.92 ± 7.33
+54.12 ± 1.31
+32.35 ± 9.80
+NRGNN
+53.28 ± 3.48
+47.31 ± 2.26
+40.08 ± 9.69
+45.21 ± 3.61
+26.55 ± 6.23
+48.32 ± 2.38
+37.48 ± 6.30
+ProCon
+57.48 ± 1.31
+50.67 ± 2.77
+46.64 ± 2.99
+55.21 ± 2.03
+36.39 ± 6.45
+56.64 ± 3.60
+46.13 ± 2.10
+Forward
+56.97 ± 1.11
+52.86 ± 4.25
+41.26 ± 7.60
+53.53 ± 2.09
+36.81 ± 7.33
+55.29 ± 2.82
+44.12 ± 3.49
+Co-teaching+
+53.78 ± 4.66
+37.98 ± 12.81
+36.39 ± 4.48
+48.66 ± 2.44
+37.52 ± 9.07
+52.90 ± 1.26
+34.75 ± 4.74
+PACT
+57.56 ± 1.03
+56.39 ± 2.48
+49.16 ± 4.73
+53.03 ± 2.31
+45.97 ± 5.00
+57.31 ± 1.15
+46.47 ± 1.61
+TABLE III: Results on Clothing1M-graph.
+LoRA
+FFT
+Forward
+Co-teaching+
+NRGNN
+ProCon
+PACT
+11.27 $\pm$ 1.05
+11.02 $\pm$ 1.05
+11.06 ± 2.61
+8.53±1.22
+7.60 $\pm$ 2.24
+11.67 $\pm$ 0.68
+13.49 $\pm$ 8.03
+TABLE IV: Few-shot node classification results under lower label budgets. The best results are in bold.
+5-shot
+Dataset
+Method
+Uniform-50%
+Pair-40%
+IDN-50%
+Cora
+NRGNN
+23.14 ± 4.93
+50.04 ± 7.22
+22.76 ± 3.46
+ProCon
+20.50 ± 2.89
+49.08 ± 4.72
+24.22 ± 7.04
+PACT
+34.72 ± 3.90
+45.60 ± 1.94
+29.34 ± 9.06
+Citeseer
+NRGNN
+26.52 ± 7.45
+34.84 ± 4.02
+26.26 ± 5.71
+ProCon
+24.56 ± 3.53
+37.38 ± 2.84
+14.00 ± 6.63
+PACT
+30.60 ± 2.46
+42.52 ± 1.63
+34.08 ± 2.64
+PubMed
+NRGNN
+43.84 ± 3.78
+34.26 ± 10.20
+28.30 ± 7.19
+ProCon
+38.00 ± 5.16
+35.12 ± 5.90
+26.22 ± 8.19
+PACT
+50.44 ± 4.79
+40.76 ± 3.83
+46.58 ± 1.97
+Airports
+NRGNN
+23.94 ± 4.92
+25.84 ± 0.46
+25.58 ± 7.01
+ProCon
+24.63 ± 7.11
+26.58 ± 3.27
+25.84 ± 3.60
+PACT
+24.93 ± 2.02
+26.98 ± 1.96
+24.91 ± 6.16
+10-shot
+Dataset
+Method
+Uniform-50%
+Pair-40%
+IDN-50%
+Cora
+NRGNN
+29.12 ± 5.53
+34.66 ± 1.45
+21.58 ± 7.43
+ProCon
+19.20 ± 7.96
+43.32 ± 3.62
+20.82 ± 7.06
+PACT
+40.86 ± 4.19
+43.38 ± 3.18
+39.64 ± 1.18
+Citeseer
+NRGNN
+32.16 ± 8.04
+36.18 ± 4.09
+21.22 ± 7.40
+ProCon
+23.86 ± 3.93
+35.72 ± 1.77
+12.80 ± 7.14
+PACT
+35.44 ± 0.77
+36.90 ± 1.08
+33.22 ± 1.83
+PubMed
+NRGNN
+38.80 ± 5.47
+44.46 ± 6.33
+38.04 ± 2.62
+ProCon
+38.44 ± 3.31
+48.42 ± 5.81
+42.70 ± 5.16
+PACT
+45.40 ± 7.61
+53.38 ± 8.80
+42.28 ± 6.35
+Airports
+NRGNN
+29.23 ± 3.11
+25.66 ± 2.18
+26.48 ± 1.30
+ProCon
+28.48 ± 2.60
+29.10 ± 2.00
+25.94 ± 0.93
+PACT
+22.70 ± 3.54
+29.35 ± 2.32
+24.33 ± 2.69
+15-shot
+Dataset
+Method
+Uniform-50%
+Pair-40%
+IDN-50%
+Cora
+NRGNN
+35.62 ± 12.98
+46.56 ± 6.33
+30.14 ± 10.92
+ProCon
+45.52 ± 2.96
+47.86 ± 4.53
+29.60 ± 8.30
+PACT
+50.22 ± 4.44
+47.94 ± 2.38
+47.98 ± 2.77
+Citeseer
+NRGNN
+22.72 ± 2.04
+33.44 ± 3.81
+28.80 ± 5.46
+ProCon
+25.80 ± 2.72
+33.10 ± 1.52
+27.90 ± 3.87
+PACT
+38.42 ± 3.06
+36.36 ± 2.54
+42.68 ± 2.77
+PubMed
+NRGNN
+39.40 ± 9.49
+48.56 ± 7.23
+37.74 ± 10.34
+ProCon
+26.64 ± 5.71
+57.30 ± 2.77
+29.80 ± 8.39
+PACT
+40.86 ± 4.04
+65.14 ± 0.53
+47.76 ± 4.70
+Airports
+NRGNN
+29.41 ± 4.80
+38.64 ± 1.67
+32.03 ± 4.10
+ProCon
+26.49 ± 1.87
+38.20 ± 2.80
+33.81 ± 4.55
+PACT
+29.48 ± 5.26
+38.99 ± 1.14
+39.07 ± 1.86
+V Experiments
+V-A Experimental Setup
+Datasets. We evaluate the adaptation performance of PACT on four widely used graph benchmark datasets (Cora, Citeseer, PubMed [43], and Airports [44]) and one real-world noisy dataset (Clothing1M [45]). Following common practice [8, 40], we manually inject three types of label noise into graph benchmark datasets. For Clothing1M, we sample 4,998 instances for training/validation following [39, 9] and use the original test set as test nodes, constructing a 5-nearest-neighbor graph for graph-based learning with node features extracted by an ImageNet-pretrained ResNet-50 [46] (denoted as Clothing1M-graph). We mainly use RiemannGFM [7] as the backbone to evaluate the effectiveness of the proposed adaptation method, and further assess its generalization across different backbones using SAMGPT [47]. Specifically, RiemannGFM is pre-trained on OGBN-Arxiv [48], Computers, and Physics [49], while SAMGPT is pre-trained on Citeseer, PubMed, Photo [49], and Computers. For downstream node classification, we follow the dataset split protocol used in [7]. For link prediction, we split Cora and Citeseer into training, validation, and test sets with a ratio of 5%-5%-90%, while for PubMed and Airports, we use a split ratio of 0.45%-0.05%-99.5%. Considering that clean labels are usually unavailable in real-world noisy-label scenarios, we follow the common noisy-label evaluation setting [50] and apply the same noisy-label setting to both the training and validation sets for all methods. Model selection and hyperparameter tuning are performed based on validation macro-F1 computed with the noisy validation labels, while clean labels are used only in the test set for final evaluation. The statistics for these datasets are shown in Table I.
+Synthetic noise injection. We consider three synthetic label noise patterns that mimic different types of annotation errors: uniform flip noise, pair flip noise, and instance-dependent noise (IDN). Uniform flip noise models fully random annotation mistakes, where a label may be flipped uniformly to any other class with specific noise rate [13]. Pair flip noise captures structured mistakes between confusing or semantically similar classes, where each class can only be corrupted into a predefined paired class under the specific noise rate [51]. IDN reflects instance-specific annotation uncertainty caused by factors such as ambiguous features or hard-to-distinguish samples; accordingly, each instance is assigned an individual flip probability determined by its features, and the corrupted label is then sampled based on that probability, following [52].
+Baselines.
+We compare PACT with six representative baselines from three related perspectives, including standard GFM adaptation strategies, general noisy label learning methods, and graph-specific noisy-label learning approaches: (1) standard adaptation baselines: FFT fully fine-tunes all parameters of the pre-trained GFM together with the task head (dual-layer GCN [53]); LoRA [20] adopts parameter-efficient fine-tuning by injecting trainable low-rank adapters into the pre-trained backbone while keeping most backbone parameters frozen; (2) general noisy label learning baselines: Forward is a loss-correction method that alleviates label noise by modeling the label transition process during training; Co-teaching+ trains two peer networks simultaneously and lets them exchange selected samples during optimization, so as to reduce the impact of noisy labels through disagreement-aware collaborative training; (3) graph noisy-label learning baselines: NRGNN is a representative graph noisy-label learning method that improves robustness by exploiting graph structure to identify and mitigate corrupted supervision; ProCon is a recent strong baseline for graph learning with noisy labels, which enhances noise robustness through prototype- and contrastive-based regularization. For fair comparison, all baselines are implemented as adaptation strategies on the same pre-trained GFM for downstream tasks, with the same classifier architecture.
+Implementation details. For a fair comparison, we use a two-layer GCN classifier as the adaptation head for all methods, consistent with RiemannGFM. To construct the PEFT teacher, we inject LoRA adapters into selected linear layers of the GFM backbone. Specifically, for RiemannGFM, we set  $r=8$  and  $\alpha=16$  for the projection layers and the Euclidean initialization encoder,  $r=2$  and  $\alpha=4$  for the hyperbolic and spherical initialization encoders, and  $r=4$  and  $\alpha=8$  for the hyperbolic and spherical structure learners, with a dropout rate of  $0.05$  for all LoRA adapters. The original parameters are frozen, and only the LoRA and the classification head parameters are optimized during teacher training. All models are optimized with Adam. Hyperparameters are selected based on validation macro-F1 from predefined candidate sets: the learning rate from  $\{1\times 10^{-1},5\times 10^{-2},\dots,1\times 10^{-4}\}$ , the weight decay from  $\{1\times 10^{-2},5\times 10^{-3},\dots,1\times 10^{-6}\}$ , the temperatures  $\tau$  and  $\tau_{2}$  from  $\{5,4,\dots,1\}$ , and the early-stopping patience from  $\{50,40,\dots,10\}$ . We fix the student weight decay to  $0$  throughout to avoid weakening the pre-trained parameters. For simplicity, we empirically set the classification loss weight  $\lambda=1$ , the threshold  $\eta=0.5$ , the number of over-clustering  $M=1.5\times C$  in all experiments. The remaining settings are kept consistent with the selected GFM backbone. Unless otherwise specified, all experiments focus on adapting RiemannGFM to noisy node classification, while the generalization study further extends PACT to another downstream task (link prediction) and another GFM backbone (SAMGPT). For SAMGPT, LoRA is applied to the linear layers within the graph convolution modules, with  $r=8$ ,  $\alpha=16$ , and a dropout rate of  $0.05$ . All experiments are conducted on an RTX 5090 GPU.
+V-B Main Results on Noisy Node Classification
+Node classification.
+To evaluate the effectiveness and robustness of PACT for node classification under noisy supervision, we compare it with competing adaptation strategies under uniform, pair, and instance-dependent noise on four benchmark datasets. As shown in Table II, PACT achieves the best performance in 22 out of 24 noisy settings, demonstrating the strongest overall robustness across diverse noise patterns and intensities. The advantage is particularly evident on Cora and Citeseer, where PACT ranks first in all six settings, and becomes even more pronounced under heavier noise. For example, on Citeseer, PACT surpasses the strongest competing strategy by 8.98% under Uniform-50% noise and by 8.15% under IDN-50% noise. Moreover, on PubMed, PACT shows substantial gains under challenging noisy conditions, with the largest improvement reaching 16.54% under IDN-50% noise. Moreover, on the Clothing1M-graph dataset with real-world label noise, PACT still outperforms the strongest baseline (ProCon) by 1.82%, further demonstrating its effectiveness under more complex and realistic noisy-label scenarios. It is worth noting that we construct the graph from ImageNet-pretrained ResNet-50 embeddings on the sampled subset, so the comparison mainly reflects graph learning under fixed visual representations rather than end-to-end image noisy-label learning.
+These results suggest that prototype-calibrated collaborative adaptation can provide more reliable supervision under noisy labels, thereby leading to consistently stronger downstream node classification performance.
+Few-shot results.
+To further evaluate robustness under limited supervision, we compare PACT with NRGNN- and ProCon-based adaptations under lower label budgets of 5, 10, and 15 shots per class in Table IV. Notably, performance here is not always monotonic with respect to the label budget, since in such low-budget noisy settings, the few additional labeled samples may also introduce extra corrupted supervision, making the benefit of a larger label budget less consistent.
+Overall, PACT achieves the best results in 31 out of 36 settings overall, demonstrating strong robustness when supervision is simultaneously scarce and noisy. More importantly, its improvements are often substantial rather than marginal: compared with the strongest competing baseline, PACT exceeds it by more than 5% in 17 settings, including 9 settings with gains larger than 10%. Even under the most challenging 5-shot regime, PACT still achieves the best performance in 10 out of 12 settings.
+V-C Effectiveness Analysis of PACT
+Analysis of prototype-calibrated supervision.
+To better understand how prototype calibration affects noisy adaptation, we further analyze its impact on two supervision components under high-noise settings, namely target correction and reliable sample selection. Specifically, Figure 3 compares confidence-based correction with and without prototype agreement, while Figure 4 compares the corresponding sample selection quality.
+Figure 3 evaluates the ability of the two strategies to suppress noisy labels, measured by the reduction in the probability assigned to the noisy label after calibration. Overall, incorporating prototype agreement leads to more effective noisy-label suppression than confidence-based correction alone. For example, at a Uniform-50% Citeseer noise setting, the correction score improved from 2.67% to 11.46%, and at an IDN-50% noise setting, the score improved from 5.32% to 14.74%. These results suggest that prototype-based calibration provides complementary structural cues that help weaken noisy supervision. Furthermore, as shown in Figure 4, introducing prototype guidance into confidence-based selection generally yields a cleaner selected subset across almost all settings. For instance, on the Cora dataset, selection precision improves significantly under IDN-50% noise (from 58.68% to 82.14%) and shows a similar trend under Uniform-50% noise (from 55.83% to 69.23%), demonstrating that prototype consistency offers a strong complementary signal for filtering unreliable samples. To further examine the training dynamics, Figure 5 reports the epoch-wise gains in correction score and selection precision brought by prototype calibration on Cora. The gains are generally positive across the three high-noise settings, showing that prototype guidance improves both supervision components throughout training. These improvements reflect the complementary roles of the two supervision components: the correction branch covers all samples and provides broad but relatively coarse noise suppression, while the selection branch focuses on a smaller subset of more reliable samples and provides cleaner hard supervision [54]. Together, they provide more reliable supervision for robust downstream adaptation under label noise.
+Fig. 3: Comparison of correction performance under different noise settings. The correction score measures how much the corrected target suppresses the original noisy label. Higher values indicate stronger correction.
+Fig. 4: Comparison of selection precision under different noise settings. Higher values indicate a cleaner selected subset. “/” denotes that no confidence sample is selected under that setting. U-*, P-*, and I-* on the x-axis denote Uniform, Pair, and IDN noise at different rates, respectively, where *(%) indicates the corresponding noise rate.
+Fig. 5: Epoch-wise gains in correction and selection.
+Fig. 6: Early-stage noise fitting and prior drift of FFT warm-up and the LoRA teacher in PACT. Here, red crosses denote non-convergent runs.
+TABLE V: Ablation study of PACT. The Module group evaluates the main components of PACT, where “w/o Cor”, “w/o Sel”, “w/o Pro”, “w/o Tea”, and “w/o Stu” denote removing target correction, sample selection, prototype construction, the teacher branch, and the student branch, respectively. The Prototype group further analyzes different representation sources for prototype construction, where “w/o Raw”, “w/o GFM”, and “w/o T-Rep” denote removing raw features, frozen GFM representations, and teacher representations, respectively.
+Dataset
+Category
+Variant
+Uniform-50%
+Pair-40%
+IDN-50%
+Cora
+PACT
+55.28  $\pm$  4.50
+47.90  $\pm$  2.98
+58.64  $\pm$  2.03
+Module
+w/o Cor
+51.02  $\pm$  2.39
+44.30  $\pm$  3.32
+55.24  $\pm$  1.89
+w/o Sel
+49.68  $\pm$  2.11
+36.60  $\pm$  1.52
+55.40  $\pm$  0.83
+w/o Pro
+48.02  $\pm$  2.82
+32.75  $\pm$  13.46
+40.65  $\pm$  14.22
+w/o Tea
+51.26  $\pm$  1.89
+40.84  $\pm$  2.74
+54.56  $\pm$  2.43
+w/o Stu
+48.86  $\pm$  2.00
+44.60  $\pm$  3.42
+53.86  $\pm$  1.81
+Prototype
+w/o Raw
+53.74  $\pm$  1.45
+43.92  $\pm$  2.45
+58.42  $\pm$  1.59
+w/o GFM
+52.96  $\pm$  3.85
+47.70  $\pm$  4.68
+58.20  $\pm$  1.77
+w/o T-Rep
+55.38  $\pm$  2.80
+46.50  $\pm$  1.65
+58.06  $\pm$  0.59
+Citeseer
+PACT
+48.24  $\pm$  2.10
+37.62  $\pm$  2.12
+53.80  $\pm$  1.65
+Module
+w/o Cor
+45.56  $\pm$  5.20
+33.86  $\pm$  2.31
+51.76  $\pm$  3.03
+w/o Sel
+45.84  $\pm$  2.19
+33.78  $\pm$  0.68
+52.50  $\pm$  1.99
+w/o Pro
+46.82  $\pm$  4.12
+34.40  $\pm$  10.66
+29.88  $\pm$  8.23
+w/o Tea
+42.96  $\pm$  4.01
+30.34  $\pm$  2.41
+47.82  $\pm$  2.41
+w/o Stu
+45.78  $\pm$  2.73
+33.52  $\pm$  0.71
+52.36  $\pm$  2.53
+Prototype
+w/o Raw
+47.58  $\pm$  3.40
+36.94  $\pm$  1.58
+51.88  $\pm$  2.86
+w/o GFM
+48.16  $\pm$  4.53
+36.66  $\pm$  1.21
+52.56  $\pm$  5.16
+w/o T-Rep
+47.38  $\pm$  2.45
+35.54  $\pm$  1.30
+50.58  $\pm$  3.59
+PubMed
+PACT
+50.66  $\pm$  2.15
+59.98  $\pm$  3.78
+46.82  $\pm$  1.85
+Module
+w/o Cor
+51.72  $\pm$  4.79
+56.22  $\pm$  6.75
+42.52  $\pm$  1.26
+w/o Sel
+54.44  $\pm$  5.25
+59.68  $\pm$  1.11
+43.78  $\pm$  4.09
+w/o Pro
+47.58  $\pm$  3.82
+59.28  $\pm$  2.04
+39.18  $\pm$  9.26
+w/o Tea
+45.30  $\pm$  6.24
+50.32  $\pm$  4.59
+35.46  $\pm$  3.53
+w/o Stu
+48.60  $\pm$  5.47
+58.12  $\pm$  1.93
+46.52  $\pm$  2.09
+Prototype
+w/o Raw
+52.26  $\pm$  2.25
+59.40  $\pm$  1.43
+39.78  $\pm$  9.12
+w/o GFM
+51.62  $\pm$  4.08
+58.82  $\pm$  0.78
+44.72  $\pm$  2.22
+w/o T-Rep
+53.08  $\pm$  2.31
+59.94  $\pm$  3.17
+46.02  $\pm$  1.97
+Airports
+PACT
+49.16  $\pm$  4.73
+45.97  $\pm$  5.00
+46.47  $\pm$  1.61
+Module
+w/o Cor
+39.75  $\pm$  9.54
+41.26  $\pm$  3.67
+37.14  $\pm$  9.37
+w/o Sel
+47.90  $\pm$  1.06
+45.66  $\pm$  3.40
+41.68  $\pm$  3.55
+w/o Pro
+41.51  $\pm$  1.56
+41.68  $\pm$  3.55
+36.72  $\pm$  8.16
+w/o Tea
+39.41  $\pm$  6.15
+43.19  $\pm$  3.50
+38.66  $\pm$  3.17
+w/o Stu
+44.29  $\pm$  3.24
+41.34  $\pm$  3.12
+44.29  $\pm$  3.12
+Prototype
+w/o Raw
+48.50  $\pm$  3.36
+45.72  $\pm$  2.28
+45.63  $\pm$  4.09
+w/o GFM
+48.25  $\pm$  3.90
+45.97  $\pm$  6.39
+49.41  $\pm$  1.52
+w/o T-Rep
+46.39  $\pm$  1.52
+44.71  $\pm$  4.64
+44.37  $\pm$  4.24
+(a)
+(b)
+(c)
+(d)
+(e)
+(f)
+(g)
+(h)
+Fig. 7: Comparison of FFT and LoRA with different noisy-label learning strategies across datasets and noise settings: (a) Cora-NRGNN; (b) Cora-ProCon; (c) CiteSeer-NRGNN; (d) CiteSeer-ProCon; (e) PubMed-NRGNN; (f) PubMed-ProCon; (g) Airports-NRGNN; and (h) Airports-ProCon. Here, U-*, P-*, and I-* on the x-axis denote Uniform, Pair, and IDN noise, respectively, where * denotes the noise rate (%).
+Early-stage Warm-up Analysis.
+To examine whether PACT alleviates early damage to pre-trained priors caused by premature noise fitting, we further compare FFT warm-up with the LoRA teacher in PACT during the early adaptation stage under three high-noise settings. Specifically, in Fig. 6, we report the noise fitting rate,  $\mathrm{NFR}_{t}=\frac{1}{|\mathcal{N}|}\sum_{i\in\mathcal{N}}\mathbb{I}[\hat{y}_{i}^{(t)}=\tilde{y}_{i}]$ , where  $\mathcal{N}$  is the set of corrupted training nodes,  $\tilde{y}_{i}$  is the observed noisy label, and  $\hat{y}_{i}^{(t)}$  is the prediction at epoch  $t$ ; we also compute the linear CKA similarity between the centered geometric representations of the frozen GFM,  $\widetilde{Z}^{(0)}$ , and those at epoch  $t$ ,  $\widetilde{Z}^{(t)}$ , as  $\mathrm{CKA}_{t}=\frac{\left\|\widetilde{Z}^{(0)\top}\widetilde{Z}^{(t)}\right\|_{F}^{2}}{\left\|\widetilde{Z}^{(0)\top}\widetilde{Z}^{(0)}\right\|_{F}\left\|\widetilde{Z}^{(t)\top}\widetilde{Z}^{(t)}\right\|_{F}}$ .
+As shown in Fig. 6, FFT warm-up rapidly fits corrupted labels in the early epochs, and this process is accompanied by a clear decrease in CKA similarity. This indicates that direct FFT warm-up can quickly deviate from the pre-trained representation structure while fitting noisy supervision. In contrast, the LoRA teacher in PACT fits fewer corrupted labels and maintains higher CKA similarity to the frozen GFM during early adaptation. These results directly support our motivation that PEFT-based teacher adaptation avoids premature noisy-label fitting and better protects useful pre-trained priors before reliable supervision is constructed.
+Ablation study.
+To investigate the roles of the individual components of PACT, we present ablation results under three representative strong-noise settings in Table V. The module ablations show that both prototype-aware target correction and agreement-aware sample selection generally improve performance, while removing either the teacher or the student also leads to clear degradation, demonstrating the effectiveness of the collaborative teacher-student design. Among these variants, removing the prototype module causes the most significant degradation in many settings, especially under the more challenging IDN noise, verifying that prototype construction provides critical class-level guidance for noisy adaptation. The prototype ablations further show that all three representation sources generally contribute to prototype quality, while their relative benefits vary across settings. This is because they provide complementary information from different perspectives: raw features preserve the original data-level information, frozen GFM representations capture transferable knowledge learned from the source domain, and teacher representations provide task-adaptive information from the target domain. In particular, the former two are isolated from downstream noisy-label optimization, while the latter is learned through the more stable teacher branch. Their combination therefore integrates data-, source-domain-, and target-domain information to construct more reliable prototypes under label noise.
+We note that a few ablated variants slightly outperform the full model in specific settings, such as removing sample selection on PubMed under Uniform-50% noise and removing the frozen GFM representation on Airports under IDN-50% noise. These results suggest that the optimal strength of sample filtering and the relative utility of different prototype sources can vary across settings. In practice, overly restrictive sample selection may discard still-informative instances and reduce supervision coverage, while an additional representation source may provide redundant or less task-relevant information when its contribution overlaps with those of other sources. This helps explain why removing a specific component or representation source can occasionally be beneficial in individual settings. Although further validation-based tuning could better balance these contributions for specific settings, we use the complete model with a unified configuration throughout for simplicity and consistency, as it provides more robust overall performance across diverse datasets and noise types.
+Analysis of adaptation regimes.
+To further analyze the robustness of PEFT and FFT for noisy GFM adaptation under representative noisy-label learning guidance, we compare LoRA and FFT within NRGNN and ProCon. As shown in Figure 7, replacing FFT with LoRA generally yields stronger performance, with LoRA outperforming FFT in 34 out of 48 settings. This suggests that PEFT is overall a more robust adaptation regime under noisy supervision.
+Nevertheless, the improvement remains relatively limited, suggesting that simply substituting the adaptation regime is still insufficient for noisy GFM adaptation, even when combined with state-of-the-art noisy-label learning strategies. In particular, such plug-and-play combinations still fail to simultaneously exploit the stronger adaptation capacity of FFT and the better robustness of PEFT. This further motivates the need for a dedicated collaborative design that jointly performs noise filtering and supervision calibration.
+TABLE VI: Results on noisy link prediction under uniform and instance-dependent noise. The best result is highlighted in bold.
+Dataset
+Method
+Uniform-20%
+Uniform-50%
+IDN-20%
+IDN-50%
+ROC-AUC
+PR-AUC
+ROC-AUC
+PR-AUC
+ROC-AUC
+PR-AUC
+ROC-AUC
+PR-AUC
+Cora
+LoRA
+76.29 ± 1.06
+83.01 ± 0.44
+62.27 ± 0.56
+71.51 ± 0.77
+80.93 ± 0.61
+85.64 ± 0.23
+62.32 ± 1.94
+69.83 ± 1.21
+FFT
+76.03 ± 0.65
+82.85 ± 0.34
+62.23 ± 1.14
+70.95 ± 1.33
+81.06 ± 0.64
+85.67 ± 0.64
+62.38 ± 0.79
+69.55 ± 1.53
+ProCon
+70.61 ± 0.72
+72.00 ± 0.95
+68.64 ± 1.67
+70.42 ± 2.21
+71.94 ± 1.78
+72.96 ± 2.30
+70.33 ± 1.20
+70.93 ± 1.40
+PACT
+77.97 ± 0.40
+83.18 ± 0.73
+63.80 ± 1.08
+71.90 ± 0.42
+81.40 ± 1.52
+85.88 ± 1.32
+63.12 ± 0.99
+71.66 ± 0.89
+Citeseer
+LoRA
+80.92 ± 1.06
+87.40 ± 0.93
+63.73 ± 1.57
+74.41 ± 0.87
+84.21 ± 0.61
+89.26 ± 0.67
+61.76 ± 0.40
+73.39 ± 0.31
+FFT
+80.91 ± 0.94
+87.41 ± 0.76
+64.97 ± 1.46
+75.32 ± 1.28
+85.43 ± 0.51
+90.18 ± 0.38
+63.68 ± 1.09
+74.91 ± 0.46
+ProCon
+75.74 ± 0.38
+79.29 ± 0.56
+71.84 ± 0.73
+75.09 ± 0.55
+75.41 ± 1.63
+78.70 ± 1.58
+71.52 ± 1.20
+74.75 ± 0.75
+PACT
+83.55 ± 0.67
+87.72 ± 0.84
+67.20 ± 1.69
+75.59 ± 1.27
+88.28 ± 1.13
+91.41 ± 1.38
+65.86 ± 2.49
+75.01 ± 0.95
+PubMed
+LoRA
+84.02 ± 1.68
+90.30 ± 0.37
+57.17 ± 3.21
+73.19 ± 0.85
+88.00 ± 2.60
+91.71 ± 0.97
+58.08 ± 5.11
+70.98 ± 1.08
+FFT
+82.22 ± 0.79
+90.00 ± 0.15
+55.74 ± 2.49
+72.51 ± 0.13
+85.65 ± 2.06
+90.99 ± 0.58
+55.42 ± 3.22
+68.87 ± 1.37
+ProCon
+67.56 ± 10.04
+68.52 ± 9.32
+61.17 ± 1.58
+62.93 ± 1.10
+61.72 ± 2.01
+63.46 ± 1.10
+62.53 ± 3.16
+64.05 ± 2.52
+PACT
+87.52 ± 0.70
+90.51 ± 0.50
+72.43 ± 10.34
+78.97 ± 8.18
+90.39 ± 0.63
+92.46 ± 0.45
+75.71 ± 8.88
+82.03 ± 6.74
+Airports
+LoRA
+55.48 ± 5.75
+64.41 ± 8.92
+36.06 ± 3.95
+54.19 ± 4.95
+62.35 ± 5.05
+74.34 ± 6.75
+45.69 ± 1.34
+64.88 ± 2.80
+FFT
+64.31 ± 4.39
+75.30 ± 8.92
+46.33 ± 2.02
+65.01 ± 3.56
+58.49 ± 3.22
+65.44 ± 6.94
+35.93 ± 2.41
+52.93 ± 5.45
+ProCon
+43.56 ± 1.03
+46.29 ± 0.90
+39.69 ± 2.36
+44.00 ± 1.13
+41.56 ± 2.58
+45.48 ± 1.76
+39.42 ± 2.39
+43.92 ± 1.57
+PACT
+91.24 ± 6.39
+94.72 ± 3.55
+68.65 ± 21.22
+80.55 ± 13.21
+89.34 ± 5.23
+92.67 ± 4.24
+85.08 ± 12.51
+90.34 ± 8.03
+V-D Generalization and Transferability
+Generalizing to link prediction task. In this section, we adapt PACT to noisy link prediction to examine its generalizability across downstream tasks and compare it with representative adaptation baselines under uniform and instance-dependent noise settings. We formulate each candidate link as a binary classification instance, where observed edges are treated as positive links and an equal number of negative links are sampled from unconnected node pairs. The training and validation link labels are corrupted under the same noise setting, while the test labels remain clean. Since link prediction is a binary task, uniform and pair noise are effectively equivalent. For IDN, the edge-level noise feature is constructed by concatenating the raw features of the two endpoint nodes. The link predictor first projects the node representations and uses the cosine similarity between the projected endpoint representations as the link score. For prototype construction, we concatenate the prototype representations of the two endpoint nodes to form the representation of each link and apply the same prototype calibration and collaborative supervision procedure as in node classification. All models are trained for up to  $200$  epochs with a default batch size of  $64$  and a learning rate of  $1\times 10^{-3}$ , and the best checkpoint is selected according to validation PR-AUC. Here, we do not include NRGNN in this comparison, because its core self-supervised link reconstruction introduces label leakage, while disabling link reconstruction reduces it to a standard GCN.
+As shown in Table VI, PACT exhibits strong transferability to link prediction and achieves the best overall performance across datasets and noise settings. Specifically, it obtains the best PR-AUC in all 16 evaluated cases, and also achieves the best ROC-AUC in 12 of them. The gains are particularly significant on PubMed and Airports, where PACT substantially outperforms all baselines under higher noise levels. This shows that, even when the supervision signal shifts from node labels to edge labels, the collaborative tuning strategy and prototype-based calibration in PACT remain effective. Although ProCon achieves higher ROC-AUC on Cora and Citeseer under extremely severe noise, PACT attains the best PR-AUC in these cases, indicating better retrieval quality for positive links under noisy supervision. These results suggest that the advantage of PACT is not limited to a specific downstream task.
+TABLE VII: Results of adapting SAMGPT under different label noise settings. The best results are in bold.
+Dataset
+Method
+Uniform-20%
+Uniform-50%
+Pair-20%
+Pair-40%
+IDN-20%
+IDN-50%
+Cora
+NRGNN
+75.48 ± 1.67
+50.84 ± 1.71
+76.40 ± 1.89
+44.78 ± 4.06
+73.18 ± 1.33
+54.08 ± 1.45
+ProCon
+66.44 ± 3.14
+41.46 ± 6.13
+72.54 ± 0.86
+44.20 ± 2.79
+76.74 ± 1.31
+45.56 ± 6.06
+PACT
+70.82 ± 1.36
+52.36 ± 0.93
+72.32 ± 1.01
+45.86 ± 3.34
+73.68 ± 1.50
+62.06 ± 1.82
+Citeseer
+NRGNN
+65.44 ± 1.50
+46.92 ± 0.20
+55.44 ± 0.97
+36.54 ± 0.29
+65.34 ± 1.92
+46.36 ± 0.24
+ProCon
+64.90 ± 1.64
+34.76 ± 8.05
+53.80 ± 1.08
+36.12 ± 1.66
+63.68 ± 1.49
+45.00 ± 4.35
+PACT
+65.50 ± 2.16
+47.06 ± 3.50
+56.10 ± 2.71
+37.64 ± 3.33
+65.58 ± 1.64
+47.06 ± 3.50
+PubMed
+NRGNN
+57.24 ± 0.42
+42.34 ± 2.82
+71.44 ± 3.40
+63.00 ± 1.36
+67.08 ± 0.87
+17.06 ± 0.31
+ProCon
+57.78 ± 0.53
+40.30 ± 0.88
+60.90 ± 11.97
+64.22 ± 0.55
+67.12 ± 1.55
+20.14 ± 4.90
+PACT
+58.28 ± 1.46
+48.72 ± 4.18
+71.64 ± 1.74
+58.28 ± 4.71
+67.66 ± 1.50
+41.38 ± 3.92
+Airports
+NRGNN
+49.66 ± 1.87
+43.78 ± 1.34
+48.66 ± 2.21
+44.62 ± 2.34
+50.25 ± 0.87
+21.43 ± 0.84
+ProCon
+53.28 ± 1.34
+44.45 ± 7.40
+53.05 ± 1.69
+43.36 ± 3.58
+51.76 ± 1.47
+36.72 ± 9.20
+PACT
+54.45 ± 2.47
+48.66 ± 3.65
+53.36 ± 1.38
+47.73 ± 2.97
+55.63 ± 0.98
+42.27 ± 2.39
+Generalizing to other GFM.
+To further evaluate backbone-level generalization, we additionally adapt all methods to SAMGPT and compare them with recent noisy-label learning strategies under the same adaptation setting. As shown in Table VII, our method still achieves the best performance in 20 out of 24 settings. Notably, its advantage becomes particularly clear under severe noise. In the Uniform-50% and IDN-50% settings, our method improves over the strongest baseline by an average of 3.06% and 8.87%, respectively. This trend indicates that the proposed collaborative adaptation and prototype-based correction mechanisms remain effective even when transferred to a structurally different GFM. Meanwhile, on several relatively easier settings on Cora, such as Uniform-20%, Pair-20%, and IDN-20%, NRGNN or ProCon still achieves slightly better results. This further suggests that the main strength of our method does not lie in stronger fitting under mild noise, but in better robustness when noisy supervision becomes more destructive. Overall, these results provide strong evidence that PACT generalizes beyond a single backbone and can serve as a broadly applicable adaptation framework for noisy-label learning with GFMs.
+(a)  $\eta$
+(b)  $\lambda$
+(c)  $M^{r}$
+(d)  $\tau$
+Fig. 8: Parameter sensitivity of PACT on four datasets.
+V-E Parameter Sensitivity Analysis
+We further analyze the sensitivity of PACT to the over-cluster rate  $M^{r}$  (with the number of clusters set to  $M=M^{r}\times C$ ), the temperature  $\tau$  (with  $\tau_{2}=\tau$  for simplicity), the reliability threshold  $\eta$ , and the weight  $\lambda$  for the loss on selected samples. As shown in Figure 8, PACT remains relatively stable across a reasonably wide range of values on all four datasets, indicating good robustness to hyperparameter choices.
+VI Conclusion
+In this paper, we investigated the problem of adapting Graph Foundation Models under label noise. To prevent unreliable downstream supervision from prematurely corrupting transferable pre-trained knowledge, we proposed Prototype-calibrated Adaptation with Collaborative Tuning (PACT), which couples a robust LoRA teacher with a high-capacity FFT student through prototype-guided supervision calibration. Extensive experiments show that PACT consistently improves noisy adaptation and generalizes across supervision budgets, downstream tasks, and GFM backbones. More importantly, the gains are generally larger when reliable supervision for each class becomes sparse or difficult to distinguish, as can occur under severe noise, larger label spaces, instance-dependent corruption, or limited supervision. In such cases, existing methods have greater difficulty forming stable class-level references from noisy downstream labels alone, making prototype-guided calibration more beneficial. In contrast, the improvements are relatively modest when sufficient coherent supervision remains for each class and reliable decision boundaries can already be learned. These observations also highlight a limitation of PACT: its prototype calibration benefits from transferable task-relevant information retained in the frozen GFM representations. When the pre-trained GFM itself has limited transferability to a substantially different downstream task or domain, such information may be less sufficient to support prototype construction, leaving room for further improvement through adaptive integration of different representation sources. In future work, we will investigate such adaptive integration, as well as joint adaptation over multiple noisy source graphs, to improve robust zero- or few-shot generalization to unseen target graphs.
+Acknowledgments
+This research was partially supported by the Key Research and Development Project in Shaanxi Province No. 2024PTZCK-89, the National Science Foundation of China No. 62406242, 62672397 and 62476215.
+References
+[1]
+Z. Wang, Z. Liu, T. Ma, J. Li, Z. Zhang, X. Fu, Y. Li, Z. Yuan, W. Song, Y. Ma, et al. (2025)
+Graph foundation models: a comprehensive survey.
+arXiv preprint arXiv:2505.15116.
+Cited by: §I,
+§II-A.
+[2]
+J. Liu, C. Yang, Z. Lu, J. Chen, Y. Li, M. Zhang, T. Bai, Y. Fang, L. Sun, P. S. Yu, et al. (2023)
+Towards graph foundation models: a survey and beyond.
+arXiv preprint arXiv:2310.11829.
+Cited by: §I,
+§II-A.
+[3]
+W. Hu, B. Liu, J. Gomes, M. Zitnik, P. Liang, V. Pande, and J. Leskovec (2019)
+Strategies for pre-training graph neural networks.
+arXiv preprint arXiv:1905.12265.
+Cited by: §I,
+§II-A,
+§II-A.
+[4]
+J. Liu, C. Yang, Z. Lu, J. Chen, Y. Li, M. Zhang, T. Bai, Y. Fang, L. Sun, P. S. Yu, et al. (2025)
+Graph foundation models: concepts, opportunities and challenges.
+IEEE Transactions on Pattern Analysis and Machine Intelligence.
+Cited by: §I.
+[5]
+H. Liu, J. Feng, L. Kong, N. Liang, D. Tao, Y. Chen, and M. Zhang (2024)
+ONE for all: towards training one graph model for all classification tasks.
+In 12th International Conference on Learning Representations, ICLR 2024,
+Cited by: §I,
+§II-A,
+§III-A.
+[6]
+J. Zhao, Z. Zhu, M. Galkin, H. Mostafa, M. Bronstein, and J. Tang (2025)
+Fully-inductive node classification on arbitrary graphs.
+International Conference on Learning Representations.
+Cited by: §I.
+[7]
+L. Sun, Z. Huang, S. Zhou, Q. Wan, H. Peng, and P. Yu (2025)
+Riemanngfm: learning a graph foundation model from riemannian geometry.
+In Proceedings of the ACM on Web Conference 2025,
+pp. 1154–1165.
+Cited by: Fig. 1,
+§I,
+§II-A,
+§V-A.
+[8]
+E. Dai, C. Aggarwal, and S. Wang (2021)
+Nrgnn: learning a label noise resistant graph neural network on sparsely and noisily labeled graphs.
+In Proceedings of the 27th ACM SIGKDD Conference on Knowledge Discovery & Data Mining,
+pp. 227–236.
+Cited by: §I,
+§I,
+§II-B,
+§II-B,
+§V-A.
+[9]
+R. Zhao, B. Shi, Z. Liang, J. Ruan, B. Dong, and L. Lin (2024)
+Training a label-noise-resistant gnn with reduced complexity.
+arXiv preprint arXiv:2411.11020.
+Cited by: §I,
+§V-A.
+[10]
+L. Jiang, Z. Zhou, T. Leung, L. Li, and L. Fei-Fei (2018)
+Mentornet: learning data-driven curriculum for very deep neural networks on corrupted labels.
+In International conference on machine learning,
+pp. 2304–2313.
+Cited by: §I.
+[11]
+J. Li, R. Socher, and S. C. Hoi (2020)
+DivideMix: learning with noisy labels as semi-supervised learning.
+In International Conference on Learning Representations,
+pp. 1.
+Cited by: §I.
+[12]
+H. Wei, L. Feng, X. Chen, and B. An (2020)
+Combating noisy labels by agreement: a joint training method with co-regularization.
+In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition,
+pp. 13726–13735.
+Cited by: §I.
+[13]
+G. Patrini, A. Rozza, A. Krishna Menon, R. Nock, and L. Qu (2017)
+Making deep neural networks robust to label noise: a loss correction approach.
+In Proceedings of the IEEE conference on computer vision and pattern recognition,
+pp. 1944–1952.
+Cited by: §I,
+§V-A.
+[14]
+K. Li, J. Sun, J. Lou, Z. Feng, H. Zhou, C. Wu, G. Xue, W. Zhao, and J. Li (2025)
+Leveraging peer-informed label consistency for robust graph neural networks with noisy labels.
+In Proceedings of the Thirty-Fourth International Joint Conference on Artificial Intelligence,
+pp. 5598–5606.
+Cited by: §I,
+§II-B.
+[15]
+H. Wang, Z. Huang, Z. Lin, and T. Liu (2024)
+Noisegpt: label noise detection and rectification through probability curvature.
+Advances in Neural Information Processing Systems 37, pp. 120159–120183.
+Cited by: §I.
+[16]
+B. Pan, Q. Li, X. Tang, W. Huang, Z. Fang, F. Liu, J. Wang, J. Yu, and Y. Shi (2025)
+Nlprompt: noise-label prompt learning for vision-language models.
+In Proceedings of the Computer Vision and Pattern Recognition Conference,
+pp. 19963–19973.
+Cited by: §I.
+[17]
+H. Zhang, A. Balagopalan, N. Oufattole, H. Jeong, Y. Wu, J. Zhu, and M. Ghassemi (2025)
+LEMoN: label error detection using multimodal neighbors.
+In International Conference on Machine Learning,
+pp. 74447–74489.
+Cited by: §I.
+[18]
+A. Radford, J. W. Kim, C. Hallacy, A. Ramesh, G. Goh, S. Agarwal, G. Sastry, A. Askell, P. Mishkin, J. Clark, et al. (2021)
+Learning transferable visual models from natural language supervision.
+In International conference on machine learning,
+pp. 8748–8763.
+Cited by: §I.
+[19]
+H. Zhao, Z. Cai, S. Si, X. Ma, K. An, L. Chen, Z. Liu, S. Wang, W. Han, and B. Chang (2023)
+Mmicl: empowering vision-language model with multi-modal in-context learning.
+arXiv preprint arXiv:2309.07915.
+Cited by: §I.
+[20]
+E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, W. Chen, et al. (2022)
+Lora: low-rank adaptation of large language models..
+Iclr 1 (2), pp. 3.
+Cited by: §I,
+§V-A.
+[21]
+T. Wei, H. Li, C. Li, J. Shi, Y. Li, and M. Zhang (2024)
+Vision-language models are strong noisy label detectors.
+Advances in Neural Information Processing Systems 37, pp. 58154–58173.
+Cited by: §I,
+§II-A.
+[22]
+Y. Kim, J. Kim, and S. Lee (2024)
+Towards robust and generalized parameter-efficient fine-tuning for noisy label learning.
+In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers),
+pp. 5922–5936.
+Cited by: §I.
+[23]
+R. Bommasani, D. A. Hudson, E. Adeli, R. Altman, S. Arora, S. von Arx, M. S. Bernstein, J. Bohg, A. Bosselut, E. Brunskill, et al. (2021)
+On the opportunities and risks of foundation models.
+arXiv preprint arXiv:2108.07258.
+Cited by: §II-A.
+[24]
+Q. Sun, H. Yuan, Y. Huang, Z. Zhang, X. Fu, R. Wang, H. Zhou, J. Li, J. Wu, and P. S. Yu (2026)
+A survey on foundation models for structured data: tabular, time series, and graphs.
+IEEE Transactions on Knowledge and Data Engineering  (), pp. 1–20.
+External Links: Document
+Cited by: §II-A.
+[25]
+Y. Xu, Z. Chen, Z. Peng, S. Wang, B. Shi, B. Dong, and C. Shen (2026)
+Generalist graph anomaly detection via prototype-based distillation.
+In Proceedings of the 43rd International Conference on Machine Learning,
+Vol. 306, pp. 140775–140799.
+Cited by: §II-A.
+[26]
+J. Zhao, H. Mostafa, M. Galkin, M. Bronstein, Z. Zhu, and J. Tang (2024)
+Graphany: a foundation model for node classification on any graph.
+arXiv preprint arXiv:2405.20445 29.
+Cited by: §II-A.
+[27]
+Q. Huang, H. Ren, P. Chen, G. Kržmanc, D. Zeng, P. S. Liang, and J. Leskovec (2023)
+Prodigy: enabling in-context learning over graphs.
+Advances in Neural Information Processing Systems 36, pp. 16302–16317.
+Cited by: §II-A.
+[28]
+D. Cheng, Z. Xu, X. Jiang, D. Li, N. Wang, and X. Gao (2026)
+Prompt disentanglement via language guidance and representation alignment for domain generalization.
+IEEE Transactions on Pattern Analysis and Machine Intelligence.
+Cited by: §II-A.
+[29]
+S. Zhang, Y. Lu, D. Cheng, Y. Xing, N. Wang, P. Wang, and Y. Zhang (2025)
+VPT-nsp 2++: importance-aware visual prompt tuning in null space for continual learning.
+IEEE Transactions on Pattern Analysis and Machine Intelligence.
+Cited by: §II-A.
+[30]
+S. Li, X. Han, and J. Bai (2024)
+Adaptergnn: parameter-efficient fine-tuning improves generalization in gnns.
+In Proceedings of the AAAI conference on artificial intelligence,
+Vol. 38, pp. 13600–13608.
+Cited by: §II-A.
+[31]
+Z. Yang, J. Han, C. Wang, and H. Liu (2025)
+Graphlora: structure-aware contrastive low-rank adaptation for cross-graph transfer learning.
+In Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 1,
+pp. 1785–1796.
+Cited by: §II-A.
+[32]
+M. Sun, K. Zhou, X. He, Y. Wang, and X. Wang (2022)
+Gppt: graph pre-training and prompt tuning to generalize graph neural networks.
+In Proceedings of the 28th ACM SIGKDD conference on knowledge discovery and data mining,
+pp. 1717–1727.
+Cited by: §II-A.
+[33]
+X. Yu, J. Zhang, Y. Fang, and R. Jiang (2025)
+Non-homophilic graph pre-training and prompt learning.
+In Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 1,
+pp. 1844–1854.
+Cited by: §II-A.
+[34]
+X. Yu, C. Zhou, Z. Kuai, X. Zhang, and Y. Fang (2025)
+GCoT: chain-of-thought prompt learning for graphs.
+In Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V. 2,
+pp. 3669–3679.
+Cited by: §II-A.
+[35]
+X. Sun, J. Zhang, X. Wu, H. Cheng, Y. Xiong, and J. Li (2023)
+Graph prompt learning: a comprehensive survey and beyond.
+arXiv preprint arXiv:2311.16534.
+Cited by: §II-A.
+[36]
+Y. Huang, J. Zhao, D. He, X. Wang, Y. Li, Y. Huang, D. Jin, and Z. Feng (2025)
+One prompt fits all: universal graph adaptation for pretrained models.
+arXiv preprint arXiv:2509.22416.
+Cited by: §II-A.
+[37]
+Z. Wang, D. Sun, S. Zhou, H. Wang, J. Fan, L. Huang, and J. Bu (2024)
+Noisygl: a comprehensive benchmark for graph neural networks under label noise.
+Advances in neural information processing systems 37, pp. 38142–38170.
+Cited by: §II-B,
+§II-B.
+[38]
+K. Ding, X. Ma, Y. Liu, and S. Pan (2024)
+Divide and denoise: empowering simple models for robust semi-supervised node classification against label noise.
+In Proceedings of the 30th ACM SIGKDD Conference on Knowledge Discovery and Data Mining,
+KDD ’24, New York, NY, USA, pp. 574–584.
+External Links: ISBN 9798400704901,
+Link,
+Document
+Cited by: §II-B.
+[39]
+J. Xia, H. Lin, Y. Xu, C. Tan, L. Wu, S. Li, and S. Z. Li (2023)
+GNN cleaner: label cleaner for graph structured data.
+IEEE Transactions on Knowledge and Data Engineering.
+Cited by: §II-B,
+§V-A.
+[40]
+S. Qian, H. Ying, R. Hu, J. Zhou, J. Chen, D. Z. Chen, and J. Wu (2023)
+Robust training of graph neural networks via noise governance.
+In Proceedings of the Sixteenth ACM International Conference on Web Search and Data Mining,
+pp. 607–615.
+Cited by: §II-B,
+§V-A.
+[41]
+D. Cheng, Y. Li, C. Fang, S. Zhang, N. Wang, and X. Gao (2026)
+Isolating interference factors for robust cloth-changing person re-identification.
+IEEE Transactions on Pattern Analysis and Machine Intelligence.
+Cited by: §II-B.
+[42]
+B. Steele (2026)
+Why lora resists label noise: a theoretical framework for noise-robust parameter-efficient fine-tuning.
+arXiv preprint arXiv:2602.00084.
+Cited by: §IV-A.
+[43]
+P. Sen, G. Namata, M. Bilgic, L. Getoor, B. Galligher, and T. Eliassi-Rad (2008)
+Collective classification in network data.
+AI magazine 29 (3), pp. 93–93.
+Cited by: §V-A.
+[44]
+L. F. Ribeiro, P. H. Saverese, and D. R. Figueiredo (2017)
+Struc2vec: learning node representations from structural identity.
+In Proceedings of the 23rd ACM SIGKDD international conference on knowledge discovery and data mining,
+pp. 385–394.
+Cited by: §V-A.
+[45]
+T. Xiao, T. Xia, Y. Yang, C. Huang, and X. Wang (2015)
+Learning from massive noisy labeled data for image classification.
+In Proceedings of the IEEE conference on computer vision and pattern recognition,
+pp. 2691–2699.
+Cited by: §V-A.
+[46]
+K. He, X. Zhang, S. Ren, and J. Sun (2016)
+Deep residual learning for image recognition.
+In Proceedings of the IEEE conference on computer vision and pattern recognition,
+pp. 770–778.
+Cited by: §V-A.
+[47]
+X. Yu, Z. Gong, C. Zhou, Y. Fang, and H. Zhang (2025)
+Samgpt: text-free graph foundation model for multi-domain pre-training and cross-domain adaptation.
+In Proceedings of the ACM on Web Conference 2025,
+pp. 1142–1153.
+Cited by: §V-A.
+[48]
+W. Hu, M. Fey, M. Zitnik, Y. Dong, H. Ren, B. Liu, M. Catasta, and J. Leskovec (2020)
+Open graph benchmark: datasets for machine learning on graphs.
+Advances in neural information processing systems 33, pp. 22118–22133.
+Cited by: §V-A.
+[49]
+O. Shchur, M. Mumme, A. Bojchevski, and S. Günnemann (2018)
+Pitfalls of graph neural network evaluation.
+arXiv preprint arXiv:1811.05868.
+Cited by: §V-A.
+[50]
+R. Zhao, B. Shi, J. Ruan, T. Pan, and B. Dong (2024)
+Estimating noisy class posterior with part-level labels for noisy label learning.
+In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition,
+pp. 22809–22819.
+Cited by: §V-A.
+[51]
+B. Han, Q. Yao, X. Yu, G. Niu, M. Xu, W. Hu, I. Tsang, and M. Sugiyama (2018)
+Co-teaching: robust training of deep neural networks with extremely noisy labels.
+Advances in neural information processing systems 31.
+Cited by: §V-A.
+[52]
+X. Xia, T. Liu, B. Han, N. Wang, M. Gong, H. Liu, G. Niu, D. Tao, and M. Sugiyama (2020)
+Part-dependent label noise: towards instance-dependent label noise.
+Advances in Neural Information Processing Systems 33, pp. 7597–7610.
+Cited by: §V-A.
+[53]
+T. N. Kipf and M. Welling (2016)
+Semi-supervised classification with graph convolutional networks.
+arXiv preprint arXiv:1609.02907.
+Cited by: §V-A.
+[54]
+D. Cheng, L. He, N. Wang, D. Zhang, and X. Gao (2025)
+Semantic-aligned learning with collaborative refinement for unsupervised vi-reid.
+International Journal of Computer Vision 133 (9), pp. 5992–6014.
+Cited by: §V-C.
+Experimental support, please
+view the build logs
+for errors. Generated by
+L
+A
+T
+E
+xml
+.
+Instructions for reporting errors
+We are continuing to improve HTML versions of papers, and your feedback helps enhance accessibility and mobile
+support. To report errors in the HTML that will help us improve conversion and rendering, choose any of the
+methods listed below:
+Click the "Report Issue" (
+) button, located in the page header.
+Tip: You can select the relevant text first, to include it in your report.
+Our team has already identified the following issues. We appreciate your time reviewing and reporting rendering errors we
+may not have found yet. Your efforts will help us improve the HTML versions for all readers, because disability
+should not be a barrier to accessing research. Thank you for your continued support in championing open access for
+all.
+Have a free development cycle? Help support accessibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion, and welcome developer contributions.
+We gratefully acknowledge support from our major funders,
+member institutions, ,
+and all contributors.
+About ·
+Help ·
+Contact ·
+Subscribe ·
+Copyright ·
+Privacy ·
+Accessibility ·
+Operational Status (opens in new tab)

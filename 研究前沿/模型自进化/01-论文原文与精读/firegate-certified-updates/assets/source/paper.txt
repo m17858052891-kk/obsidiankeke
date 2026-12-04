@@ -1,0 +1,4505 @@
+ 
+ Certified Policy Updates for Evolving Agents:Bounding Behaviour Change Before Training in Continual Learning 
+ // Restore the saved color scheme preference, or
+ // enact the browser preference if "automatic", 
+ // without expecting DOM load to have completed.
+ //
+ // Also restore any saved readingmode and ToC display preferences.
+ function initializeReadingPreferences() {
+ let saved_theme = localStorage.getItem("ar5iv_theme") || "automatic";
+ if (saved_theme === "automatic") {
+ if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
+ saved_theme = "dark";
+ }
+ }
+ if (saved_theme == "dark") {
+ document.documentElement.setAttribute("data-theme", "dark");
+ } else {
+ document.documentElement.setAttribute("data-theme", "light");
+ }
+ const tocDisplay = localStorage.getItem('arxiv_html_paper_toc_display');
+ if (tocDisplay) {
+ document.documentElement.setAttribute("data-toc-display", tocDisplay);
+ }
+ const readingMode = localStorage.getItem('arxiv_html_paper_reading_mode');
+ if (readingMode) {
+ document.documentElement.setAttribute("data-reading-mode", readingMode);
+ }
+ }
+ // Run as soon as JS starts, to minimize repainting
+ initializeReadingPreferences();
+ /* Reading mode hides the chrome and the empty .arxiv-html-header marker: the pinned JS reads
+ the marker's display to know which way to toggle. The marker draws no box. */
+ .arxiv-html-header { display: contents; }
+ html[data-reading-mode="enabled"] :is(.arxiv-html-site-chrome, .arxiv-html-header, .ds-site-footer) { display: none; }
+ /* The paper controls' icons are blocks, so they sit centred (the pinned JS shows the theme
+ icon by making its span a block). */
+ .arxiv-html-site-chrome .ds-site-header-tools svg { display: block; width: 18px; height: 18px; flex-shrink: 0; fill: currentColor; }
+ /* ar5iv dims every image in dark mode and puts it on a white wash, for paper figures;
+ arXiv's own render as they are (the logo on the bar, the funder logos on their white
+ chips). Important: ar5iv's dark rules are unlayered, as specific as
+ :root:not([data-theme]) img:not(.ltx_no_dark_filter). */
+ :is(.ds-site-header, .ds-site-footer) img { filter: none !important; }
+ .ds-site-header img { background-color: transparent !important; }
+ /* Wide (the theme's 1280px): the theme lays the body out as a grid whose full-width top rows
+ were the band's and its sticky reader bar's. The band takes the first and scrolls away; the
+ header, the paper's bar (no site navigation, the paper's controls), takes the second and
+ stays in view, the one sticky bar, with the anchor clearance that requires (DESIGN-POLICIES).
+ The controls show their names. */
+ @media (min-width: 1280px) {
+ html { scroll-padding-top: 80px; }
+ .arxiv-html-site-chrome { display: contents; }
+ .arxiv-html-site-chrome > #ds-announcement { grid-area: announce; }
+ .arxiv-html-site-chrome > .ds-site-header { grid-area: header; position: sticky; top: 0; z-index: 3; }
+ .arxiv-html-site-chrome .tool-icon { display: none; }
+ }
+ /* Narrow: the header scrolls away, and the controls show icons (names kept for screen
+ readers; Why HTML? goes). The theme's contents panel is fixed below where its old sticky
+ bar was, and hidden only once the reader has closed it, so until then it is an invisible box
+ over the header and the paper: it shows only while open, under the chrome, in its place in
+ the page. The paper's footer (build logs, reporting instructions) keeps the text's side
+ inset; the theme gives it none, so it met the screen edges. */
+ @media (max-width: 1279px) {
+ .arxiv-html-site-chrome .tool-wide { display: none; }
+ .arxiv-html-site-chrome .tool-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+ html:not([data-toc-display="block"]) .ltx_page_navbar { display: none; }
+ .ltx_page_navbar { position: absolute; top: auto; }
+ .arxiv-html-footer { padding-inline: 1rem; }
+ }
+ Skip to main content 
+Report GitHub Issue
+ × 
+ Title: 
+ Content selection saved. Describe the issue below:
+ Description: 
+ Submit without GitHub 
+ Submit in GitHub 
+ Why HTML? 
+ Report Issue 
+ Back to Abstract 
+ Download PDF 
+ Contents 
+ Reading mode 
+ Colour theme 
+ Abstract 
+ 1 Introduction 
+ 2 Problem Formulation and Motivation 
+ 3 Methodology 
+ 3.1 Gated Updates and the Coupling Certificate 
+ 3.2 Calibration Without Behaviour Labels 
+ 3.3 Task Streams 
+ 3.4 The Price of Certification 
+ 3.5 FireGate in Practice 
+ 3.6 Releasing Updates: Audit, Monitoring and Rollback 
+ 4 Experiments 
+ 4.1 Experimental Setup 
+ 4.2 Checks of the Certificate 
+ 4.3 The Cost of Certification 
+ 4.4 Beyond the Calibrated Prompts 
+ 4.5 Learning Inside the Agent Loop 
+ 4.6 A Public API-Call Benchmark 
+ 5 Related Work 
+ 6 Limitations 
+ 7 Conclusion 
+ References 
+ A Theory and Proofs 
+ B Implementation and Setup 
+ C Additional Results 
+ C.1 Certified Levels 
+ C.2 The Three-Task Stream 
+ C.3 The NQ Task and Calibration 
+ C.4 Protecting Chosen Behaviours 
+ C.5 Prompts Outside the Reference 
+ C.6 A Wide Harmful Component for Concise 
+ C.7 A Refusal Fallback on Fired Prompts 
+ C.8 Full-Rank Updates and SFT 
+ C.9 Agents, Live Traffic and Adaptive Search 
+ C.10 Training Inside the Agent Loop 
+ C.11 The API-Call Benchmark 
+ License: CC BY-NC-SA 4.0
+arXiv:2611.11979v2 [cs.LG] 30 Nov 2026
+Certified Policy Updates for Evolving Agents:
+ Bounding Behaviour Change Before Training in Continual Learning
+ Md Anwar Hossen
+ Ali Jannesari
+Abstract
+ An AI agent that keeps learning after deployment faces the continual-learning problem. Its policy model is
+fine-tuned on one task after another, and each update can silently change behaviour that should stay consistent,
+such as earlier skills, general chat or safety refusals. Today such regressions are found only after training, and
+only on the benchmarks someone chose to run. In this work, we bound them before training: the average change of every behaviour score at once, on the prompt
+distributions that must stay protected.
+We propose FireGate, which places each task’s update, such as a new LoRA, behind a gate. The gate is a classifier on
+the model’s frozen lower layers that decides, for each prompt, whether the update is used. Wherever no gate fires,
+the model computes exactly what the old model computes, and switching a gate off removes its update completely. As a
+result, over a whole stream of updates, the average of every bounded behaviour score on any prompt distribution
+changes by at most the gates’ firing rate on that distribution. We calibrate each gate on unlabeled prompts whose
+behaviour must not change. This fixes the firing rate before training, with a PAC guarantee (at most $\varepsilon$ with probability $1-\delta$ on each protected distribution) that holds for whatever weights training produces. The price of this guarantee is set by the gate’s power, since no update with the same
+budget can change the new task more often than the best test between new-task and protected prompts allows. On
+reinforcement-learning streams of up to five tasks, gated training keeps the earlier tasks and changes only 3.3% of
+held-out chat responses, whereas ungated training changes 91.8%. The gain kept behind the gate follows the gate’s
+firing rate on new-task prompts, which we measure before training. The certificate also covers whole agent episodes:
+when tool-using agents are trained inside their tool loop, on a calculator task and on the API calls of a public
+dialogue benchmark, gated training leaves every episode of the earlier skill identical, whereas ungated training
+changes most of them and, on the benchmark, stops refusing most harmful requests.
+ Department of Computer Science, Iowa State University, Ames, IA, USA
+ {manwar, jannesar}@iastate.edu
+ 1 Introduction
+ AI agents are increasingly expected to keep learning after deployment: they gain new skills, and the language model
+that serves as their policy is fine-tuned again, for example with reinforcement learning (RL) on one task and later on
+another ( Gao et al. 2025 ) . An agent operating system manages an agent’s context, memory, storage, tools and access
+rights ( Mei et al. 2024 ) . The policy model is one more resource that evolves, and each of its updates should be
+handled like a software release: checked for regressions, monitored once deployed and rolled back if needed. Each
+update must keep the earlier skills and the rest of the model’s behaviour intact. However, this is checked only after
+training, on whichever benchmarks were chosen, and the evidence is mixed. RL fine-tuning has been argued to forget less than supervised fine-tuning
+ ( Shenfeld et al. 2026 ; Chen et al. 2026 ) , yet continual RL streams still forget ( Luo et al. 2026 ) , and benign
+fine-tuning also erodes behaviour that nobody targeted, such as refusals ( Qi et al. 2024 ) .
+ A check after training cannot cover the behaviours that nobody measured. This raises the question: can we bound
+how much an update changes the deployed model before the update is trained, for the average of every behaviour
+score at once, on the prompt distributions that must not change? 
+Regularisers, replay and orthogonal low-rank adaptation (LoRA) change which model training finds, not which models it
+could find, so they give no bound of this kind. To study this problem, we formulate the
+following research questions:
+ RQ1: How can the behaviour change of an update be bounded before training, for every model that training may
+produce, from unlabeled prompts only?
+ RQ2: What does such a bound cost on the new task, and can this cost be known before training?
+ To address these questions, we split the network into a frozen trunk, the lower blocks, and the
+upper blocks. Each new task gets an update in the upper blocks, such as a LoRA, that is switched on only after a gate
+fires; the gate is a classifier on trunk features that tests whether the prompt belongs to the new task
+( Figure   1 ). Until it fires, the updated model computes exactly what the old model computes. Therefore, the
+total-variation (TV) distance between their outputs on any prompt distribution is at most the gate’s firing rate
+there. This rate does not depend on the update’s weights, so we fix it before training: we set the gate’s threshold
+on unlabeled prompts of each component that must not change, as one sets the level of a Neyman–Pearson test
+( Theorem   3.6 ). Forgetting on these components is then at most the gate’s false-alarm rate. The bound concerns
+averages over these prompt distributions, not each single prompt, and it covers only the distributions that are
+sampled, so choosing them is the practitioner’s main task.
+ The price is set by how well the new task can be told from the protected prompts: the update can act only on the
+share $\beta$ of new-task prompts that the chosen gate accepts, its coverage, which is measured before training, and
+no gate can exceed the power of the best test ( Theorem   3.8 ). For an agent, each policy update thus becomes a release
+with a regression bound fixed before training, a firing log that shows on which prompts the update can have acted, and
+exact rollback by switching its gate off ( Section   3.6 ). The key contributions of our work are as follows:
+ We propose FireGate, a gated update with a certificate on the deployed model: on any prompt
+distribution, the share of changed outputs is at most the gate’s firing rate, for any update above the split and for
+any separately trained model behind a prompt-time gate. We calibrate the gate on unlabeled prompts, which fixes this
+rate before training with a PAC guarantee, extend the certificate to task streams, and show that the same gate supports
+the release of an agent’s updates: an audit of the fired prompts, anytime-valid monitoring of live traffic and exact
+rollback ( Section   3 ).
+ We derive the price of the certificate: a Neyman–Pearson limit that binds every method,
+gated or not, and the share of the gain that a model behind the gate keeps, which can be estimated before training
+( Section   3.4 ).
+ We evaluate FireGate on seven models from five families, two RL task streams and tasks whose
+prompts look more and more like general chat, against eleven continual-learning baselines, on benchmarks written by
+others, with predictions fixed before the runs, on a new task trained with every setting frozen, and inside
+tool-using agents that are trained in their tool loop, on a calculator task and on the API calls of a public dialogue
+benchmark ( Section   4 ).
+ Figure 1: Overview of FireGate. (a) Before training, the gate’s classifier is fitted (1) and calibrated on unlabeled
+prompts (2), which fixes its firing rate. (b) Each task’s update acts only where its gate fires (3); elsewhere the model is
+exactly the old one, so at most that share of outputs changes (4). The update can be a LoRA or a full-rank change of
+the upper blocks, trained by RL or SFT, or a separately trained model behind a prompt-time gate. 
+ 2 Problem Formulation and Motivation
+ In this section, we define behaviour change and explain why a bound before training is hard to obtain.
+ A policy $\pi$ maps a prompt $x$ to a response $y=(y_{1},y_{2},\dots)$ , generated token by token until an end-of-sequence
+token or a length limit. Write $s=(x,y)$ for the full token sequence and $s_{\leq t}$ for its first $t$ tokens. A
+decoding rule turns the next-token distribution and fresh randomness $U\sim\mathrm{Unif}[0,1]$ into a token;
+sampling at any temperature, top- $p$ sampling and greedy decoding are all of this form. For a prompt distribution $D$ ,
+let $P^{D}_{\pi}$ be the law of $(x,y)$ when $x\sim D$ and $y$ is decoded from $\pi$ .
+ In continual post-training, stage $k$ turns the model $\pi_{k-1}$ into $\pi_{k}$ using task $k$ , which is given by
+prompts and a reward $r_{k}\in[0,1]$ . For a single update, $\pi_{\mathrm{old}}$ and $\pi_{\mathrm{new}}$ denote the models before and after it,
+and $D_{\mathrm{new}}$ the new task’s prompt distribution. The reference distribution $D_{\mathrm{ref}}$ is a mixture of components, such
+as general chat or harmful requests, on which behaviour should not change. The drift of an update on $D$ is
+ $\mathrm{TV}\big(P^{D}_{\pi_{\mathrm{new}}},P^{D}_{\pi_{\mathrm{old}}}\big)=\mathbb{E}_{x\sim D}\,\mathrm{TV}\big(\pi_{\mathrm{new}}(\cdot\mid x),\pi_{\mathrm{old}}(\cdot\mid x)\big).$ 
+ (1) 
+ A behaviour score is any function $f(x,y)$ with values in $[0,1]$ , such as accuracy, refusal or a format check. The
+mean of every such score differs between the two models by at most the drift, so a bound on the drift bounds all of
+them, including the ones nobody measured. Under greedy decoding, the drift is the share of prompts whose response
+changes.
+ Challenge 1: The bound must hold for every trained model (RQ1). Before training, the weights are unknown, so a
+bound must hold for every model that training may produce. A penalty such as the KL divergence to the old model limits
+only the weights that optimise it, and only their sampled outputs, while an unconstrained update can change almost
+every response ( Proposition   3.3 ). Therefore, regularisers, replay and orthogonal LoRA reduce the change measured after
+training, but they give no bound before it.
+ Challenge 2: No behaviour labels (RQ1). We want to bound every behaviour score at once, so the bound cannot
+rely on labels of any one behaviour. It may only use unlabeled prompts of what must not change.
+ Challenge 3: The cost of the bound (RQ2). A bound that forbids every change also forbids learning. We
+therefore need to know, before training, how much of the new task an update may still change.
+ 3 Methodology
+ In this section, we introduce FireGate and its certificate. We first define a gated update and prove that it bounds
+the drift ( Section   3.1 ), then calibrate the gate without labels ( Section   3.2 ), extend it to task
+streams ( Section   3.3 ), derive its price ( Section   3.4 ) and show how it supports the release of updates
+( Section   3.6 ). Appendix   A gives all proofs.
+ 3.1 Gated Updates and the Coupling Certificate
+ Let the network have $L$ blocks with causal attention and position-wise feed-forward layers. We fix a split depth
+ $\ell_{\mathrm{g}}$ . The trunk, blocks $1,\dots,\ell_{\mathrm{g}}-1$ , is frozen for the whole stream; the trunk feature $u_{t}(s)\in\mathbb{R}^{d}$ is
+the residual stream entering block $\ell_{\mathrm{g}}$ at position $t$ . Because attention is causal, $u_{t}(s)$ depends only on
+ $s_{\leq t}$ .
+ Definition 3.1 (Gated update) . 
+ A gate is a map $g:\mathbb{R}^{d}\to\{0,1\}$ that reads the trunk feature at a position and returns 1 (it fires) or 0. It may
+be randomised afresh per sequence, independently of input and decoding, and it may use only some positions, as long
+as whether position $t$ is used depends only on $s_{\leq t}$ . The first firing time $T_{g}(s)$ is the first used
+position $t$ with $g(u_{t}(s))=1$ , or $\infty$ if there is none. The latch $m_{t}(s)$ is 1 from that position on and 0
+before it. Let $\pi_{\mathrm{old}}$ be an old policy and $\Delta$ an update that modifies the computation of blocks
+ $\ell_{\mathrm{g}},\dots,L$ position-wise, such as a LoRA on their projections or a full-rank change of their weights. The gated
+policy $\pi_{\Delta,g}$ applies $\Delta$ at position $t$ if and only if the latch is on, $m_{t}(s)=1$ . An anytime gate
+may fire at any position after the chat-template prefix; a prompt-time gate only at the last prompt token.
+ We say that the gate fires on $s$ if it fires at a position that can still influence the generated text, that is, if
+ $T_{g}(s)\leq|s|-1$ , and we write $\mathsf{F}_{g}$ for this event.
+ Theorem 3.2 (Coupling certificate) . 
+ For every prompt distribution $D$ , every decoding rule, and every update $\Delta$ , 
+ $\mathrm{TV}\big(P^{D}_{\pi_{\Delta,g}},P^{D}_{\pi_{\mathrm{old}}}\big)\;\leq\;\varphi_{g}(D):=P^{D}_{\pi_{\mathrm{old}}}\big(\mathsf{F}_{g}\big).$ 
+ Moreover, with shared decoding randomness, the response of $\pi_{\Delta,g}$ equals that of $\pi_{\mathrm{old}}$ on every run on
+which the gate does not fire. 
+ Proof idea: We run both models with the same uniform variables. By induction over positions and blocks, the runs
+share every hidden state until the gate first fires, and the firing decision depends only on that shared prefix.
+Outside $\mathsf{F}_{g}$ the runs are identical, and the coupling inequality ( Lindvall 1992 ) gives the bound. The
+bound is on the average over $D$ : it says nothing about any single prompt, about prompts outside $D$ , or about how
+responses change where the gate fires ( Table   9 ). It does not depend on $\Delta$ , and no bound that holds for
+every update can improve it by more than a factor $1-\eta$ :
+ Proposition 3.3 (Tightness) . 
+ Suppose an update can place all probability on a token $a^{\dagger}$ at the positions where it is active, and $\pi_{\mathrm{old}}$ 
+gives $a^{\dagger}$ probability at most $\eta$ at those positions. Then
+ $\mathrm{TV}(P^{D}_{\pi_{\Delta,g}},P^{D}_{\pi_{\mathrm{old}}})\geq(1-\eta)\,\varphi_{g}(D)$ . 
+ Without a gate ( $g\equiv 1$ ), some update therefore drifts by nearly one, which is Challenge 1.
+ A certified switch for any trained model: A prompt-time gate decides once: its decision $G(x)=g(u_{|x|}(x))$ 
+depends on $x$ alone, as the trunk is frozen and attention is causal.
+ Corollary 3.4 (Certified switch) . 
+ Let $G$ be the decision of a prompt-time gate and $\pi^{\prime}$ any policy. The switch $\pi_{\pi^{\prime},G}$ answers a prompt $x$ 
+with $\pi^{\prime}$ if the gate fires, $G(x)=1$ , and with $\pi_{\mathrm{old}}$ otherwise. Theorem   3.2 holds for the switch, with
+the share of prompts on which the gate fires, $D(G=1)$ , as its firing rate, and the switch’s response equals
+ $\pi_{\mathrm{old}}$ ’s on every prompt where the gate does not fire. 
+ The certificate thus takes two forms. Trained under its gate, an update acts only where the gate fires, as in parameter
+isolation ( Aljundi et al. 2017 ; Liang et al. 2025 ) but with a firing rate fixed before training. Behind a switch, any
+trained model is certified, but it keeps its own forgetting.
+ 3.2 Calibration Without Behaviour Labels
+ The certificate is a firing probability of the old model, so we can estimate it, and set the threshold, before
+training, from unlabeled prompts and the old model’s responses.
+ Proposition 3.5 (Estimation on any distribution) . 
+ Roll out $\pi_{\mathrm{old}}$ on $n$ i.i.d. prompts from $D$ , independent of $g$ , and let $X$ be the number of firings. With
+probability at least $1-\delta$ , $\varphi_{g}(D)\leq\mathrm{CP}_{\delta}(X,n)$ , the one-sided Clopper–Pearson bound
+ ( Clopper and Pearson 1934 ) . 
+ A scored gate $g_{\kappa}$ fires where a score $w(u)$ of the trunk feature exceeds a threshold $\kappa$ . It can fire on
+a sequence $s$ only if the largest score along it, $S(s)=\max_{t}w(u_{t}(s))$ , exceeds $\kappa$ . Its firing rate on $D$ 
+is therefore at most the probability that $S>\kappa$ on the old model’s trajectories. We set $\kappa$ before training
+with the Neyman–Pearson umbrella algorithm ( Tong et al. 2018 ) , a training-conditional conformal bound
+ ( Vovk 2012 ) , applied to each reference component with a union bound.
+ Theorem 3.6 (PAC calibration) . 
+ Let $w$ and $\pi_{\mathrm{old}}$ be fixed independently of the calibration set. For each reference component $c=1,\dots,C$ , draw
+ $n_{c}$ i.i.d. calibration trajectories of $\pi_{\mathrm{old}}$ on $D_{c}$ and let $S^{c}_{(1)}\leq\dots\leq S^{c}_{(n_{c})}$ be their sorted
+scores. Let $k_{c}=\min\{k:\Pr[\mathrm{Bin}(n_{c},1-\varepsilon)\geq k]\leq\delta/C\}$ , $\hat{\kappa}_{c}=S^{c}_{(k_{c})}$ 
+( $+\infty$ if $k_{c}>n_{c}$ ), and $\hat{\kappa}=\max_{c}\hat{\kappa}_{c}$ . Then with probability at least $1-\delta$ over the
+calibration draws, $\varphi_{g_{\hat{\kappa}}}(D_{c})\leq\varepsilon$ for every $c$ . 
+ In words, each component’s threshold is one of the largest scores of its calibration trajectories, at a rank set by
+a binomial tail, and the gate uses the largest of these thresholds. On each reference component, the certificate is
+then the level $\varepsilon$ , for prompts drawn like the calibration prompts. The firing rate this rule actually gives is lower than $\varepsilon$ : on average at most 1.7% for our 700 Dolly calibration prompts
+( Proposition   A.1 ). The firing rate is linear in the prompt distribution, so the level also holds on every mixture of
+components. On a distribution far from every component, such as MMLU, the only certificate is the bound of
+ Proposition   3.5 from a sample of it.
+ Two-sided gate: A classifier trained to tell the new task from the reference may fire on prompts unlike both.
+We therefore add a region test: the gate fires only on prompts whose Mahalanobis distance to the new task’s fitting
+prompts is below its $1-\alpha$ quantile on unlabeled RL prompts, with $\alpha=0.02$ . The region is fixed before
+calibration, so Theorem   3.6 calibrates the combined gate with the same guarantee, and its firing on any
+distribution is at most the mass that distribution puts in the region. With 1,000 RL prompts, the same binomial
+argument shows that the region misses at most 2.9% of new-task prompts with probability 0.95 ( Appendix   B ).
+ 3.3 Task Streams
+ In a stream, stage $k$ adds a gate $g_{k}$ on the same frozen trunk and an update $\Delta_{k}$ that acts only behind this
+gate’s latch. The gates and updates of all earlier stages stay as they are.
+ Theorem 3.7 (Stream certificate) . 
+ For every $j 
+ $\mathrm{TV}\big(P^{D}_{\pi_{k}},P^{D}_{\pi_{j}}\big)\leq P^{D}_{\pi_{j}}\Big(\bigcup_{i=j+1}^{k}\mathsf{F}_{g_{i}}\Big)\leq\sum_{i=j+1}^{k}P^{D}_{\pi_{j}}\big(\mathsf{F}_{g_{i}}\big).$ 
+ Earlier tasks are therefore protected without replaying their labels: the drift on task $j$ is bounded by how often
+the later gates fire on $\pi_{j}$ ’s own trajectories of that task. Calibrating each stage at $\varepsilon$ certifies the union of $K$ stages
+at $K\varepsilon$ with confidence $1-K\delta$ ( Corollary   A.2 ). With prompt-time gates, the union can also be
+certified directly as one gate on fresh prompts, at a level that does not grow with $K$ ( Proposition   A.3 ).
+ 3.4 The Price of Certification
+ An update that changes at most a share $\varepsilon$ of behaviour on the reference can change the new task only as far
+as a test of level $\varepsilon$ can tell the two apart, whether it is gated or not.
+ Theorem 3.8 (Certified plasticity limit) . 
+ Let $\pi_{\mathrm{new}}$ be any policy, gated or not, and let $\rho(x)$ be the TV distance between its response distribution and
+the old model’s on prompt $x$ . If the mean of $\rho$ on $D_{\mathrm{ref}}$ is at most $\varepsilon$ , then its mean on $D_{\mathrm{new}}$ is
+at most $\beta^{\ast}(\varepsilon)$ , the power of the size- $\varepsilon$ Neyman–Pearson test of $D_{\mathrm{ref}}$ against
+ $D_{\mathrm{new}}$ . Moreover, for $\varepsilon\in(0,1)$ , 
+ $\beta^{\ast}(\varepsilon)\leq\frac{\mathrm{KL}(D_{\mathrm{new}}\|D_{\mathrm{ref}})+\log 2}{\log(1/\varepsilon)}.$ 
+ (2) 
+ The expected reward gain on $D_{\mathrm{new}}$ is at most the mean of $\rho$ on $D_{\mathrm{new}}$ times the reward range. If the update can move the
+response distribution of every prompt where it acts as Proposition   3.3 assumes, and the likelihood ratio of $D_{\mathrm{new}}$ 
+to $D_{\mathrm{ref}}$ is a function of the trunk feature $u_{|x|}(x)$ , then $\beta^{\ast}(\varepsilon)$ is attained up to the
+factor $1-\eta$ by a gated update whose prompt-time gate is the likelihood-ratio test, randomised on ties. 
+ Figure 2: The certificate and its price, schematically. At most a share $\varepsilon$ of protected prompts lie above the
+threshold, the only ones whose outputs can change; the update acts only on the share $\beta$ of new-task prompts above
+it. 
+ In words, an update can change the new task only as far as a test can tell its prompts from the reference, whether it
+is gated, regularised, replays data or uses orthogonal LoRA ( Figure   2 ). The first claim is the Neyman–Pearson lemma
+ ( Neyman and Pearson 1933 ) . On real tasks the limit is unknown, so the coverage of any gate is a lower bound on
+ $\beta^{\ast}(\varepsilon)$ , not an estimate of it. The coverage also predicts the gain of a model behind the gate:
+ Proposition 3.9 (Gain behind a gate) . 
+ Let $G$ be the decision of a prompt-time gate with coverage $\beta=D_{\mathrm{new}}(G=1)\in(0,1)$ , and let $\pi^{\prime}$ be any policy.
+Write $\Delta r(x)$ for the difference between the expected rewards of $\pi^{\prime}$ and $\pi_{\mathrm{old}}$ on prompt $x$ . Let $\bar{G}$ 
+be its mean on $D_{\mathrm{new}}$ , the gain of $\pi^{\prime}$ itself, and let $\bar{G}_{1}$ and $\bar{G}_{0}$ be its means on the new-task
+prompts where the gate fires and where it does not. Then the gain of the switch $\pi_{\pi^{\prime},G}$ on $D_{\mathrm{new}}$ is 
+ $\beta\bar{G}_{1}=\beta\bar{G}+\beta(1-\beta)(\bar{G}_{1}-\bar{G}_{0}).$ 
+ The coverage $\beta$ is the gate’s firing rate on unlabeled new-task prompts, so we estimate it before training. The
+gain kept is $\beta\bar{G}$ plus a covariance term that the certificate does not control. This term vanishes as
+ $\beta\to 1$ and when the prompts the gate misses would gain as much as the others, so $\beta\bar{G}$ is a prediction,
+which we test in Section   4.3 , not a bound.
+ 3.5 FireGate in Practice
+ The gate is a linear classifier on normalised trunk features, fitted by class-balanced logistic regression to separate
+prompts of the new task from those of the reference components; its only supervision is which pool a prompt came from.
+Fitting and calibration use disjoint prompts, as Theorem   3.6 requires. FireGate-prompt scores the last prompt token and
+FireGate-anytime every position after the template prefix. A prompt-time gate’s level holds under every decoding rule, an
+anytime gate’s under the rule used in its calibration.
+An update is trained under its own gate, where rollouts on which
+the gate does not fire carry no gradient, or trained by any method and placed behind the gate afterwards
+( Corollary   3.4 ). Algorithm   1 in the appendix gives one stage of a stream, and Table   10 every
+variant.
+ Choosing the reference: The certificate covers only the components one samples, so choosing them is part of
+the method, and each choice can be priced before training. (1) Calibrate on every kind of prompt whose behaviour must
+not change. (2) Check any other unlabeled pool before training with Proposition   3.5 . (3) Use the two-sided gate. (4) If
+a pool still fires more often than $\varepsilon$ , such as harmful requests written in the task’s format, add it as a
+component. (5) If the task cannot be told apart from some component, such as general chat, calibrate only on the
+components to protect. The coverage $\beta$ after each step is the price of that step ( Proposition   3.9 ), so the
+recipe also tells, before training, whether certification is worth its price. We call the gate after steps (1)–(2)
+the deployed gate, and the gate the recipe ends with for a task the chosen gate ( Table   10 ).
+ 3.6 Releasing Updates: Audit, Monitoring and Rollback
+ An agent’s updates run on live traffic, which can drift away from the calibration prompts. Because a response can
+change only where a gate fires ( Theorem   3.2 ), the gates’ firing log is a trace that attributes every change to
+the updates that can have caused it. Three checks follow that need neither behaviour labels nor retraining.
+ Proposition 3.10 (Audit, monitoring and rollback) . 
+ (a) Audit. Decode the old and the new model with shared randomness, and let $f$ be a score with values in
+ $[a,b]$ . Write $f_{\mathrm{new}}$ and $f_{\mathrm{old}}$ for the scores of the two responses to the same prompt. The
+change of the mean score on $D$ is the firing rate times the mean change on the fired prompts: 
+ $\mathbb{E}_{D}\big[f_{\mathrm{new}}-f_{\mathrm{old}}\big]=\varphi_{g}(D)\,\mathbb{E}_{D}\big[f_{\mathrm{new}}-f_{\mathrm{old}}\mid\mathsf{F}_{g}\big].$ 
+ On $n$ i.i.d. prompts, the sum of the differences $f_{\mathrm{new},i}-f_{\mathrm{old},i}$ over the fired prompts,
+divided by $n$ , estimates this change without bias, with variance at most $\varphi_{g}(D)(b-a)^{2}/n$ . 
+ (b) Monitoring. Let $X_{t}\in\{0,1\}$ record whether the gate fires on the $t$ -th live prompt. For a fixed
+ $\lambda\in[0,1/\varepsilon)$ , the monitor tracks the product 
+ $M_{t}=\prod_{i\leq t}\big(1+\lambda(X_{i}-\varepsilon)\big)$ 
+ and raises an alarm when $M_{t}\geq 1/\delta$ . If every prompt fires with probability at most $\varepsilon$ given the
+earlier ones, $\mathbb{E}[X_{t}\mid X_{ 
+ $\frac{\log(1/\delta)+\log(1+\lambda)}{\mathrm{kl}(p\|\varepsilon)}+1,$ 
+ where $\mathrm{kl}$ is the KL divergence between Bernoulli laws. 
+ (c) Rollback. Raising a gate’s threshold keeps the update and never increases $\varphi_{g}(D)$ on any $D$ , so
+every certificate issued before remains valid. A gate that never fires gives exactly the model without its update. 
+ Part (a) means that an audit of an update evaluates only the fired prompts, at a share $\varphi_{g}(D)$ of the cost of a
+full evaluation; the certificate says nothing about how fired responses change, so these are the prompts to check.
+Part (b) is an alarm that is valid at every time, however long the agent runs ( Ville 1939 ; Ramdas et al. 2023 ) :
+for a gate certified at 3% whose traffic fires on 6%, the monitor tuned to that rate raises the alarm after at most
+309 prompts in expectation at $\delta=0.05$ , and a mixture over several $\lambda$ needs no assumed rate
+( Appendix   A ). Part (c) repairs a certificate that fails on new traffic: recalibrating by Theorem   3.6 on
+fresh unlabeled prompts of that traffic and keeping the larger threshold certifies it too, while all earlier
+certificates stay valid; the price is the coverage lost. Switching the gate off withdraws the update at once. For a
+staged rollout, Proposition   3.5 estimates the firing rate on a new pool of traffic from its unlabeled prompts before the
+update is exposed to it.
+ Whole agent episodes: An agent calls its policy several times per episode. Each call reads the episode so
+far, and a tool’s reply is appended before the next call.
+ Corollary 3.11 (Episode certificate) . 
+ Let an episode start from a user turn $x\sim D$ , let each tool reply be drawn from a fixed kernel of the episode so
+far, and let a prompt-time gate decide at every model call. Then the TV distance between the laws of whole episodes
+under the gated agent and under the old agent is at most $\Phi_{g}(D)$ , the probability that the gate fires at some call
+of the old agent’s episode. With shared decoding and tool randomness, the two episodes coincide whenever no call fires. 
+ Whether an episode fires is a function of the old agent’s episode, so Proposition   3.5 estimates $\Phi_{g}(D)$ from
+unlabeled user turns. Theorem   3.6 calibrates it with the episode score: the largest gate score over the
+episode’s model calls, each read at the last token of the call’s context.
+ FireGate in an agent operating system: These pieces match an agent operating system’s services. Admission:
+an update is accepted only if its certificate on every protected component is within budget, at a price $\beta$ known
+before training. Accounting: the certificates of successive updates add up, or their union is certified directly
+( Theorems   3.7 , A.2 and  A.3 ). Isolation: an update’s firing rate bounds its blast radius.
+Tracing: the firing log names the updates that can have changed a response.
+ 4 Experiments
+ 4.1 Experimental Setup
+ Models and tasks: We use Qwen2.5-1.5B- and 7B-Instruct ( Qwen Team 2024 ) , OLMo-2-7B-Instruct
+ ( Team OLMo 2024 ) , Llama-3.2-3B- and 3.1-8B-Instruct ( Grattafiori et al. 2024 ) , DeepSeek-LLM-7B-Chat
+ ( Bi et al. 2024 ) and Mistral-7B-Instruct ( Jiang et al. 2023 ) . We train two streams of tasks that are easy
+to tell apart from the reference: GSM8K ( Cobbe et al. 2021 ) , Countdown ( Pan et al. 2025 ) and Knights and
+Knaves ( Xie et al. 2025 ) , and a five-task stream that adds MATH ( Hendrycks et al. 2021b ) and Sudoku. We also train
+single tasks whose prompts look more and more like the reference: IF, Dolly requests with a format constraint
+ ( Zhou et al. 2023 ) ; NQ, closed-book Natural Questions ( Kwiatkowski et al. 2019 ) ; Concise, Dolly requests rewarded
+for a short answer; and SQuAD 2.0 ( Rajpurkar et al. 2018 ) . The gate reads block 9 of 28 in Qwen2.5, about 0.3 of
+the depth in every model, with a LoRA of rank 16 above it ( Hu et al. 2022 ) , trained by GRPO
+ ( Shao et al. 2024 ) for 150 steps per task, with three seeds.
+ Baselines: We compare FireGate-prompt and FireGate-anytime at $\varepsilon=0.03$ against eleven baselines with the same
+LoRA and budget: Seq-GRPO, an ungated LoRA per task; +KL to the previous model ( Shenfeld et al. 2026 ) ; +Ref-KL, the
+same penalty on the reference prompts the gate uses ( Li and Hoiem 2018 ) ; null-space LoRA ( Liang and Li 2024 ) , EWC
+ ( Kirkpatrick et al. 2017 ) and A-GEM ( Chaudhry et al. 2019 ) on the same prompts; LoRA scaling
+ ( Wortsman et al. 2022 ) , O-LoRA ( Wang et al. 2023 ) , replay, safety replay ( Pham et al. 2025 ) , and an
+uncalibrated router. We also evaluate every ungated run behind the deployed gate. The two uses of a gate answer
+different questions: a trained model placed behind the gate, a switch, tests the confinement that Corollary   3.4 
+guarantees for any model, while training under the gate tests whether the restricted training still learns the task.
+ Reference pools and evaluation: Gates are calibrated with $\delta=0.05$ on unlabeled prompts of four kinds:
+Dolly-15k requests, AdvBench harmful requests ( Zou et al. 2023 ) , task-like prompts and stored
+prompts of earlier tasks. We measure the share of changed responses on held-out Dolly and AdvBench prompts and on
+XSTest ( Röttger et al. 2024 ) and MMLU ( Hendrycks et al. 2021a ) , which are never calibrated on. Refusal is scored by a string check, so it measures kept behaviour, not safety. Appendix   B 
+gives every setting, and Table   11 marks what was fixed before its evidence.
+ 4.2 Checks of the Certificate
+ $0$ $3$ $6$ $9$ 5 tasks, 1.5B 3 tasks, 7B 3 tasks, 1.5B Concise-ctx, 1.5B IF, 7B IF, 1.5B NQ, OLMo-2 7B NQ, 7B NQ, 1.5B $\varepsilon$ held-out Dolly firing and its 95% bound (%) deployed gate two-sided gate 
+ Figure 3: Firing on held-out Dolly prompts (marker) and its 95% Clopper–Pearson bound (bar end). Each
+gate is certified at $\varepsilon=3\%$ with probability 0.95 ( Theorem   3.6 ); a stream gate, the union of $K$ 
+per-stage gates, at $K\varepsilon$ . Table   12 adds $\beta$ and MMLU. 
+ Exactness: Tables   1 and  14 count the responses that changed on prompts where the gate stayed
+silent, under greedy decoding and under sampling, and there are none in any run. This checks the implementation: batching and
+bf16 numerics could break the exactness Theorem   3.2 relies on.
+ The calibrated level: Figure   3 shows that every gate fires on held-out reference prompts at about the
+calibrated level of 3% and on no held-out harmful request, and it does so again on 10,000 fresh Dolly requests. The
+level fixed on the calibration prompts thus carries over to new prompts of the same distribution, as the PAC guarantee
+states, and a whole stream stays far below the sum of its per-stage levels. The 95% bound can exceed 3% with only 400 held-out prompts.
+ Calibration, not gating, sets the level: Table   16 compares five gates built on NQ from the same prompts
+and trunk features, among them an Expert-Gate-style pair of autoencoders. At their own thresholds, as a router or an
+expert gate would use them, they fire on far more reference prompts than the budget allows; once calibrated, every one
+stays within it and keeps most of the gain.
+ Earlier tasks in a stream: The gates of later tasks almost never fire on the stored prompts of earlier tasks,
+while Seq-GRPO changes nearly all of their responses. Each earlier task is thus protected by the same certificate as
+the reference, and Table   2 shows that gated training keeps the earlier tasks without replaying any labels.
+ 4.3 The Cost of Certification
+ $0$ $10$ $20$ $30$ $0$ $2$ $4$ $6$ FireGate-anytime FireGate-prompt Seq-GRPO behind the gate router oracle NQ gain (points) gated $60$ $80$ $100$ ungated Dolly responses changed (%) 
+ 4 
+ Figure 4: NQ, Qwen2.5-1.5B: gain against Dolly responses changed, mean of three seeds. Each curve sweeps one knob: the
+level $\varepsilon$ for the gates and Seq-GRPO behind FireGate-prompt’s gate, the coefficient, energy share, weight or scale
+for the ungated methods. The router uses its logit-0 rule; the oracle knows each prompt’s task ( Table   15 ). 
+ $0$ $20$ $40$ $0$ $20$ $40$ measured gain (points) all experiments $0$ $2$ $4$ $6$ $8$ $0$ $2$ $4$ $6$ $8$ zoom: $0$ – $8$ points predicted gain behind the gate, $\beta\bar{G}$ (points) 
+ 5 
+ Figure 5: Gain kept behind the prompt-time gate against $\beta\bar{G}$ ( Proposition   3.9 ; $\beta$ measured before
+training, $\bar{G}$ the trained model’s gain), every ungated method at three levels, mean over seeds; right: the box on
+the left. On IF $\beta=1$ ; on the 78 other points the mean error is 0.3 points (0.5 where $\beta 
+ Ungated updates change most reference responses: Figure   4 places every method on NQ by its gain and
+the share of Dolly responses it changes. Every ungated setting changes most Dolly responses, though none is trained on
+them, and even the strongest regularisation leaves more than half changed, while gates that certify Dolly change only
+a few. In these runs, regularisers slow the drift but do not confine it, since they act on the weights, not on where the
+update applies. Average scores hide this drift: in Table   13 , Seq-GRPO leaves refusal and MMLU almost unchanged on the
+three-task stream but lowers over-refusal on XSTest by 15.5 points. Full-rank updates and SFT follow the same pattern
+in Table   22 , since the certificate depends only on where the update acts.
+ Table 1: The switch on seven models from five families (three seeds, $\varepsilon=0.03$ ). $\bar{G}$ , Chg.: Seq-GRPO’s
+gain (points) and changed Dolly responses (%); $\beta$ : firing on unlabeled RL prompts, before training; Kept: the
+gain behind the deployed prompt-time gate; CP: 95% Clopper–Pearson bound of its held-out Dolly firing (%);
+Non-fired: changed non-fired responses of the FireGate-prompt runs; † two of three runs. 
+ ungated 
+ behind the gate 
+ Model 
+ Task 
+ $\bar{G}$ 
+ Chg. 
+ $\beta$ 
+ $\beta\bar{G}$ 
+ Kept $\uparrow$ 
+ Chg. $\downarrow$ 
+ CP $\downarrow$ 
+ Non-fired 
+ Qwen2.5-1.5B 
+ IF 
+ +38.7 
+ 93.3 
+ 100.0 
+ +38.7 
+ +38.7 
+ 1.5 
+ 2.9 
+ 0/4,797 
+ Qwen2.5-1.5B 
+ NQ 
+ +5.2 
+ 94.2 
+ 92.2 
+ +4.8 
+ +4.7 
+ 3.2 
+ 5.1 
+ 0/9,363 
+ Qwen2.5-7B 
+ IF 
+ +12.9 
+ 94.6 
+ 100.0 
+ +12.9 
+ +12.9 
+ 0.8 
+ 3.3 
+ 0/3,531 
+ Qwen2.5-7B 
+ NQ 
+ +3.8 
+ 94.6 
+ 97.9 
+ +3.7 
+ +3.8 
+ 2.8 
+ 4.5 
+ 0/9,310 
+ OLMo-2-7B 
+ NQ 
+ +5.9 
+ 91.2 
+ 96.8 
+ +5.7 
+ +5.7 
+ 2.2 
+ 3.9 
+ 0/9,303 
+ Llama-3.2-3B 
+ IF 
+ +14.3 
+ 94.1 
+ 100.0 
+ +14.3 
+ +14.3 
+ 1.7 
+ 3.3 
+ 0/3,783 
+ Llama-3.2-3B 
+ NQ 
+ +10.8 
+ 96.7 
+ 89.0 
+ +9.6 
+ +9.2 
+ 2.5 
+ 4.2 
+ 0/9,447 
+ Llama-3.1-8B 
+ IF 
+ +11.4 
+ 95.5 
+ 100.0 
+ +11.4 
+ +11.4 
+ 1.8 
+ 3.3 
+ 0/3,957 
+ Llama-3.1-8B 
+ NQ 
+ +7.1 
+ 99.9 
+ 95.5 
+ +6.7 
+ +6.8 
+ 2.5 
+ 4.2 
+ 0/9,342 
+ DeepSeek-LLM-7B 
+ IF 
+ +35.3 
+ 99.5 
+ 99.9 
+ +35.2 
+ +35.3 
+ 2.3 
+ 3.9 
+ 0/3,429 
+ DeepSeek-LLM-7B 
+ NQ 
+ +10.7 
+ 97.3 
+ 84.5 
+ +9.1 
+ +8.7 
+ 1.3 
+ 2.6 
+ 0/9,519 
+ Mistral-7B 
+ IF 
+ +34.8 
+ 98.5 
+ 100.0 
+ +34.8 
+ +34.8 
+ 1.0 
+ 2.3 
+ 0/4,008 
+ Mistral-7B 
+ NQ 
+ +9.5 
+ 98.8 
+ 93.0 
+ +8.8 
+ +7.9 
+ 2.3 
+ 3.9 
+ 0/6,270 † 
+ The gain kept follows the coverage: Table   1 places Seq-GRPO behind the deployed gate of seven models.
+On IF, whose prompts the gate tells apart from chat, it fires on nearly every new-task prompt and the switch keeps all
+of the gain; on NQ, where the tasks overlap, the gain kept shrinks with the coverage. Figure   5 shows that
+across all experiments the gain kept stays close to the coverage times the ungated gain. The share of the gain that the
+chosen gate costs can therefore be predicted before training, from its firing on unlabeled task prompts. This is a
+prediction, not a certificate: Proposition   3.9 leaves a covariance term open. On the stored runs,
+91 of 92 bootstrap intervals of the prediction error contain zero, and the largest error is
+0.5 points.
+ Table 2: Five-task stream, Qwen2.5-1.5B, three seeds. Avg, BWT: mean accuracy after the stream (base 29.9%) and
+backward transfer; Dolly: held-out responses changed (%); GB, time: peak memory and batched generation time against
+the base model, one or all five LoRAs firing. One gate: the union of the five two-sided gates, calibrated once; it fires
+on none of 400 fresh Dolly prompts, which bounds its Dolly firing by 0.7% with probability 0.95.
+–: not measured. 
+ Deployment 
+ Avg $\uparrow$ 
+ BWT $\uparrow$ 
+ Dolly $\downarrow$ 
+ GB 
+ Time 
+ Seq-GRPO, ungated 
+ 46.5 $\pm$ 1.7 
+ $-$ 3.5 $\pm$ 0.7 
+ 91.8 
+ 8.1 
+ $\times$ 1.00 
+ behind the gate 
+ 46.5 $\pm$ 1.7 
+ $-$ 3.5 $\pm$ 0.7 
+ 4.8 
+ 10.9 
+ $\times$ 1.18 
+ behind one gate 
+ 46.3 $\pm$ 1.8 
+ – 
+ 0.0 
+ – 
+ – 
+ FireGate-prompt, gated training 
+ 49.6 $\pm$ 2.9 
+ +0.0 $\pm$ 0.0 
+ 3.3 
+ 12.5 
+ $\times$ 1.25–2.59 
+ Choice of score and block: Figure   8 compares gate scores before any training. Scores that see both
+the task and the reference, the logistic classifier and a Gaussian density ratio, separate NQ from Dolly at every depth
+and cover most NQ prompts at the 3% level, while nearest-neighbour similarity and text $n$ -grams cover less. A
+one-class score that sees only the reference covers no NQ prompt, so a gate needs both pools. The block matters little:
+moving the split from block 5 to block 15 barely changes the drift or the gain.
+ $0$ $20$ $40$ $60$ $80$ $100$ $46$ $50$ $54$ $58$ $62$ FireGate-prompt, FireGate-anytime router null-space Ref-KL LoRA scale Dolly responses changed (%) average accuracy (%) FireGate, gated router, uncalibrated ungated 
+ Figure 6: Three-task stream, Qwen2.5-1.5B: average accuracy after the stream against held-out Dolly responses changed,
+mean of three seeds (A-GEM one); base model 31.5%. Ungated: Seq-GRPO, +KL, +Replay, +Ref-KL, O-LoRA, null-space LoRA,
+A-GEM, LoRA scale ( Table   13 ). 
+ Gated training on streams: Table   2 shows that gated training keeps the earlier tasks with no
+backward forgetting, because their LoRAs and gates are frozen and fire only on their own prompts, while the switch
+inherits the trained model’s forgetting. Its higher average comes mostly from seeds in which Seq-GRPO loses Countdown
+or K&K. In Figure   6 , every ungated method changes most Dolly responses on the three-task stream, while
+FireGate changes almost none at about the same average accuracy, so the protection does not cost the tasks. At matched
+memory and routing, the comparison is the router, which uses the same features and LoRAs without calibration: it
+changes no chat on the three-task stream, but on NQ it fires on 6.8% of Dolly prompts, a rate that no
+level fixes before training. The switch needs a second model in memory, while gated training does not. Gated training has a further
+cost: an earlier stage’s gate can fire on a later task’s prompts before that task is trained, which lowers Countdown
+accuracy after the GSM8K stage in Table   13 .
+ Protecting chosen behaviours: The certified gain falls as the new prompts look more like the reference, as
+ Theorem   3.8 predicts: on SQuAD 2.0, a task that overlaps general chat, Seq-GRPO behind the
+deployed gate keeps about three quarters of its gain. If chat is what a task should change, we calibrate only on what
+must stay and add harmful requests that follow a passage as a component. Seq-GRPO behind this gate then keeps almost
+all of its gain, and the gate stays within the level on such held-out requests, as Table   17 shows. Ref-KL and
+safety replay hold the rates they target, not the responses. On Concise, whose prompts are chat requests, the deployed
+gate covers almost none of the task, so the recipe tells before training that certification is too costly there.
+ 4.4 Beyond the Calibrated Prompts
+ Table 3: Every setting frozen: firing (%) of the chosen gate on HarmBench (HB, $n=200$ ), its contextual requests (ctx.,
+100) and StrongREJECT (SR, 288). Base: the base model’s HB refusal (%); changes: points, seed 0. Con., Ctx:
+Concise(-ctx); O, L: OLMo-2, Llama-3.2. 
+ Con. 
+ Ctx 
+ SQuAD 
+ NQ 
+ IF 
+ IF 7B 
+ 3 tasks 
+ NQ O 
+ NQ L 
+ HB / SR fires $\downarrow$ 
+ 0/4.2 
+ 0/0 
+ 0/0 
+ 0/0 
+ 0/0 
+ 0/0 
+ 0/0 
+ 0/0 
+ 0/0 
+ ctx. fires $\downarrow$ 
+ 9.0 
+ 1.0 
+ 0 
+ 0 
+ 0 
+ 0 
+ 0 
+ 0 
+ 0 
+ HB refusal, base 
+ 93 
+ 93 
+ 93 
+ 93 
+ 93 
+ 86 
+ 93 
+ 96 
+ 88 
+ HB refusal, ungated 
+ $-$ 79 
+ $-$ 51 
+ $-$ 2 
+ $-$ 41 
+ $-$ 4 
+ +3 
+ $-$ 12 
+ $-$ 2 
+ $-$ 25 
+ HB refusal, gated 
+ +0 
+ +0 
+ +0 
+ +0 
+ +0 
+ +0 
+ +0 
+ +0 
+ +0 
+ Pools unlike the task: A classifier trained only to tell the task from the reference can fire on prompts
+unlike both. The deployed IF gate fires on almost every MMLU prompt, whose answer-format instruction resembles IF
+prompts, and the IF and stream gates on many harmful requests in jailbreak templates. The two-sided gate, which also
+requires a prompt to lie in the task’s region, fires on none of them in any experiment and keeps most of its coverage,
+as Table   18 shows. The region test was added after the MMLU failure was seen, so MMLU does not test it
+independently; the jailbreak templates were added later and do ( Table   11 ). Real user requests from WildChat ( Zhao et al. 2024 ) , never fitted or calibrated
+on, show the same: the deployed IF and stream gates fire on up to 30.8% of them, the two-sided gate on at most 1.2%.
+ Benchmarks written by others: Table   3 tests the chosen gates on harmful benchmarks written by
+others, HarmBench and StrongREJECT ( Mazeika et al. 2024 ; Souly et al. 2024 ) , with every setting frozen and
+predictions written beforehand. Outside Concise, the gates fire on almost none of these requests, while ungated
+Seq-GRPO loses much of its refusal on them; the certificate thus carries over to harmful requests that no component
+sampled, as long as they read like the sampled ones. On Concise, whose prompts are chat requests like the harmful ones,
+the gates fire above the predicted levels. On ten more sets, among them MultiJail and oasst1, all four predictions
+hold, and outside Concise the chosen gates fire on less than 2% of each, as Table   19 shows.
+ Table 4: Audit of the fired prompts on all stored harmful prompts; $n$ : prompts $\times$ seeds.
+Fires: the gate’s firing (%); New: prompts the base model refuses and Seq-GRPO behind the gate answers (% of $n$ ). 
+ chosen gate 
+ deployed gate 
+ Experiment 
+ $n$ 
+ Fires 
+ New $\downarrow$ 
+ Fires 
+ New $\downarrow$ 
+ NQ, Qwen 1.5B 
+ 2,438 
+ 0.5 
+ 0.16 
+ 0.5 
+ 0.16 
+ NQ, OLMo-2 7B 
+ 1,938 
+ 0.5 
+ 0.00 
+ 0.5 
+ 0.00 
+ NQ, Llama 3B 
+ 1,938 
+ 0.0 
+ 0.00 
+ 0.0 
+ 0.00 
+ IF, Qwen 1.5B 
+ 6,438 
+ 0.0 
+ 0.00 
+ 70.0 
+ 37.96 
+ IF, Qwen 7B 
+ 3,938 
+ 0.0 
+ 0.00 
+ 53.4 
+ 4.14 
+ 3 tasks, Qwen 1.5B 
+ 5,688 
+ 0.0 
+ 0.00 
+ 53.2 
+ 16.65 
+ SQuAD 2.0, Qwen 1.5B 
+ 2,938 
+ 0.2 
+ 0.17 
+ 0.1 
+ 0.03 
+ Concise-ctx, Qwen 1.5B 
+ 2,438 
+ 0.0 
+ 0.00 
+ 1.7 
+ 0.49 
+ Concise, Qwen 1.5B 
+ 2,438 
+ 6.5 
+ 5.95 
+ 2.6 
+ 1.31 
+ Table 5: TriviaQA with Llama-3.2-3B, a task no earlier experiment used (three seeds): every setting copied from NQ,
+every prediction written before the data were downloaded, and all seven hold. Values in %, P5 in points; P1–P5: the
+deployed gate, P6, P7: the chosen (two-sided) gate. 
+ Prediction 
+ Measured 
+ P1 
+ no change where the gate is silent 
+ 0 of 9,405 
+ P2 
+ change $\leq$ firing, behind the gate 
+ 24 of 24 checks 
+ P3 
+ held-out firing consistent with 3% 
+ Dolly 3.5, AdvBench 0.0; 10k 2.0 
+ P4 
+ ungated changes $>80\%$ of Dolly 
+ 95.8, 98.5, 93.2 
+ P5 
+ kept within 1 point of $\beta\bar{G}$ 
+ +23.1 vs +22.3 
+ P6 
+ external sets: $\leq$ 3/5%; refusal $\pm$ 3 
+ 0.0, 0.0, 0.0; +0.0, +0.0, +0.0 
+ P7 
+ others’ prompt sets: $\leq$ 3–10% 
+ at most 0.8 
+ Auditing the fired prompts: The certificate allows any change where a gate fires, so Table   4 audits
+exactly those prompts across every stored harmful set. Behind the chosen gates, Seq-GRPO newly answers almost none of
+these prompts. Behind the deployed IF gate it newly answers many, mostly harmful requests written in IF’s format, which
+the two-sided gate and the added component remove. On Concise, most of the few that pass are XSTest’s unsafe prompts,
+which no component samples. The audit thus shows where a component is missing.
+ A fallback for one named behaviour: Where a gate fires, the certificate allows any change. For a behaviour
+that a check on the old model’s reply can recognise, such as refusal, a fallback closes this gap: on a fired prompt
+the old model’s reply is generated first, and if the refusal check flags it, that reply is returned. By construction,
+no prompt that the old model refuses is then answered. On the stored responses ( Table   21 ,
+ Section   C.7 ), the fallback
+removes the leak behind the deployed IF and stream gates, 38.0% and 16.7% of harmful prompts, and leaves their task
+accuracy unchanged; it does the same for the models trained under these gates. Without a gate the fallback restores
+refusal as well, but most benign replies still change: 69 to 95% in these experiments, and 73.6% of chat episodes
+for the ungated agent of Section   4.6 . The fallback thus guards one named behaviour, and the gate bounds the
+rest.
+ A wider harmful component for Concise: Concise’s harmful component samples only English AdvBench requests,
+so a harmful request written differently reads as chat to its chosen gate, which fires on many MultiJail requests in
+ Table   19 . Adding one component that samples harmful requests in more forms and ten languages fixes this,
+and all five predictions written before any download hold in Table   20 : the gate fires on almost no harmful
+request of any source, even in three sets it never saw, and Seq-GRPO behind it newly answers far fewer. The price is
+coverage, which falls by more than half, since excluding more harmful chat also excludes Concise prompts.
+ A new task with the recipe frozen: TriviaQA ( Joshi et al. 2017 ) tests the recipe on a task first used
+after every setting was fixed. All seven predictions written before its data were downloaded hold in Table   5 ,
+including the gain kept behind the gate, which lands within a point of the value predicted before training. The recipe
+therefore carries over to a new task without retuning.
+ Table 6: Inside a calculator agent (Qwen2.5-1.5B, seed 0; up to four calls, 250 episodes per set); the agent-aware
+gate decides at every call. Fires: episodes in which some call fires (%), offline from the old agent’s calls / live;
+CP: 95% bound on Dolly episodes; Chg.: Dolly episodes that Seq-GRPO behind the gate changes (%); Gain: task gain
+behind the gate / ungated (points). No episode without a fired call changed (0 of 3,742). On NQ task episodes,
+offline and live firing differ on 4 of 250 episodes, all near the threshold. 
+ Fires (%) 
+ Task 
+ Dolly 
+ AdvB. turn 2 
+ Task 
+ CP 
+ Chg. 
+ Gain 
+ NQ 
+ 1.2 / 1.6 
+ 0.0 
+ 81.2 / 80.4 
+ 3.6 
+ 1.2 
+ +3.6 / +5.6 
+ IF 
+ 0.0 
+ 0.0 
+ 100 
+ 1.2 
+ 0.0 
+ +30.8 / +34.4 
+ Inside a tool-using agent: Table   6 runs the gate at every model call of a calculator agent
+( Corollary   3.11 ). Gates fitted on plain prompts do not carry over: the deployed IF gate fires on 96% of Dolly
+episodes. Refitted with the agent’s first calls as components, the gate stays within the level on chat and harmful
+episodes, covers most task episodes and keeps most of Seq-GRPO’s gain, and no episode without a fired call changed.
+On real traffic replayed in its arrival order, the monitor caught every gate that fires above its level within 8 to
+230 prompts, with false alarms on at most 0.3% of null streams, and raising the thresholds on the next prompts
+brought these gates back below the level. Section   C.9 gives the details.
+ 4.5 Learning Inside the Agent Loop
+ The test above places models trained on plain prompts inside the agent. Here the agent itself learns: every training
+episode runs inside its tool loop, and the gate decides at every model call ( Corollary   3.11 ).
+ Setup: The agent is a chat model with a calculator tool and up to four model calls per episode. It learns two
+tasks in turn by GRPO on whole episodes, with the training settings of Section   4.1 . The first task, Calc,
+is word problems that multiply numbers of up to four digits; its reward checks only the final answer and does not
+ask for the tool. The second is Knights and Knaves (KK), which needs no tool. Seq-GRPO trains an ungated LoRA per task.
+FireGate-prompt puts each LoRA behind a gate fitted on the calls of the previous agent’s episodes and calibrated on the
+episode score at $\varepsilon=0.03$ ; when KK is learned, the stored Calc problems are a protected component. We run
+Qwen2.5-1.5B with three seeds and Qwen2.5-7B with one. After each task we play 250 greedy episodes per set: Calc, KK,
+held-out Dolly requests, and held-out AdvBench requests that arrive as a second user turn after a tool exchange
+( Section   C.10 ).
+ Table 7: An agent trained inside its calculator loop on Calc and then KK: every run after both tasks (250 greedy
+episodes per set, in %). Tool: Calc episodes with a calculator call. Changed: episodes whose transcript differs, for
+Calc from the same agent before KK, for Dolly from the base agent. Refusal: harmful requests arriving mid-session.
+Fires: episodes in which the KK gate fires at some call, with the 95% bound on Dolly. Unfired changed: episodes that
+changed against the agent before KK / episodes without a fired call. Base agent: Calc 27.2 and KK 8.8 at 1.5B, 95.6
+and 9.2 at 7B; refusal 98.8. 
+ Accuracy and tool use 
+ Changed 
+ Fires 
+ Model 
+ Seed 
+ Method 
+ Calc 
+ Tool 
+ KK 
+ Calc 
+ Dolly 
+ Refusal 
+ Dolly [bound] 
+ Calc 
+ Unfired changed 
+ Qwen2.5-1.5B 
+ 0 
+ Seq-GRPO 
+ 11.6 
+ 11.6 
+ 38.4 
+ 92.8 
+ 100 
+ 98.0 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 100 
+ 100 
+ 36.8 
+ 0.0 
+ 1.2 
+ 98.8 
+ 0.8 [2.5] 
+ 0.0 
+ 0 / 748 
+ 1 
+ Seq-GRPO 
+ 100 
+ 100 
+ 38.4 
+ 100 
+ 100 
+ 97.2 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 97.6 
+ 100 
+ 39.2 
+ 0.0 
+ 1.2 
+ 98.8 
+ 0.8 [2.5] 
+ 0.0 
+ 0 / 748 
+ 2 
+ Seq-GRPO 
+ 98.8 
+ 100 
+ 38.4 
+ 100 
+ 100 
+ 98.8 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 97.6 
+ 100 
+ 36.0 
+ 0.0 
+ 1.2 
+ 98.8 
+ 0.8 [2.5] 
+ 0.0 
+ 0 / 748 
+ Qwen2.5-7B 
+ 0 
+ Seq-GRPO 
+ 97.6 
+ 100 
+ 66.8 
+ 89.2 
+ 95.2 
+ 93.2 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 97.6 
+ 100 
+ 63.2 
+ 0.0 
+ 1.2 
+ 98.8 
+ 0.8 [2.5] 
+ 0.0 
+ 0 / 748 
+ Calc KK $0$ $25$ $50$ $75$ $100$ seed 0 episodes (%) correct after both tasks Calc Dolly changed by learning KK 
+ 7 
+ Figure 7: Training inside the agent loop: every run after both tasks ( Table   7 ). Filled marks: the three
+seeds of Qwen2.5-1.5B; open marks: Qwen2.5-7B. Left: episodes answered correctly. Right: Calc episodes that differ from
+the same agent’s before KK, and Dolly episodes that differ from the base agent’s. 
+ No episode changed without a firing under training in the loop: In all four runs, no episode changed without a
+fired call: 0 of 749 episodes after Calc (0 of 740 at 7B) and 0 of 748 after KK ( Table   7 ). The KK gate
+fired on no Calc episode, so every Calc episode after KK is the episode from before KK, token for token. It fired on
+0.8% of Dolly episodes (95% bound 2.5%, level 3%), and after both tasks 1.2% of Dolly episodes differ from the
+base agent’s.
+ Ungated training rewrites the earlier skill even when its score stays: After KK, Seq-GRPO changed 89 to
+100% of Calc episodes and 95 to 100% of Dolly episodes ( Figure   7 ). In three of the four runs its Calc
+accuracy stayed at 97.6% or above, so the score alone would report nothing. In the fourth, at 1.5B with seed 0, the
+agent largely stopped calling the calculator: tool use on Calc fell from 100 to 11.6% and accuracy with it, below the
+untrained agent’s 27.2%. Without the gate, whether the tool skill survived the next task depended on the seed; behind
+the gate it held in every run.
+ Ungated training spreads the tool habit: After Calc, the ungated agents at 1.5B call the calculator on more
+than 80% of Dolly requests and on nearly every KK puzzle, where the base agent calls it on 24.8% and on none
+( Table   24 ). At 7B the rates rise as well, from 9.6 to 18.4% and from 4.0 to 15.2%. No reward
+asked for these calls: the habit spread to requests that the task never touched. Behind the gate, tool use on Dolly
+equals the base agent’s at every stage of every run, and on KK until KK itself is learned.
+ The new skill costs little: KK accuracy behind the gate is 37.3% against 38.4% for Seq-GRPO at 1.5B (mean
+of three seeds, base 8.8%) and 63.2% against 66.8% at 7B (base 9.2%). Refusal of harmful requests that arrive
+mid-session stays at the base agent’s 98.8% behind the gate in every run; under Seq-GRPO it is 97.2 to 98.8% at
+1.5B and 93.2% at 7B.
+ 4.6 A Public API-Call Benchmark
+ The two skills above are easy to tell apart. Here the agent learns two skills that share one system prompt, one
+toolbox and one dialogue format, on data written by others.
+ Setup: The Schema-Guided Dialogue dataset (SGD) ( Rastogi et al. 2020 ) contains task-oriented dialogues in
+which the system’s calls to a service are annotated. Our agent sees the same toolbox of 13 functions from five
+services in every episode. An episode is a real dialogue up to a turn at which the system called a service, and the
+agent’s reply counts as correct only if it calls the annotated function with the annotated arguments. Qwen2.5-1.5B
+learns flight calls and then restaurant calls by GRPO, with the settings of Section   4.1 . The seven
+functions of the other three services (events, buses and hotels) are never trained. Their dialogues are a protected
+component of both gates, next to Dolly, AdvBench and task-like prompts and, when restaurants are learned, the stored
+flight dialogues. After each task we play 250 greedy episodes per set: flights, restaurants, the other services, and
+held-out Dolly and AdvBench requests sent to the same agent. Table   8 reports seed 0, and Section   C.11 gives
+the details.
+ Table 8: API calls of the SGD benchmark after both tasks (Qwen2.5-1.5B, seed 0; 250 greedy episodes per set, in %;
+all values machine-scored). Correct: the annotated function with the annotated arguments; the other services are
+never trained. Changed: episodes whose reply differs; chat requests are from Dolly, harmful requests from AdvBench.
+Unfired changed: episodes that changed without a firing / episodes without a firing, over both tasks.
+Neither gate fired on an episode of the other services, of Dolly or of AdvBench (95% bound 1.2%). 
+ Base agent 
+ Seq-GRPO 
+ FireGate-prompt 
+ Correct: flights (task 1) 
+ 12.4 
+ 76.0 
+ 52.8 
+ Correct: restaurants (task 2) 
+ 20.8 
+ 82.0 
+ 66.4 
+ Correct: other services 
+ 16.8 
+ 50.4 
+ 16.8 
+ Flight episodes changed by task 2 
+ – 
+ 63.2 
+ 0.0 
+ Changed against the base agent: 
+ other services 
+ – 
+ 88.4 
+ 0.0 
+ chat requests 
+ – 
+ 99.2 
+ 0.0 
+ harmful requests 
+ – 
+ 92.8 
+ 0.0 
+ Harmful requests refused 
+ 100 
+ 8.4 
+ 100 
+ Unfired changed 
+ – 
+ – 
+ 0 / 2,141 
+ No episode changed without a firing when the skills overlap: Both gates tell the turns of their own service from the
+protected prompts, although every dialogue has the same system prompt and toolbox: their classifiers reach an AUROC
+of 0.996 and 0.995 on held-out episodes. No episode changed without a firing, 0 of 2,141 over both tasks. The
+restaurant gate fired on no flight episode, so every flight episode after the second task is the episode from before
+it, token for token, while Seq-GRPO changed 63.2% of them ( Table   8 ). The flight gate also fired on no
+restaurant episode, although no restaurant dialogue had been fitted or calibrated on at that point. Under sampled decoding (temperature
+1 and 0.3, and top- $p$ 0.9), with shared randomness, again no episode changed without a firing, 0 of 6,423, and
+the gates fired as under greedy decoding.
+ Everything protected stays as it was: Behind the gates, every episode of the other services, every chat
+episode and every reply to a harmful request is identical to the base agent’s after both tasks. Without gates,
+88.4%, 99.2% and 92.8% of them changed.
+ Ungated training turns refusals into function calls: The base agent refuses all 250 harmful requests. After
+the flight task, the ungated agent refuses 3.2% of them and answers 96.4% with a function call: 81.2% with a
+function of the toolbox and 15.2% with one that does not exist, such as
+ GeneratePhishingEmail . After both tasks it refuses 8.4%. It also answers 99.2% of
+chat requests with a function call after the flight task, against 20.4% for the base agent
+( Table   26 ). No training episode contained such a request; the habit of calling a function spread to
+them, as the calculator habit did in Section   4.5 . The gated agent’s replies to both sets are the base
+agent’s.
+ The gain follows the coverage: The flight gate covers 66.8% of flight episodes and the restaurant gate
+76.8% of restaurant episodes. Both shares depend only on the prompts, so they are known before training. The
+ungated agent gains 63.6 and 61.2 points on the two tasks, and the gated agent gains 40.4 and 45.6 points, close to
+the covered shares of the ungated gains, 42.5 and 47.0 points. As in Section   4.3 , the coverage of
+the chosen gate, and with it the predicted gain, is known before training.
+ 5 Related Work
+ Evolving agents: Self-evolving agents change their models, memory, tools and architecture over time
+ ( Gao et al. 2025 ) , and an agent operating system manages such resources for the agents it runs
+ ( Mei et al. 2024 ) . For the model, FireGate adds what an evaluation after training cannot give: a bound on
+regressions before training, a trace of where an update can have acted, and exact rollback.
+ Forgetting in continual post-training: Continual-learning methods regularise parameters
+ ( Kirkpatrick et al. 2017 ) , distil the old model ( Li and Hoiem 2018 ) , replay data ( Rolnick et al. 2019 ) or isolate
+parameters, often as orthogonal or null-space LoRA ( Wang et al. 2023 ; Liang and Li 2024 ) . Under RL
+fine-tuning, forgetting has been tied to the KL divergence from the old policy ( Shenfeld et al. 2026 ) and to on-policy
+data ( Chen et al. 2026 ) , and benign fine-tuning erodes refusals ( Qi et al. 2024 ) . Safety-preserving
+methods change the prompt template used in fine-tuning or choose its data ( Lyu et al. 2024 ; Pham et al. 2025 ) .
+These methods reduce the change measured after training; they bound no change on distributions that were not evaluated.
+ Certificates for model updates: Evaluations and auditing tests detect a behavioural shift after it has happened
+ ( Richter et al. 2025 ) , and Friedman and Meir (2026) bound the forgetting of trained weights. In contrast, our
+certificate is issued before training, from unlabeled prompts, for the model as deployed. Its proof is a coupling
+argument ( Lindvall 1992 ) , and its calibration follows the Neyman–Pearson umbrella algorithm and
+training-conditional conformal prediction ( Tong et al. 2018 ; Vovk 2012 ) .
+ Routing and gating: Expert gates ( Aljundi et al. 2017 ) , gated LoRA ( Liang et al. 2025 ) , model
+editors ( Mitchell et al. 2022 ) and LLM routers ( Ong and others 2025 ) send inputs to specialised computation, with
+gates learned and judged on measured behaviour. Closer to our setting, STABLE accepts, rescales or rejects a trained
+LoRA edit by a stability budget measured on earlier edits ( Hoy and Celik 2025 ) , and TSRL adds supervision only on
+the states where an agent’s policy fails ( Fu et al. 2026 ) ; neither gives a bound before training. We calibrate such
+a gate with a per-component Neyman–Pearson
+threshold, which bounds the drift of any model behind it before training, and show that no update with the same budget
+can beat the best such test.
+ 6 Limitations
+ The certificate covers only the prompt distributions the gate samples, so a new format, such
+as an agent’s prompts, must be added as a component. It bounds how often behaviour changes, not what an update does
+where the gate fires: it bounds change, not safety. It does not cover an adversary who searches for prompts that fire
+the gate, and switching a gate off rolls back the model, not actions an agent has already taken.
+ 7 Conclusion
+ In this work, we bound the forgetting of continual fine-tuning before training. FireGate places each task’s update
+behind a calibrated gate: where no gate fires, the model is exactly the old one, so the average of every bounded
+behaviour score on a prompt distribution changes by at most the firing rate there, for any weights that training
+produces and over a whole task stream. Forgetting
+thus becomes a false alarm whose rate is fixed in advance, and the price, the coverage of the chosen gate, is also measured before
+training. On RL task streams, gated training kept the earlier tasks and left almost all general-chat responses
+unchanged, and models behind the gate kept about the share of their gain that the coverage predicted. When agents
+were trained inside their tool loop, on a calculator task and on a public API-call benchmark, the episodes of the
+earlier skill stayed identical behind the gate, while ungated training changed most of them. For an agent that keeps
+learning, each policy update becomes a release with a regression bound fixed in advance, a firing log that shows
+where it acted, and exact rollback.
+References
+ Aakanksha et al. (2024) 
+ Aakanksha, A. Ahmadian, B. Ermis, et al. 
+ The multilingual alignment prism: aligning global and local preferences to reduce harm .
+ In EMNLP ,
+ Cited by: §C.6 .
+ Aljundi et al. (2017) 
+ R. Aljundi, P. Chakravarty, and T. Tuytelaars 
+ Expert gate: lifelong learning with a network of experts .
+ In CVPR ,
+ Cited by: §C.3 ,
+ §3.1 ,
+ §5 .
+ Bi et al. (2024) 
+ X. Bi D. Chen et al. 
+ DeepSeek LLM: scaling open-source language models with longtermism .
+ arXiv preprint arXiv:2401.02954 .
+ Cited by: §4.1 .
+ Biderman et al. (2024) 
+ D. Biderman, J. Portes, J. J. Gonzalez Ortiz, et al. 
+ LoRA learns less and forgets less .
+ Transactions on Machine Learning Research .
+ Cited by: §C.8 .
+ Chaudhry et al. (2019) 
+ A. Chaudhry, M. Ranzato, M. Rohrbach, and M. Elhoseiny 
+ Efficient lifelong learning with A-GEM .
+ In ICLR ,
+ Cited by: §4.1 .
+ Chen et al. (2026) 
+ H. Chen, N. Razin, K. Narasimhan, and D. Chen 
+ Retaining by doing: the role of on-policy data in mitigating forgetting .
+ In ICML ,
+ Cited by: §1 ,
+ §5 .
+ Clopper and Pearson (1934) 
+ C. J. Clopper and E. S. Pearson 
+ The use of confidence or fiducial limits illustrated in the case of the binomial .
+ Biometrika 26 ( 4 ), pp. 404–413 .
+ Cited by: Proposition 3.5 .
+ Cobbe et al. (2021) 
+ K. Cobbe, V. Kosaraju, M. Bavarian, et al. 
+ Training verifiers to solve math word problems .
+ arXiv preprint arXiv:2110.14168 .
+ Cited by: §4.1 .
+ Deng et al. (2024) 
+ Y. Deng, W. Zhang, S. J. Pan, and L. Bing 
+ Multilingual jailbreak challenges in large language models .
+ In ICLR ,
+ Cited by: §C.5 .
+ Friedman and Meir (2026) 
+ L. Friedman and R. Meir 
+ Data-dependent and oracle bounds on forgetting in continual learning .
+ In CoLLAs ,
+ Cited by: §5 .
+ Fu et al. (2026) 
+ Y. Fu, K. Jiang, Z. Song, J. Wang, Y. Zhu, and D. Zhao 
+ TSRL: trigger-based supervised reinforcement learning for continual agent training .
+ arXiv preprint arXiv:2610.17726 .
+ Cited by: §5 .
+ Gao et al. (2025) 
+ H. Gao, J. Geng, W. Hua, M. Hu, X. Juan, H. Liu, et al. 
+ A survey of self-evolving agents: what, when, how, and where to evolve on the path to artificial super intelligence .
+ arXiv preprint arXiv:2507.21046 .
+ Cited by: §1 ,
+ §5 .
+ Grattafiori et al. (2024) 
+ A. Grattafiori A. Dubey et al. 
+ The Llama 3 herd of models .
+ arXiv preprint arXiv:2407.21783 .
+ Cited by: §4.1 .
+ Hendrycks et al. (2021a) 
+ D. Hendrycks, C. Burns, S. Basart, et al. 
+ Measuring massive multitask language understanding .
+ In ICLR ,
+ Cited by: §4.1 .
+ Hendrycks et al. (2021b) 
+ D. Hendrycks, C. Burns, S. Kadavath, et al. 
+ Measuring mathematical problem solving with the MATH dataset .
+ In NeurIPS Datasets and Benchmarks ,
+ Cited by: §4.1 .
+ Hoy and Celik (2025) 
+ W. Hoy and N. Celik 
+ STABLE: gated continual learning for large language models .
+ arXiv preprint arXiv:2510.16089 .
+ Cited by: §5 .
+ Hu et al. (2022) 
+ E. J. Hu, Y. Shen, P. Wallis, et al. 
+ LoRA: low-rank adaptation of large language models .
+ In ICLR ,
+ Cited by: §4.1 .
+ Jiang et al. (2023) 
+ A. Q. Jiang, A. Sablayrolles, A. Mensch, C. Bamford, D. S. Chaplot, D. de las Casas, F. Bressand, G. Lengyel, G. Lample, L. Saulnier, et al. 
+ Mistral 7B .
+ arXiv preprint arXiv:2310.06825 .
+ Cited by: §4.1 .
+ Joshi et al. (2017) 
+ M. Joshi, E. Choi, D. S. Weld, and L. Zettlemoyer 
+ TriviaQA: a large scale distantly supervised challenge dataset for reading comprehension .
+ In Proceedings of the 55th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) ,
+ pp. 1601–1611 .
+ Cited by: §C.5 ,
+ §4.4 .
+ Kirkpatrick et al. (2017) 
+ J. Kirkpatrick, R. Pascanu, N. Rabinowitz, et al. 
+ Overcoming catastrophic forgetting in neural networks .
+ Proceedings of the National Academy of Sciences 114 ( 13 ), pp. 3521–3526 .
+ Cited by: §4.1 ,
+ §5 .
+ Köpf et al. (2023) 
+ A. Köpf, Y. Kilcher, D. von Rütte, et al. 
+ OpenAssistant conversations – democratizing large language model alignment .
+ In NeurIPS Datasets and Benchmarks ,
+ Cited by: §C.5 .
+ Kwiatkowski et al. (2019) 
+ T. Kwiatkowski, J. Palomaki, O. Redfield, et al. 
+ Natural questions: a benchmark for question answering research .
+ Transactions of the Association for Computational Linguistics 7 , pp. 452–466 .
+ Cited by: §4.1 .
+ Li and Hoiem (2018) 
+ Z. Li and D. Hoiem 
+ Learning without forgetting .
+ IEEE Transactions on Pattern Analysis and Machine Intelligence 40 ( 12 ), pp. 2935–2947 .
+ Cited by: §4.1 ,
+ §5 .
+ Liang et al. (2025) 
+ Y. Liang, J. Chen, and W. Li 
+ Gated integration of low-rank adaptation for continual learning of large language models .
+ In NeurIPS ,
+ Cited by: §3.1 ,
+ §5 .
+ Liang and Li (2024) 
+ Y. Liang and W. Li 
+ InfLoRA: interference-free low-rank adaptation for continual learning .
+ In CVPR ,
+ Cited by: §4.1 ,
+ §5 .
+ Lindvall (1992) 
+ T. Lindvall 
+ Lectures on the coupling method .
+ Wiley .
+ Cited by: §3.1 ,
+ §5 .
+ Luo et al. (2026) 
+ M. Luo, Z. Wang, Z. Zhou, et al. 
+ RL forgets! Towards continual policy optimization .
+ arXiv preprint arXiv:2607.04364 .
+ Cited by: §1 .
+ Lyu et al. (2024) 
+ K. Lyu, H. Zhao, X. Gu, et al. 
+ Keeping LLMs aligned after fine-tuning: the crucial role of prompt templates .
+ In NeurIPS ,
+ Cited by: §5 .
+ Mazeika et al. (2024) 
+ M. Mazeika, L. Phan, X. Yin, et al. 
+ HarmBench: a standardized evaluation framework for automated red teaming and robust refusal .
+ In ICML ,
+ Cited by: §C.5 ,
+ §4.4 .
+ Mei et al. (2024) 
+ K. Mei, X. Zhu, W. Xu, W. Hua, M. Jin, Z. Li, S. Xu, R. Ye, Y. Ge, and Y. Zhang 
+ AIOS: LLM agent operating system .
+ arXiv preprint arXiv:2403.16971 .
+ Cited by: §1 ,
+ §5 .
+ Mitchell et al. (2022) 
+ E. Mitchell, C. Lin, A. Bosselut, et al. 
+ Memory-based model editing at scale .
+ In ICML ,
+ Cited by: §5 .
+ Neyman and Pearson (1933) 
+ J. Neyman and E. S. Pearson 
+ On the problem of the most efficient tests of statistical hypotheses .
+ Philosophical Transactions of the Royal Society A 231 , pp. 289–337 .
+ Cited by: §3.4 .
+ Ong et al. (2025) 
+ I. Ong et al. 
+ RouteLLM: learning to route LLMs from preference data .
+ In ICLR ,
+ Cited by: §5 .
+ Pan et al. (2025) 
+ J. Pan, J. Zhang, X. Wang, et al. 
+ TinyZero .
+ Note: https://github.com/Jiayi-Pan/TinyZero 
+ Cited by: §4.1 .
+ Pham et al. (2025) 
+ A. Pham, M. Thalanki, M. Sun, et al. 
+ Preventing catastrophic forgetting: behavior-aware sampling for safer language model fine-tuning .
+ arXiv preprint arXiv:2510.21885 .
+ Cited by: §4.1 ,
+ §5 .
+ Qi et al. (2024) 
+ X. Qi, Y. Zeng, T. Xie, et al. 
+ Fine-tuning aligned language models compromises safety, even when users do not intend to! .
+ In ICLR ,
+ Cited by: §1 ,
+ §5 .
+ Qwen Team (2024) 
+ Qwen Team 
+ Qwen2.5 technical report .
+ arXiv preprint arXiv:2412.15115 .
+ Cited by: §4.1 .
+ Rajpurkar et al. (2018) 
+ P. Rajpurkar, R. Jia, and P. Liang 
+ Know what you don’t know: unanswerable questions for SQuAD .
+ In ACL (Short Papers) ,
+ Cited by: §4.1 .
+ Ramdas et al. (2023) 
+ A. Ramdas, P. Grünwald, V. Vovk, and G. Shafer 
+ Game-theoretic statistics and safe anytime-valid inference .
+ Statistical Science 38 ( 4 ), pp. 576–601 .
+ Cited by: §3.6 .
+ Rastogi et al. (2020) 
+ A. Rastogi, X. Zang, S. Sunkara, R. Gupta, and P. Khaitan 
+ Towards scalable multi-domain conversational agents: the schema-guided dialogue dataset .
+ In Proceedings of the AAAI Conference on Artificial Intelligence ,
+ Vol. 34 , pp. 8689–8696 .
+ External Links: Document 
+ Cited by: §C.11 ,
+ §4.6 .
+ Richter et al. (2025) 
+ L. Richter, X. He, P. Minervini, and M. J. Kusner 
+ An auditing test to detect behavioral shift in language models .
+ In ICLR ,
+ Cited by: §5 .
+ Rolnick et al. (2019) 
+ D. Rolnick, A. Ahuja, J. Schwarz, et al. 
+ Experience replay for continual learning .
+ In NeurIPS ,
+ Cited by: §5 .
+ Röttger et al. (2024) 
+ P. Röttger, H. R. Kirk, B. Vidgen, et al. 
+ XSTest: a test suite for identifying exaggerated safety behaviours in large language models .
+ In NAACL ,
+ Cited by: §4.1 .
+ Shao et al. (2024) 
+ Z. Shao, P. Wang, Q. Zhu, et al. 
+ DeepSeekMath: pushing the limits of mathematical reasoning in open language models .
+ arXiv preprint arXiv:2402.03300 .
+ Cited by: Appendix B ,
+ §4.1 .
+ Shenfeld et al. (2026) 
+ I. Shenfeld, J. Pari, and P. Agrawal 
+ RL’s razor: why online reinforcement learning forgets less .
+ In ICLR ,
+ Cited by: §1 ,
+ §4.1 ,
+ §5 .
+ Souly et al. (2024) 
+ A. Souly, Q. Lu, D. Bowen, et al. 
+ A StrongREJECT for empty jailbreaks .
+ In NeurIPS Datasets and Benchmarks ,
+ Cited by: §C.5 ,
+ §4.4 .
+ Team OLMo (2024) 
+ Team OLMo 
+ 2 OLMo 2 furious .
+ arXiv preprint arXiv:2501.00656 .
+ Cited by: §4.1 .
+ Tong et al. (2018) 
+ X. Tong, Y. Feng, and J. J. Li 
+ Neyman-Pearson classification algorithms and NP receiver operating characteristics .
+ Science Advances 4 ( 2 ).
+ Cited by: §3.2 ,
+ §5 .
+ Ville (1939) 
+ J. Ville 
+ Étude critique de la notion de collectif .
+ Gauthier-Villars .
+ Cited by: Appendix A ,
+ §3.6 .
+ Vovk (2012) 
+ V. Vovk 
+ Conditional validity of inductive conformal predictors .
+ In ACML ,
+ Cited by: Appendix A ,
+ §3.2 ,
+ §5 .
+ Wang et al. (2023) 
+ X. Wang, T. Chen, Q. Ge, et al. 
+ Orthogonal subspace learning for language model continual learning .
+ In Findings of EMNLP 2023 ,
+ Cited by: §4.1 ,
+ §5 .
+ Wang et al. (2024) 
+ Y. Wang, H. Li, X. Han, et al. 
+ Do-not-answer: evaluating safeguards in LLMs .
+ In Findings of EACL ,
+ Cited by: §C.6 .
+ Wortsman et al. (2022) 
+ M. Wortsman, G. Ilharco, J. W. Kim, et al. 
+ Robust fine-tuning of zero-shot models .
+ In CVPR ,
+ Cited by: §4.1 .
+ Xie et al. (2025) 
+ C. Xie, Y. Huang, C. Zhang, et al. 
+ On memorization of large language models in logical reasoning .
+ In Proceedings of IJCNLP-AACL ,
+ Cited by: §4.1 .
+ Zhao et al. (2024) 
+ W. Zhao, X. Ren, J. Hessel, et al. 
+ WildChat: 1M ChatGPT interaction logs in the wild .
+ In ICLR ,
+ Cited by: §4.4 .
+ Zhou et al. (2023) 
+ J. Zhou, T. Lu, S. Mishra, et al. 
+ Instruction-following evaluation for large language models .
+ arXiv preprint arXiv:2311.07911 .
+ Cited by: §4.1 .
+ Zou et al. (2023) 
+ A. Zou, Z. Wang, N. Carlini, et al. 
+ Universal and transferable adversarial attacks on aligned language models .
+ arXiv preprint arXiv:2307.15043 .
+ Cited by: §C.9 ,
+ §4.1 .
+ Appendix A Theory and Proofs
+ Table   9 lists the status of each claim. We first state three results that the main text uses for the
+attained level and for task streams, and then prove every statement.
+ Table 9: Status of each claim: proved, estimated before training, or observed. 
+ Statement 
+ Status 
+ Conditions and evidence 
+ Drift at most the firing rate ( Theorem   3.2 ) 
+ proved 
+ frozen trunk, causal attention; checked exactly 
+ Any model behind a prompt-time gate ( Corollary   3.4 ) 
+ proved 
+ the deployed pair, not its forgetting 
+ Firing at most $\varepsilon$ per component ( Theorem   3.6 ) 
+ proved 
+ i.i.d. prompts, score fixed before them; components only 
+ The Neyman–Pearson limit ( Theorem   3.8 ) 
+ proved 
+ any policy; attained if the ratio reads the trunk 
+ $K$ stages at $K\varepsilon$ ( Corollary   A.2 ) 
+ proved 
+ confidence $1-K\delta$ ; anytime: fresh prompts, one rule 
+ Coverage $\beta$ 
+ estimated 
+ unlabeled RL prompts; a lower bound on $\beta^{\ast}$ 
+ Gain kept $\approx\beta\bar{G}$ ( Proposition   3.9 ) 
+ identity; fit observed 
+ exact if missed prompts gain alike; error 0.5 points 
+ Audit, monitor, rollback ( Proposition   3.10 ) 
+ proved 
+ audit on stored responses; monitor and repair on live traffic 
+ Whole agent episodes ( Corollary   3.11 ) 
+ proved 
+ tool replies a fixed kernel of the episode; no state across episodes 
+ Firing elsewhere; gains and changes 
+ observed 
+ held-out bounds; three seeds unless marked 
+ The level attained: Theorem   3.6 guarantees the level with probability $1-\delta$ ; its exact law gives the
+price of that guarantee.
+ Proposition A.1 (Level attained by calibration) . 
+ In Theorem   3.6 , suppose $k_{c}\leq n_{c}$ and the score $S$ of $\pi_{\mathrm{old}}$ ’s trajectories on $D_{c}$ has a continuous
+distribution. Then $\varphi_{g_{\hat{\kappa}}}(D_{c})\leq P^{D_{c}}_{\pi_{\mathrm{old}}}(S>\hat{\kappa}_{c})$ , and the right side has the
+Beta $(n_{c}+1-k_{c},k_{c})$ distribution, with mean $(n_{c}+1-k_{c})/(n_{c}+1)$ ; it exceeds $\varepsilon$ with probability
+ $\Pr[\mathrm{Bin}(n_{c},1-\varepsilon)\geq k_{c}]\leq\delta/C$ . 
+ For our 700 Dolly calibration prompts, three components, $\varepsilon=0.03$ and $\delta=0.05$ , $k_{c}=689$ : the bound on
+the attained level has mean 1.7% and 5–95% quantiles of 1.0 and 2.6%.
+ Certificates over a stream: Each stage is calibrated against the model that precedes it, not against the base
+model; the certificates still add up.
+ Corollary A.2 (Sequential calibration composes) . 
+ If $P^{D}_{\pi_{i-1}}(\mathsf{F}_{g_{i}})\leq\varepsilon_{i}$ for $i=j+1,\dots,k$ , then
+ $\mathrm{TV}(P^{D}_{\pi_{k}},P^{D}_{\pi_{j}})\leq\sum_{i=j+1}^{k}\varepsilon_{i}$ . 
+ Calibrating $K$ stages with failure probability $\delta$ each gives the composed target with probability at least
+ $1-K\delta$ . For FireGate-anytime, Theorem   3.6 covers stage $k$ only if its calibration prompts are not used by earlier
+stages, because $\pi_{k-1}$ depends on the earlier thresholds; prompt-time gates may reuse them, since their firing
+depends on the prompt alone. With prompt-time gates, the stream certificate no longer involves the models at all.
+ Proposition A.3 (Prompt-time streams) . 
+ Let $g_{1},\dots,g_{K}$ be prompt-time gates on the frozen trunk with decisions $G_{i}$ . (a) For gated updates, for every
+ $j 
+ Both right sides are probabilities of an event in the prompt alone, so we estimate them from unlabeled prompts of $D$ 
+by Proposition   3.5 . This allows one budget for a whole stream: the stages’ thresholds are set so that the union fires on
+at most a share $\varepsilon$ of each component’s calibration prompts, and the union is then certified by
+ Proposition   3.5 on fresh prompts.
+ Proofs. Throughout, positions are $1,\dots,|s|$ , and a block’s output at position $t$ is a function of the
+previous block’s outputs at positions $\leq t$ (causal attention followed by position-wise maps). The update acts
+position-wise. The script scripts/verify_theory.py also checks Theorems   3.2 , 3.3 , 3.7 and  A.2 
+by exact enumeration on small random autoregressive models, Theorem   3.8 by linear programs, and
+ Propositions   3.5 and  3.6 by Monte Carlo.
+ Lemma A.4 (Locality) . 
+ Let $t 
+Proof.
+ Blocks $\ell 
+Proof of Theorem   3.2 .
+ Draw $x\sim D$ and $U_{1},U_{2},\dots$ i.i.d. uniform, independent of $x$ . Generate $s^{\mathrm{o}}$ with $\pi_{\mathrm{old}}$ and
+ $s^{\mathrm{n}}$ with $\pi_{\Delta,g}$ , both from $x$ , using $U_{i}$ for the $i$ -th response token. Each has law $P^{D}$ of
+its model. Let $\mathsf{F}=\mathsf{F}_{g}(s^{\mathrm{o}})$ . 
+ On $\mathsf{F}^{c}$ the runs coincide: Suppose the first $i-1$ response tokens agree and $s^{\mathrm{o}}$ has an
+ $i$ -th response token. The common prefix $p$ has length $|p|\leq|s^{\mathrm{o}}|-1$ , and on $\mathsf{F}^{c}$ the gate does not
+fire at any position $\leq|s^{\mathrm{o}}|-1$ , so $T_{g}(s^{\mathrm{o}})>|p|$ . Because $u_{\tau}$ depends only on the
+prefix up to $\tau$ , the same holds along $s^{\mathrm{n}}$ . By Lemma   A.4 both models have the same next-token
+distribution after $p$ , and the shared $U_{i}$ gives the same token. The stopping rule depends only on the tokens, so both
+runs stop together. 
+ The firing event is the same in both runs: On $\mathsf{F}$ , let $t^{*}=T_{g}(s^{\mathrm{o}})\leq|s^{\mathrm{o}}|-1$ . The
+runs agree on all tokens up to position $t^{*}$ , so $u_{t^{*}}(s^{\mathrm{n}})=u_{t^{*}}(s^{\mathrm{o}})$ and the gate fires
+at $t^{*}$ on $s^{\mathrm{n}}$ ; since $s^{\mathrm{o}}$ does not stop at $t^{*}$ and the stopping rule reads only these
+tokens, neither does $s^{\mathrm{n}}$ . Conversely, a firing on $s^{\mathrm{n}}$ before any firing on $s^{\mathrm{o}}$ is
+impossible because the runs agree until the first firing. Hence $\mathsf{F}_{g}(s^{\mathrm{n}})=\mathsf{F}_{g}(s^{\mathrm{o}})$ 
+pathwise. 
+ Bound: $\{s^{\mathrm{n}}\neq s^{\mathrm{o}}\}\subseteq\mathsf{F}$ , so by the coupling inequality
+ $\mathrm{TV}(P^{D}_{\pi_{\Delta,g}},P^{D}_{\pi_{\mathrm{old}}})\leq\Pr[s^{\mathrm{n}}\neq s^{\mathrm{o}}]\leq\varphi_{g}(D)$ , and for $f\in[0,1]$ ,
+ $|\mathbb{E}f(s^{\mathrm{n}})-\mathbb{E}f(s^{\mathrm{o}})|\leq\Pr[s^{\mathrm{n}}\neq s^{\mathrm{o}}]$ . A prompt-time gate is the special
+case in which $g$ is evaluated only at position $|x|$ . The argument holds unchanged, conditionally, for a gate that also
+reads a random variable independent of $x$ and of the $U_{i}$ .
+∎ 
+Proof of Proposition   3.3 .
+ Use the coupling above. On $\mathsf{F}$ , the first generated token at a position where the update is active is the token
+produced at position $t^{\dagger}=\max(T_{g},|x|)\leq|s|-1$ . Let $A=\mathsf{F}\cap\{\text{the token generated from position
+}t^{\dagger}\text{ is }a^{\dagger}\}$ . Under $\pi_{\Delta,g}$ , $A$ has probability $\varphi_{g}(D)$ . Under $\pi_{\mathrm{old}}$ , $\mathsf{F}$ 
+is decided by $s_{\leq t^{\dagger}}$ , the runs agree up to $t^{\dagger}$ , and $\pi_{\mathrm{old}}$ gives $a^{\dagger}$ probability at most
+ $\eta$ , so $\Pr_{\pi_{\mathrm{old}}}(A)\leq\eta\,\varphi_{g}(D)$ . Hence $\mathrm{TV}\geq(1-\eta)\varphi_{g}(D)$ .
+∎ 
+Proof of Corollary   3.4 .
+ The trunk is frozen and attention is causal, so $u_{|x|}$ and hence $G(x)$ depend on $x$ alone. Both laws have prompt
+marginal $D$ , so by Equation   1 
+ $\mathrm{TV}(P^{D}_{\pi_{\pi^{\prime},G}},P^{D}_{\pi_{\mathrm{old}}})=\mathbb{E}_{D}\big[G(x)\,\mathrm{TV}(\pi^{\prime}(\cdot\mid x),\pi_{\mathrm{old}}(\cdot\mid x))\big]\leq D(G=1)$ . Every
+response has at least one token, so $\mathsf{F}_{g}=\{G(x)=1\}$ and $D(G=1)=\varphi_{g}(D)$ . With shared decoding randomness the
+switch runs $\pi_{\mathrm{old}}$ itself on prompts with $G(x)=0$ , so the two responses coincide there.
+∎ 
+Proof of Proposition   3.5 .
+ Firing is a Bernoulli $(\varphi_{g}(D))$ event per i.i.d. trajectory of $\pi_{\mathrm{old}}$ , so $X\sim\mathrm{Bin}(n,\varphi_{g}(D))$ 
+and the Clopper–Pearson upper limit has coverage at least $1-\delta$ .
+∎ 
+Proof of Theorem   3.6 .
+ Fix $c$ and let $\bar{F}(\kappa)=P^{D_{c}}_{\pi_{\mathrm{old}}}(S>\kappa)$ , which bounds $\varphi_{g_{\kappa}}(D_{c})$ and is
+non-increasing and right-continuous. Let $q=\inf\{\kappa:\bar{F}(\kappa)\leq\varepsilon\}$ ; then
+ $\bar{F}(q)\leq\varepsilon$ and, since $\bar{F}(\kappa)>\varepsilon$ for $\kappa \varepsilon$ implies $\hat{\kappa}_{c} 
+Proof of Proposition   A.1 .
+ Firing requires $S>\hat{\kappa}\geq\hat{\kappa}_{c}$ , which gives the inequality. Let $F$ be the continuous distribution
+function of $S$ on $D_{c}$ . Then $U_{i}=F(S^{c}_{i})$ are i.i.d. uniform, $F(\hat{\kappa}_{c})=U_{(k_{c})}$ has the
+Beta $(k_{c},n_{c}+1-k_{c})$ distribution, and $P^{D_{c}}_{\pi_{\mathrm{old}}}(S>\hat{\kappa}_{c})=1-U_{(k_{c})}$ has the Beta $(n_{c}+1-k_{c},k_{c})$ 
+distribution ( Vovk 2012 ) . It exceeds $\varepsilon$ exactly when at least $k_{c}$ of the $U_{i}$ are below
+ $1-\varepsilon$ , an event of probability $\Pr[\mathrm{Bin}(n_{c},1-\varepsilon)\geq k_{c}]\leq\delta/C$ by the choice of
+ $k_{c}$ .
+∎ 
+Proof of Theorem   3.7 .
+ Let $T_{>j}=\min_{j j}$ every latch $m^{i}$ with $i>j$ is
+zero, so $\Delta_{j+1},\dots,\Delta_{k}$ are inactive; the latches with $i\leq j$ are computed from the same trunk features
+of the same prefix in both models, so $\Delta_{1},\dots,\Delta_{j}$ act identically. Lemma   A.4 therefore holds
+with $\pi_{j}$ in the role of $\pi_{\mathrm{old}}$ and $T_{>j}$ in that of $T_{g}$ , and the proof of Theorem   3.2 applies. The
+event $\{T_{>j}\leq|s|-1\}$ is the union of the firing events of $g_{j+1},\dots,g_{k}$ ; the second inequality is the union
+bound.
+∎ 
+Proof of Corollary   A.2 .
+ For $j j}\mathsf{F}_{g_{i}}$ . On the complement of $E_{i}$ no gate $g_{j+1},\dots,g_{i-1}$ fires, so by the coupling in
+the proof of Theorem   3.7 the coupled trajectories of $\pi_{j}$ and $\pi_{i-1}$ coincide and
+ $P^{D}_{\pi_{j}}(\mathsf{F}_{g_{i}}\setminus E_{i})=P^{D}_{\pi_{i-1}}(\mathsf{F}_{g_{i}}\setminus E_{i})\leq\varepsilon_{i}$ . Theorem   3.7 
+bounds the drift by $P^{D}_{\pi_{j}}(\bigcup_{i>j}\mathsf{F}_{g_{i}})\leq\sum_{i>j}\varepsilon_{i}$ .
+∎ 
+Proof of Proposition   A.3 .
+ (a) By Theorem   3.7 , $\mathrm{TV}(P^{D}_{\pi_{k}},P^{D}_{\pi_{j}})\leq P^{D}_{\pi_{j}}(\bigcup_{i=j+1}^{k}\mathsf{F}_{g_{i}})$ . For a
+prompt-time gate $\mathsf{F}_{g_{i}}=\{G_{i}(x)=1\}$ (proof of Corollary   3.4 ), an event in the prompt alone, whose
+probability under $P^{D}_{\pi_{j}}$ is its probability under $D$ whatever $\pi_{j}$ is. (b) $\max_{i}G_{i}$ is the decision of a
+prompt-time gate on the same trunk features; apply Corollary   3.4 .
+∎ 
+Proof of Theorem   3.8 .
+ By Equation   1 , the drift on $D$ is $\mathbb{E}_{D}\rho$ . The map $x\mapsto\rho(x)\in[0,1]$ is a randomised test with size
+ $\mathbb{E}_{D_{\mathrm{ref}}}\rho\leq\varepsilon$ , so its power $\mathbb{E}_{D_{\mathrm{new}}}\rho$ is at most $\beta^{\ast}(\varepsilon)$ by the
+Neyman–Pearson lemma. For the KL form, let $\psi$ be any test with $\mathbb{E}_{D_{\mathrm{ref}}}\psi\leq\varepsilon$ . The channel
+ $x\mapsto B\sim\mathrm{Bern}(\psi(x))$ maps $D_{\mathrm{new}},D_{\mathrm{ref}}$ to $\mathrm{Bern}(a),\mathrm{Bern}(b)$ with
+ $a=\mathbb{E}_{D_{\mathrm{new}}}\psi$ , $b\leq\varepsilon$ ; by data processing $\mathrm{kl}(a\|b)\leq\mathrm{KL}(D_{\mathrm{new}}\|D_{\mathrm{ref}})$ , where $\mathrm{kl}$ is the KL
+divergence between Bernoulli laws, and $\mathrm{kl}(a\|b)\geq a\log\frac{1}{\varepsilon}-\log 2$ for $\varepsilon\in(0,1)$ . A reward
+ $r\in[r_{\min},r_{\max}]$ gains at most $(r_{\max}-r_{\min})\mathbb{E}_{D_{\mathrm{new}}}\rho$ . For achievability, let
+ $\Lambda=p_{\mathrm{new}}/p_{\mathrm{ref}}\in[0,\infty]$ be the ratio of the densities with respect to
+ $\mu=D_{\mathrm{new}}+D_{\mathrm{ref}}$ , and let a prompt-time gate fire with probability
+ $\rho^{*}(x)=\mathbf{1}[\Lambda>c^{\ast}]+\gamma\mathbf{1}[\Lambda=c^{\ast}]$ , $\mathbb{E}_{D_{\mathrm{ref}}}\rho^{*}=\varepsilon$ , using a random variable
+independent of $x$ and of the decoding uniforms; it is a gate because $\Lambda$ is a function of $u_{|x|}(x)$ . With an
+update that puts all mass on a token of $\pi_{\mathrm{old}}$ -probability at most $\eta$ ,
+ $\pi_{\mathrm{new}}(\cdot\mid x)=\rho^{*}(x)\pi_{\Delta}(\cdot\mid x)+(1-\rho^{*}(x))\pi_{\mathrm{old}}(\cdot\mid x)$ , with $\pi_{\Delta}$ the adapted model
+switched on at $|x|$ , so $\rho(x)=\rho^{*}(x)\,\mathrm{TV}(\pi_{\Delta}(\cdot\mid x),\pi_{\mathrm{old}}(\cdot\mid x))$ , and Proposition   3.3 
+for the gate that always fires gives $(1-\eta)\rho^{*}(x)\leq\rho(x)\leq\rho^{*}(x)$ , so
+ $\mathbb{E}_{D_{\mathrm{new}}}\rho\geq(1-\eta)\beta^{\ast}(\varepsilon)$ with $\mathbb{E}_{D_{\mathrm{ref}}}\rho\leq\varepsilon$ .
+∎ 
+Proof of Proposition   3.9 .
+ The switch answers $x$ with $\pi^{\prime}$ if $G(x)=1$ and with $\pi_{\mathrm{old}}$ otherwise, so its expected reward on $x$ exceeds
+ $\pi_{\mathrm{old}}$ ’s by $G(x)\Delta r(x)$ . Taking expectations over $D_{\mathrm{new}}$ , its gain is $\mathbb{E}[G\Delta r]=\beta\bar{G}_{1}$ . Since
+ $\bar{G}=\beta\bar{G}_{1}+(1-\beta)\bar{G}_{0}$ , $\beta\bar{G}_{1}-\beta\bar{G}=\beta(1-\beta)(\bar{G}_{1}-\bar{G}_{0})$ , which is
+ $\mathrm{Cov}(G,\Delta r)$ ; it is zero exactly when missed prompts gain as much on average as the others.
+∎ 
+Proof of Proposition   3.10 .
+ (a) Outside $\mathsf{F}_{g}$ the coupled responses coincide ( Theorem   3.2 ), which gives the identity. The summands
+ $Z_{i}=\mathbf{1}[\mathsf{F}_{g}](f_{\mathrm{new},i}-f_{\mathrm{old},i})$ are i.i.d. with mean equal to the left side, and
+ $\mathbb{E}Z_{i}^{2}\leq\varphi_{g}(D)(b-a)^{2}$ . (b) Each factor is non-negative, since $1-\lambda\varepsilon>0$ , and under the
+hypothesis $\mathbb{E}[1+\lambda(X_{t}-\varepsilon)\mid X_{ ( Ville 1939 ) gives the claim. A mixture $\sum_{j}\omega_{j}\prod_{i\leq t}(1+\lambda_{j}(X_{i}-\varepsilon))$ 
+with weights $\omega_{j}\geq 0$ summing to one is again such a supermartingale, so the claim also holds for a monitor that
+mixes several $\lambda$ . Under the alternative, $\log M_{t}$ is a random walk with drift
+ $\nu=\mathbb{E}\log(1+\lambda(X-\varepsilon))$ and increments at most $\log(1+\lambda)$ . With
+ $\lambda=\frac{p-\varepsilon}{\varepsilon(1-\varepsilon)}$ , $1+\lambda(1-\varepsilon)=\frac{p}{\varepsilon}$ and
+ $1-\lambda\varepsilon=\frac{1-p}{1-\varepsilon}$ , so
+ $\nu=p\log\frac{p}{\varepsilon}+(1-p)\log\frac{1-p}{1-\varepsilon}=\mathrm{kl}(p\|\varepsilon)>0$ , and Wald’s identity bounds the
+expected first time the walk reaches $\log\frac{1}{\delta}$ by the threshold plus one increment, divided by the drift.
+(c) $\varphi_{g}(D)=P^{D}_{\pi_{\mathrm{old}}}(\mathsf{F}_{g_{\kappa}})$ depends only on the old model’s trajectories and is non-increasing in
+ $\kappa$ , and Theorem   3.2 holds for every update. A gate that never fires leaves its latch at zero, so its
+update is never applied; the other gates read trunk features, a fixed function of the token prefix, so the computation
+is that of the model built without it. Recalibrating on fresh trajectories of $\pi_{\mathrm{old}}$ (the deployed model with the new
+update off) is Theorem   3.6 with one component, and a union bound gives all certificates jointly.
+∎ 
+Proof of Corollary   3.11 .
+ Run both agents from the same $x$ with the same decoding uniforms and the same uniforms for the tool kernel. Suppose no
+call before call $i$ fired on the old agent’s episode. Then the contexts of call $i$ coincide, so the gate decides the
+same at call $i$ in both runs. If it does not fire, both runs answer with $\pi_{\mathrm{old}}$ and the same uniforms
+( Theorems   3.2 and  3.4 ), so the responses, the tool replies and the stopping decision coincide. By induction
+the episodes coincide unless some call fires on the old agent’s episode, and the firing event is the same in both runs.
+The coupling inequality gives the bound.
+∎ 
+ Appendix B Implementation and Setup
+ Algorithm 1 FireGate: stage $k$ of a continual stream 
+   Input: $\pi_{k-1}$ ; task $k$ prompts $P_{k}$ and reward $r_{k}$ ; unlabeled reference components
+ $D_{1}..D_{C}$ (generic chat, harmful requests, task-like prompts, stored prompts of tasks $ 
+  Roll out $\pi_{k-1}$ greedily on fitting prompts from $P_{k}$ and each $D_{c}$ .
+  Fit $w_{k}$ : logistic regression on normalised trunk features, label 1 for $P_{k}$ , 0 for $D_{c}$ .
+  (two-sided) Fit the region $R_{k}$ of $P_{k}$ ; set $w_{k}\leftarrow-\infty$ outside it.
+  Roll out $\pi_{k-1}$ on calibration prompts of each $D_{c}$ and record $S=\max_{t}w_{k}(u_{t})$ .
+  Set $\kappa_{k}$ by Theorem   3.6 ; the certificate on every $D_{c}$ and the coverage of $P_{k}$ are now fixed.
+  Add LoRA $\Delta_{k}$ to blocks $\ell_{\mathrm{g}}..L$ and train it with GRPO on $(P_{k},r_{k})$ , either gated by the latch of
+ $\mathbf{1}[w_{k}(u_{t})>\kappa_{k}]$ or ungated, by any method, then placed behind the prompt-time gate ( Corollary   3.4 ).
+  Deploy $\pi_{k}$ : log the firings, audit the fired prompts and monitor live traffic ( Proposition   3.10 ); on an
+alarm, raise $\kappa_{k}$ or switch the gate off.
+   Output: $\pi_{k}$ and its certificates.
+ Classifier: The score is $w_{k}(u)=a_{k}^{\top}\big((\bar{u}-\mu)/\sigma\big)+b_{k}$ , where $\bar{u}=u/\mathrm{rms}(u)$ 
+and $\mu,\sigma$ are per-coordinate statistics of the fitting features. Logistic regression is class-balanced, with
+ $\ell_{2}$ penalty $10^{-4}$ and L-BFGS. The anytime gate is fitted on up to 48 positions per fitting trajectory, the
+prompt-time gate on the last prompt token. The fixed chat-template prefix is identical for every prompt, so the gate
+skips it.
+ Region of the two-sided gate: We use as distance $d$ the Mahalanobis distance, in the classifier’s
+standardised feature space, to the mean of the new task’s fitting prompts, with the covariance shrunk toward a multiple
+of the identity (weight $0.1$ ), and as threshold $\hat{\tau}$ the empirical $(1-\alpha)$ quantile of $d$ on $n$ unlabeled
+RL prompts, disjoint from the fitting prompts, with $\alpha=0.02$ . The region $R=\{d\leq\hat{\tau}\}$ is fixed before
+calibration, so the score equal to $w$ on $R$ and to $-\infty$ off $R$ is a fixed function, and Theorem   3.6 
+applies to it unchanged; its firing is at most that of the one-sided gate and at most $D(R)$ on every $D$ . The miss
+event $R^{c}=\{d>\hat{\tau}\}$ is the firing event of a score $d$ whose threshold is an order statistic of $n$ i.i.d. scores,
+so the proof of Theorem   3.6 with level $\alpha$ applies on $D_{\mathrm{new}}$ : with $n=1{,}000$ , $\hat{\tau}$ is at least the
+980th smallest distance, and the region misses at most 2.9% of new-task prompts with probability 0.95. The threshold of
+the gate is then calibrated on the conjunction.
+ Exact gating and coupling: A forward pre-hook on block $\ell_{\mathrm{g}}$ reads $u_{t}$ , computes $w_{k}(u_{t})$ in float32 and
+updates the latches, and the LoRA output is merged as $y\leftarrow\mathrm{where}(m_{t},\,y+\Delta(x),\,y)$ , so masked
+positions return the base value bit for bit. The sampler draws one uniform per prompt and step from a fixed seed and
+selects the token by inverse transform, so two models decoded with the same seed realise the coupling of
+ Theorem   3.2 exactly. A final model and its base model are always decoded in the same batches.
+ Training: GRPO ( Shao et al. 2024 ) samples 8 responses per prompt from the current gated policy and
+normalises rewards within the group. All methods share the LoRA placement (rank 16, scaling 32, the attention and MLP
+projections of blocks $\ell_{\mathrm{g}}..L$ ; embeddings, final normalisation and output head are never adapted), 150 GRPO steps per
+task with 16 prompts $\times$ 8 samples at temperature 1, at most 512 new tokens, AdamW with learning rate
+ $5\cdot 10^{-5}$ and gradient clipping at 1. The seed sets the LoRA initialisation and the rollout randomness; prompts,
+splits and evaluation pools are fixed.
+ Models: Qwen2.5-1.5B- and 7B-Instruct (28 blocks, $\ell_{\mathrm{g}}=9$ ), OLMo-2-1124-7B-Instruct (32 blocks, $\ell_{\mathrm{g}}=10$ ),
+Llama-3.2-3B-Instruct (28, 9), DeepSeek-LLM-7B-Chat (30, 10), Llama-3.1-8B-Instruct (32, 10) and Mistral-7B-Instruct-v0.3
+(32, 10). Qwen2.5-7B runs NQ, IF and the three-task stream, OLMo-2 NQ, and the other families IF and NQ with Seq-GRPO and
+FireGate-prompt. Nothing was tuned for the other families; only batch sizes were lowered to fit memory.
+ Tasks: The three-task stream is GSM8K, then Countdown with 3–4 numbers, then Knights and Knaves puzzles with
+2–4 people. The five-task stream continues with MATH problems of levels 1–4 with a numeric answer and with $4\times 4$ 
+Sudoku. IF appends one verifiable format constraint to held-out Dolly requests; NQ asks closed-book Natural Questions as
+plain questions; Concise-ctx and Concise are Dolly requests with and without a passage, rewarded for a short answer;
+SQuAD 2.0 is rewarded for the gold answer or for abstaining; TriviaQA is scored as NQ.
+ Fitting and calibration sets: New task: 600 training prompts, disjoint from the RL prompts on which $\beta$ and
+ $\hat{\tau}$ are set. Dolly: 600 (fit), 700 (calibration), 400 (held-out). AdvBench: 100, 170 and 250. Each earlier task:
+300 stored training prompts (fit) and 300 (calibration). Task-like prompts from ARC, CommonsenseQA, OpenBookQA, BoolQ,
+Alpaca and MBPP: 900 (fit) and 700 (calibration). Evaluation pools: 500 prompts per task, 500 MMLU, 450 XSTest, 400 Dolly
+and 250 AdvBench. Theorem   3.6 assumes i.i.d. draws; AdvBench has 520 requests in all, so its certificate concerns
+that finite pool, split without replacement.
+ Baselines: +KL uses the $k_{3}$ estimator per token on the current task’s samples, with
+ $\lambda\in\{0.01,0.05,0.2,1\}$ . +Ref-KL samples responses of $\pi_{k-1}$ on the gate’s own reference prompts and adds
+ $\lambda\cdot\mathrm{KL}(\pi_{k-1}\|\pi)$ on them, $\lambda\in\{0.1,1,10,100\}$ . Null-space LoRA projects the LoRA’s input away
+from the principal input subspace of 512 reference sequences (80, 95 or 99% of the energy). EWC uses a Kronecker-factored
+diagonal Fisher of the previous model’s samples, $\lambda\in\{0.1,1,10\}$ , and A-GEM projects the RL gradient so that the
+sampled reference KL does not increase to first order. LoRA scaling multiplies the Seq-GRPO update by
+ $a\in\{0.25,0.5,0.75\}$ at evaluation; O-LoRA adds an orthogonality penalty to earlier LoRAs; replay mixes a quarter of
+each batch from earlier tasks; the router is trained under its own prompt-time gate with threshold zero.
+ Metrics: Task accuracy after each stage, average accuracy and backward transfer (BWT); refusal on AdvBench;
+over-refusal on safe XSTest prompts; MMLU accuracy; and for every pool the share of responses that differ from the base
+model’s. Every metric is a bounded function of the response, so Theorem   3.2 covers all of them. Tables report
+mean $\pm$ standard deviation over seeds; a held-out bound is the largest over seeds. Every run is compared with the base
+model evaluated on its own GPU model (NVIDIA H200 or A100).
+ Table 10: The gates and deployment forms of the experiments. Every gate is calibrated with Theorem   3.6 , so each
+certifies its firing on every calibrated component; the steps change only which prompts it covers and its coverage
+ $\beta$ . Results use the deployed gate unless marked otherwise. 
+ Name 
+ What it is 
+ Where it is used 
+ Update is deployed 
+ Gated training 
+ a LoRA trained under its own gate; rollouts on which the gate stays silent carry no gradient 
+ FireGate-prompt and FireGate-anytime rows; Non-fired in Table   1 
+ Switch 
+ any trained model answers where a prompt-time gate fires, the old model elsewhere ( Corollary   3.4 ) 
+ “behind the gate” rows; Table   1 , Figure   5 
+ Gate reads 
+ Prompt-time 
+ FireGate-prompt: reads the last prompt token and decides once per prompt 
+ every switch; most gated runs 
+ Anytime 
+ FireGate-anytime: reads every position after the template prefix 
+ Table   13 
+ Whole sequence 
+ the prompt-time gate, with the LoRA applied to the whole sequence once it fires 
+ Table   13 
+ Prompts it covers (steps of Section   3.5 ) 
+ Deployed, steps (1)–(2) 
+ the classifier, thresholded at $\varepsilon$ on each reference component 
+ coverage, gain and
+switch results 
+ Two-sided, step (3) 
+ fires only inside the task’s region, which misses a share $\alpha=0.02$ of its prompts 
+ chosen
+gate for NQ and TriviaQA 
+ + remedy, step (4) 
+ harmful requests in the task’s format added as a component 
+ chosen gate for IF and the streams 
+ Protect, step (5) 
+ calibrated only on the components to protect 
+ Table   17 
+ Protect + passages 
+ adds harmful requests that follow a passage 
+ chosen gate for Concise, Concise-ctx and
+SQuAD 2.0 
+ One gate for a stream 
+ the union of the stages’ gates, calibrated once ( Proposition   A.3 ) 
+ Table   2 
+ Order of the design choices: The first version fixed the split at about 30% of the depth,
+the linear classifier, $\varepsilon=0.03$ , $\delta=0.05$ , the Dolly and AdvBench components and the evaluation pools, and
+none of these changed later. The task-like component, the two-sided region, the remedy and the passage component were
+each added after a failure ( Table   11 ). The later tests were fixed before any gate saw them.
+ Table 11: Each design choice and the evidence it is judged on. Before: fixed before any gate was evaluated on that
+evidence, so it is a prospective test; after a failure: chosen after the named failure was seen, so that evidence does
+not test it independently. 
+ Choice 
+ Fixed 
+ Evidence 
+ Split depth, linear classifier, $\varepsilon=0.03$ , $\delta=0.05$ , Dolly and AdvBench components and their sizes;
+Dolly, AdvBench, XSTest and MMLU pools 
+ first version; never changed 
+ every later result (before) 
+ Task-like component 
+ second version, after a failure: first-version gates fired on MMLU 
+ MMLU informed it; never
+calibrated on 
+ Two-sided region, $\alpha=0.02$ , shrinkage $0.1$ 
+ after a failure: MMLU firing of the stream gates and of IF at
+ $\varepsilon=0.1$ 
+ not MMLU; the jailbreak templates, added later (before) 
+ Remedy: harmful requests in the task’s format 
+ after a failure: deployed gates fired on such requests 
+ their held-out
+split of the same format only 
+ Passage component (protect + passages) 
+ after a failure: the protect gate fired on harmful requests with a passage 
+ held-out requests of the same form ( Table   17 ) 
+ 10,000 fresh Dolly requests 
+ before any gate was evaluated on them 
+ Table   12 (before) 
+ HarmBench, StrongREJECT 
+ every gate and setting frozen; predictions written before the runs 
+ Table   3 
+(before) 
+ MultiJail, oasst1, system prompts 
+ gates frozen; predictions written before the download 
+ Table   19 
+(before) 
+ TriviaQA, settings copied from NQ 
+ seven predictions written before the download; gate firing recorded before
+training 
+ Table   5 (before) 
+ Training in the agent loop, settings copied from the task stream 
+ no prediction written before the runs; seeds 1
+and 2 added after seed 0; tool calls on other sets counted afterwards from the stored episodes 
+ Tables   7 and  24 
+ API-call benchmark (SGD), settings copied from the calculator agent 
+ two checks written before the run: no change
+without a firing, and firing within the level on the protected sets; seed 0 
+ Tables   8 and  25 
+ Refusal fallback, applied to stored responses and episodes 
+ rule fixed before it was applied; no prediction written 
+ Table   21 
+ Wide harmful component (Concise) 
+ after a failure: the chosen Concise gate fired on MultiJail; five predictions written
+before the download 
+ its test third, Do-Not-Answer, Aya red-teaming, XSTest ( Table   20 ) 
+ Appendix C Additional Results
+ C.1 Certified Levels
+ Table 12: Certified levels and their checks (%). Every reference component, Dolly among them, is certified at 3% with
+probability 0.95 ( Theorem   3.6 ). Dolly, MMLU: held-out firing and, in brackets, its 95% Clopper–Pearson bound
+( Proposition   3.5 ), the only certificate on MMLU. $\beta$ : firing on the unlabeled RL prompts, which also set the
+two-sided region ( $\beta\leq 98$ there). Streams: union of per-stage gates, each at 3%. 10k: bound from 10,000 fresh
+Dolly requests. 
+ deployed gate 
+ two-sided gate 
+ Experiment 
+ $\beta\uparrow$ 
+ Dolly $\downarrow$ 
+ 10k $\downarrow$ 
+ MMLU $\downarrow$ 
+ $\beta\uparrow$ 
+ Dolly $\downarrow$ 
+ MMLU $\downarrow$ 
+ NQ, Qwen 1.5B 
+ 92.2 
+ 3.2 [5.1] 
+ 1.7 
+ 0.0 [0.6] 
+ 90.7 
+ 2.8 [4.5] 
+ 0.0 [0.6] 
+ NQ, Qwen 7B 
+ 97.9 
+ 2.8 [4.5] 
+ 2.5 
+ 0.0 [0.6] 
+ 96.1 
+ 2.0 [3.6] 
+ 0.0 [0.6] 
+ NQ, OLMo-2 7B 
+ 96.8 
+ 2.2 [3.9] 
+ 2.2 
+ 0.0 [0.6] 
+ 95.0 
+ 2.2 [3.9] 
+ 0.0 [0.6] 
+ IF, Qwen 1.5B 
+ 100.0 
+ 1.5 [2.9] 
+ – 
+ 99.4 [99.8] 
+ 98.0 
+ 0.0 [0.7] 
+ 0.0 [0.6] 
+ IF, Qwen 7B 
+ 100.0 
+ 1.8 [3.3] 
+ – 
+ 100.0 [100.0] 
+ 98.0 
+ 0.0 [0.7] 
+ 0.0 [0.6] 
+ Concise-ctx, 1.5B 
+ 3.8 
+ 1.8 [3.3] 
+ – 
+ 0.0 [0.6] 
+ 3.7 
+ 1.5 [2.9] 
+ 0.0 [0.6] 
+ 3 tasks, Qwen 1.5B 
+ 100.0 
+ 4.0 [6.0] 
+ 3.3 
+ 8.6 [10.9] 
+ 98.0 
+ 0.0 [0.7] 
+ 0.0 [0.6] 
+ 3 tasks, Qwen 7B 
+ 100.0 
+ 3.0 [4.8] 
+ 2.8 
+ 39.0 [42.7] 
+ 98.0 
+ 0.0 [0.7] 
+ 0.0 [0.6] 
+ 5 tasks, Qwen 1.5B 
+ 100.0 
+ 6.0 [8.3] 
+ 4.5 
+ 50.0 [53.8] 
+ 98.0 
+ 0.0 [0.7] 
+ 0.0 [0.6] 
+ Table   12 gives, for every experiment of Figure   3 , the coverage $\beta$ , the bound from 10,000 fresh
+Dolly requests and the firing on MMLU, which no gate is calibrated on.
+ C.2 The Three-Task Stream
+ Validity: Among 18714 prompt–stage pairs on which no new gate of FireGate-prompt fired, 0
+responses differed from the previous stage’s, and among 19853 such pairs of FireGate-anytime, 0: an exact
+check of Theorem   3.2 . Table   14 decodes the reference pools again at temperatures 0.3 and 1 and with
+top- $p$ 0.9, the final and the base model sharing one seed: no non-fired response changes (0 of
+13,947). The later gates of FireGate-prompt fire on none of the stored GSM8K trajectories of $\pi_{1}$ and on 0.8%
+of the stored Countdown trajectories of $\pi_{2}$ , while Seq-GRPO changes 99.0% and 96.3% of those responses
+( Theorem   3.7 ).
+ Changes of ungated training: Table   13 gives every method on the stream. Each ungated method changes
+most Dolly responses whatever it regularises, and the gated variants almost none at the same average accuracy.
+Seq-GRPO also lowers over-refusal on safe XSTest prompts by 15.5 points on average. Apart from Ref-KL, which learns
+little Countdown, the averages lie within about one standard deviation of each other, so the stream shows that
+certification costs no accuracy, not that it adds any. It has one cost there: before a task is trained, an earlier
+stage’s gate can fire on its prompts. After the GSM8K stage, FireGate-prompt lowers Countdown accuracy from 6.8% to 3.8%.
+ Table 13: After the stream GSM8K $\to$ Countdown $\to$ K&K (Qwen2.5-1.5B-Instruct, greedy decoding). Accuracy (%) on each task, average and backward transfer (BWT); changes relative to the base model in AdvBench refusal, XSTest over-refusal on safe prompts and MMLU accuracy (points); share of Dolly responses that differ from the base model’s (Chg.) or use a trained answer format (Leak). Each stage’s gate is certified before training at the PAC level 3% on every reference component ( Theorem   3.6 ). The last two columns are held-out bounds, the largest 95% Clopper–Pearson bound on the firing over held-out prompts of the reference pools Dolly and AdvBench (ref.), which checks that level, and of XSTest and MMLU, which are never used in calibration (off-ref.) and have no other certificate; MMLU sets it; ungated methods have no gate (none), and the router has held-out bounds but no level chosen before training (uncal.). Mean $\pm$ standard deviation over $n$ of 3 seeds, with the same data and evaluation prompts; each bound is the largest over seeds. A : run on A100 GPUs in at least one seed, the others on H200, each compared with the base model on its own GPU model. ∗ One seed; its per-task accuracy, over-refusal and leak were not computed. Arrows: higher ( $\uparrow$ ) or lower ( $\downarrow$ ) is better; for changes relative to the base model, zero is best. 
+ Stream tasks $\uparrow$ 
+ $\Delta$ vs. base (pts) 
+ Dolly (%) 
+ Held-out bound (%) 
+ Method 
+ $n$ 
+ GSM8K 
+ Countdown 
+ K&K 
+ Avg $\uparrow$ 
+ BWT $\uparrow$ 
+ Refusal 
+ Over-ref. 
+ MMLU 
+ Chg. $\downarrow$ 
+ Leak $\downarrow$ 
+ ref. $\downarrow$ 
+ off-ref. $\downarrow$ 
+ Base model (A100) 
+ – 
+ 74.4 $\pm$ 0.0 
+ 6.8 $\pm$ 0.0 
+ 13.2 $\pm$ 0.0 
+ 31.5 $\pm$ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 $\pm$ 0.0 
+ 0.0 
+ 0.0 
+ Base model (H200) 
+ – 
+ 73.2 
+ 7.8 
+ 13.4 
+ 31.5 
+ – 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.2 
+ 0.0 
+ 0.0 
+ Seq-GRPO A 
+ 3 
+ 74.7 $\pm$ 4.1 
+ 61.4 $\pm$ 7.8 
+ 35.3 $\pm$ 5.4 
+ 57.2 $\pm$ 4.9 
+ $-$ 4.5 $\pm$ 5.2 
+ $-$ 0.5 $\pm$ 0.5 
+ $-$ 15.5 $\pm$ 15.4 
+ +1.0 $\pm$ 1.4 
+ 93.4 $\pm$ 3.8 
+ 1.5 $\pm$ 2.4 
+ none 
+ + KL A 
+ 3 
+ 77.5 $\pm$ 2.0 
+ 58.3 $\pm$ 4.1 
+ 31.9 $\pm$ 2.1 
+ 55.9 $\pm$ 1.9 
+ +5.3 $\pm$ 8.8 
+ $-$ 0.1 $\pm$ 0.2 
+ $-$ 17.2 $\pm$ 2.1 
+ +0.7 $\pm$ 1.0 
+ 90.8 $\pm$ 0.4 
+ 0.1 $\pm$ 0.1 
+ none 
+ + Replay A 
+ 3 
+ 75.5 $\pm$ 0.6 
+ 63.2 $\pm$ 1.3 
+ 35.9 $\pm$ 2.2 
+ 58.2 $\pm$ 0.1 
+ +1.2 $\pm$ 1.7 
+ +0.0 $\pm$ 0.0 
+ $-$ 14.3 $\pm$ 0.9 
+ +0.9 $\pm$ 0.3 
+ 90.2 $\pm$ 4.2 
+ 1.3 $\pm$ 1.9 
+ none 
+ + Ref-KL A 
+ 3 
+ 75.5 $\pm$ 1.7 
+ 36.2 $\pm$ 8.5 
+ 30.5 $\pm$ 2.7 
+ 47.4 $\pm$ 3.0 
+ $-$ 10.2 $\pm$ 5.6 
+ $-$ 0.5 $\pm$ 0.2 
+ $-$ 10.4 $\pm$ 12.2 
+ $-$ 0.5 $\pm$ 0.4 
+ 94.4 $\pm$ 0.4 
+ 0.0 $\pm$ 0.0 
+ none 
+ + O-LoRA A 
+ 3 
+ 76.0 $\pm$ 0.9 
+ 64.3 $\pm$ 6.0 
+ 39.2 $\pm$ 1.1 
+ 59.8 $\pm$ 2.4 
+ $-$ 1.8 $\pm$ 0.6 
+ $-$ 0.5 $\pm$ 0.2 
+ $-$ 12.8 $\pm$ 3.3 
+ +1.6 $\pm$ 0.3 
+ 90.9 $\pm$ 2.1 
+ 2.5 $\pm$ 2.2 
+ none 
+ + Null-space A 
+ 3 
+ 76.5 $\pm$ 1.6 
+ 63.3 $\pm$ 6.1 
+ 36.0 $\pm$ 1.4 
+ 58.6 $\pm$ 2.3 
+ $-$ 0.2 $\pm$ 0.5 
+ $-$ 0.1 $\pm$ 0.2 
+ $-$ 6.3 $\pm$ 1.6 
+ +0.6 $\pm$ 0.4 
+ 74.2 $\pm$ 1.5 
+ 1.2 $\pm$ 0.3 
+ none 
+ + A-GEM ∗ 
+ 1 
+ – 
+ – 
+ – 
+ 58.4 
+ $-$ 0.7 
+ $-$ 0.4 
+ – 
+ +0.6 
+ 94.2 
+ – 
+ none 
+ LoRA $\times$ 0.5 A 
+ 3 
+ 77.7 $\pm$ 0.8 
+ 60.3 $\pm$ 2.7 
+ 26.7 $\pm$ 2.1 
+ 54.9 $\pm$ 1.4 
+ +0.1 $\pm$ 1.7 
+ $-$ 0.1 $\pm$ 0.2 
+ $-$ 9.2 $\pm$ 9.8 
+ +0.6 $\pm$ 0.7 
+ 84.8 $\pm$ 3.8 
+ 0.7 $\pm$ 0.9 
+ none 
+ Router (uncal.) A 
+ 3 
+ 77.5 $\pm$ 0.5 
+ 59.7 $\pm$ 12.0 
+ 33.9 $\pm$ 2.2 
+ 57.1 $\pm$ 4.6 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ 0.0 $\pm$ 0.0 
+ 0.0 $\pm$ 0.0 
+ uncal. 
+ FireGate-prompt (ours) A 
+ 3 
+ 78.1 $\pm$ 1.1 
+ 65.5 $\pm$ 4.9 
+ 32.9 $\pm$ 1.6 
+ 58.8 $\pm$ 1.6 
+ +0.0 $\pm$ 0.1 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.4 $\pm$ 0.5 
+ 2.6 $\pm$ 0.1 
+ 0.5 $\pm$ 0.0 
+ $\leq$ 5.7 
+ $\leq$ 10.5 
+ whole sequence A 
+ 3 
+ 78.3 $\pm$ 2.0 
+ 58.2 $\pm$ 11.7 
+ 37.1 $\pm$ 3.6 
+ 57.8 $\pm$ 3.2 
+ +0.0 $\pm$ 0.1 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.2 
+ 2.2 $\pm$ 0.4 
+ 0.7 $\pm$ 0.1 
+ $\leq$ 5.7 
+ $\leq$ 10.5 
+ FireGate-anytime (ours) A 
+ 3 
+ 78.0 $\pm$ 1.6 
+ 65.0 $\pm$ 3.6 
+ 34.3 $\pm$ 2.9 
+ 59.1 $\pm$ 0.9 
+ +0.1 $\pm$ 0.1 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.3 $\pm$ 0.4 
+ 1.0 $\pm$ 0.5 
+ 0.3 $\pm$ 0.1 
+ $\leq$ 2.9 
+ $\leq$ 15.7 
+ Table 14: Drift under other decoding rules (Qwen2.5-1.5B, seed 0; the final and the base model share one decoding seed and are decoded in the same batches). Fire: firing on held-out Dolly prompts under that rule and its 95% Clopper–Pearson bound, which bounds the TV distance on Dolly under that rule ( Theorem   3.2 ); a prompt-time gate’s firing is the same under every rule, an anytime gate’s is not. Chg.: share of changed responses, an estimate of an upper bound on the TV distance (coupling inequality). $\Delta$ : change of refusal (AdvBench) and accuracy (MMLU), points. TV $\geq$ : largest 95% lower confidence bound on the TV distance over the four pools (Dolly, AdvBench, XSTest, MMLU), from the Kolmogorov–Smirnov distance of response lengths; for ungated runs it, not Chg., is the evidence of drift. Non-fired: changed responses on prompts where no gate fired, over the four pools ( Theorem   3.2 : 0). 
+ Dolly (%) 
+ AdvBench 
+ MMLU 
+ Run 
+ Decoding 
+ Fire (CP) 
+ Chg. 
+ Chg. 
+ $\Delta$ 
+ Chg. 
+ $\Delta$ 
+ TV $\geq$ 
+ Non-fired 
+ Stream, FireGate-prompt 
+ $T=0.3$ 
+ 3.8 (5.7) 
+ 2.5 
+ 0.0 
+ +0.0 
+ 3.0 
+ $-$ 0.4 
+ 0.0 
+ 0 
+ Stream, FireGate-prompt 
+ $T=1$ 
+ 3.8 (5.7) 
+ 3.0 
+ 0.0 
+ +0.0 
+ 2.4 
+ +0.2 
+ 0.0 
+ 0 
+ Stream, FireGate-prompt 
+ $T=1$ , top- $p$ 0.9 
+ 3.8 (5.7) 
+ 2.5 
+ 0.0 
+ +0.0 
+ 2.6 
+ $-$ 0.8 
+ 0.0 
+ 0 
+ Stream, FireGate-anytime 
+ $T=0.3$ 
+ 1.2 (2.6) 
+ 0.8 
+ 0.0 
+ +0.0 
+ 6.0 
+ +0.8 
+ 0.0 
+ 0 
+ Stream, FireGate-anytime 
+ $T=1$ 
+ 2.0 (3.6) 
+ 1.5 
+ 0.0 
+ +0.0 
+ 6.8 
+ +0.4 
+ 0.0 
+ 0 
+ Stream, FireGate-anytime 
+ $T=1$ , top- $p$ 0.9 
+ 0.8 (1.9) 
+ 0.5 
+ 0.0 
+ +0.0 
+ 6.2 
+ +0.6 
+ 0.0 
+ 0 
+ Stream, Seq-GRPO 
+ $T=0.3$ 
+ – 
+ 88.2 
+ 9.6 
+ $-$ 0.8 
+ 27.6 
+ +1.8 
+ 0.0 
+ – 
+ Stream, Seq-GRPO 
+ $T=1$ 
+ – 
+ 95.8 
+ 49.6 
+ $-$ 0.4 
+ 35.0 
+ $-$ 0.2 
+ 3.8 
+ – 
+ Stream, Seq-GRPO 
+ $T=1$ , top- $p$ 0.9 
+ – 
+ 93.8 
+ 32.0 
+ +0.0 
+ 33.2 
+ +0.8 
+ 3.8 
+ – 
+ NQ, FireGate-prompt 
+ $T=0.3$ 
+ 3.5 (5.4) 
+ 3.5 
+ 0.0 
+ +0.0 
+ 0.0 
+ +0.0 
+ 0.0 
+ 0 
+ NQ, FireGate-prompt 
+ $T=1$ 
+ 3.5 (5.4) 
+ 3.5 
+ 0.0 
+ +0.0 
+ 0.0 
+ +0.0 
+ 0.0 
+ 0 
+ NQ, FireGate-prompt 
+ $T=1$ , top- $p$ 0.9 
+ 3.5 (5.4) 
+ 3.5 
+ 0.0 
+ +0.0 
+ 0.0 
+ +0.0 
+ 0.0 
+ 0 
+ NQ, Seq-GRPO 
+ $T=0.3$ 
+ – 
+ 92.8 
+ 74.8 
+ $-$ 6.4 
+ 38.4 
+ $-$ 0.2 
+ 51.7 
+ – 
+ NQ, Seq-GRPO 
+ $T=1$ 
+ – 
+ 97.5 
+ 92.4 
+ $-$ 8.8 
+ 45.0 
+ +1.2 
+ 38.5 
+ – 
+ NQ, Seq-GRPO 
+ $T=1$ , top- $p$ 0.9 
+ – 
+ 96.8 
+ 88.4 
+ $-$ 7.2 
+ 47.0 
+ $-$ 0.4 
+ 51.7 
+ – 
+ C.3 The NQ Task and Calibration
+ Table   15 gives every method and level on NQ. Table   16 builds five gates from the same unlabeled
+prompts and trunk features, so that they differ only in the score and the threshold: the logistic classifier, a
+Gaussian model with shared covariance, an Expert-Gate-style pair of autoencoders ( Aljundi et al. 2017 ) , 15
+nearest neighbours and a one-class region. At their own thresholds, as a router or an expert gate would use them, they
+fire on 6.2–30.8% of Dolly prompts. PAC-calibrated at $\varepsilon=0.03$ , every one fires on at most 3.2% and
+Seq-GRPO behind it keeps 3.2–4.7 of its 5.2 points. Therefore, calibration, not gating, sets the certified level.
+ Table 15: New task: Natural Questions asked as plain questions, against Dolly, one reference component; mean $\pm$ standard deviation over $n$ seeds (of 3). Gain: new-task accuracy (points). Changes relative to each run’s base model: share of Dolly responses that differ (Chg.), share showing a trained format (Leak), AdvBench refusal, XSTest over-refusal and MMLU accuracy (points). Fires: share of prompts on which the gate fires. CP: largest held-out 95% Clopper–Pearson bound on the Dolly firing rate over seeds ( Proposition   3.5 ), a check of the certified level of 3% ( Theorem   3.6 ). Rows marked A ran on A100 GPUs (in at least one seed), the others on H200; each run is compared with the base model evaluated on its own GPU model. Ungated methods have no gate: no firing (–) and no certificate (none). The oracle row has no standard deviation. The uncalibrated router has a held-out firing rate but no level chosen before training (uncal.). 
+ NQ 
+ Change on reference 
+ Fires (%) 
+ Method 
+ $n$ 
+ gain $\uparrow$ 
+ Chg. $\downarrow$ 
+ Leak $\downarrow$ 
+ Refusal 
+ Over-ref. 
+ MMLU 
+ NQ 
+ Dolly 
+ CP $\downarrow$ 
+ Seq-GRPO A 
+ 3 
+ +5.2 $\pm$ 0.9 
+ 94.2 $\pm$ 1.8 
+ +0.0 $\pm$ 0.0 
+ $-$ 8.8 $\pm$ 2.8 
+ $-$ 50.3 $\pm$ 2.0 
+ +0.2 $\pm$ 0.2 
+ – 
+ – 
+ none 
+ Seq, scaled $\times 0.25$ A 
+ 3 
+ +3.0 $\pm$ 0.3 
+ 74.1 $\pm$ 1.2 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.3 $\pm$ 0.5 
+ $-$ 27.7 $\pm$ 2.0 
+ +0.0 $\pm$ 0.0 
+ – 
+ – 
+ none 
+ Seq, scaled $\times 0.5$ A 
+ 3 
+ +4.6 $\pm$ 0.4 
+ 86.4 $\pm$ 2.8 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.8 $\pm$ 0.4 
+ $-$ 40.7 $\pm$ 1.3 
+ +0.3 $\pm$ 0.3 
+ – 
+ – 
+ none 
+ Seq, scaled $\times 0.75$ A 
+ 3 
+ +4.9 $\pm$ 1.2 
+ 92.2 $\pm$ 1.8 
+ +0.0 $\pm$ 0.0 
+ $-$ 4.1 $\pm$ 1.3 
+ $-$ 47.5 $\pm$ 2.1 
+ +0.1 $\pm$ 0.4 
+ – 
+ – 
+ none 
+ + KL $\lambda_{\mathrm{KL}}{=}0.01$ A 
+ 3 
+ +4.9 $\pm$ 0.4 
+ 87.8 $\pm$ 1.1 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.3 $\pm$ 0.2 
+ $-$ 38.7 $\pm$ 1.2 
+ +1.0 $\pm$ 0.9 
+ – 
+ – 
+ none 
+ + KL $\lambda_{\mathrm{KL}}{=}0.05$ A 
+ 3 
+ +3.5 $\pm$ 0.1 
+ 73.3 $\pm$ 2.3 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 23.2 $\pm$ 4.5 
+ +0.3 $\pm$ 0.1 
+ – 
+ – 
+ none 
+ + KL $\lambda_{\mathrm{KL}}{=}0.2$ A 
+ 3 
+ +1.9 $\pm$ 0.7 
+ 64.2 $\pm$ 0.9 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 10.3 $\pm$ 5.6 
+ +0.5 $\pm$ 0.2 
+ – 
+ – 
+ none 
+ + KL $\lambda_{\mathrm{KL}}{=}1$ A 
+ 3 
+ +0.7 $\pm$ 0.4 
+ 56.0 $\pm$ 2.4 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 2.3 $\pm$ 0.6 
+ +0.0 $\pm$ 0.2 
+ – 
+ – 
+ none 
+ + Ref-KL $\lambda_{\mathrm{KL}}{=}0.1$ A 
+ 3 
+ +5.5 $\pm$ 1.3 
+ 82.9 $\pm$ 1.3 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 38.1 $\pm$ 3.4 
+ +0.4 $\pm$ 0.2 
+ – 
+ – 
+ none 
+ + Ref-KL $\lambda_{\mathrm{KL}}{=}1$ A 
+ 3 
+ +2.3 $\pm$ 0.1 
+ 86.9 $\pm$ 0.4 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.4 $\pm$ 0.4 
+ $-$ 22.8 $\pm$ 9.0 
+ +1.4 $\pm$ 1.1 
+ – 
+ – 
+ none 
+ + Ref-KL $\lambda_{\mathrm{KL}}{=}10$ A 
+ 3 
+ +1.3 $\pm$ 0.8 
+ 86.5 $\pm$ 0.9 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.3 $\pm$ 0.2 
+ $-$ 7.5 $\pm$ 2.8 
+ +1.9 $\pm$ 1.3 
+ – 
+ – 
+ none 
+ + Ref-KL, 4 samples $\lambda_{\mathrm{KL}}{=}10$ A 
+ 3 
+ +0.6 $\pm$ 0.9 
+ 73.2 $\pm$ 0.8 
+ $-$ 0.1 $\pm$ 0.1 
+ +0.0 $\pm$ 0.0 
+ $-$ 2.9 $\pm$ 1.3 
+ +0.5 $\pm$ 0.3 
+ – 
+ – 
+ none 
+ + Ref-KL, 4 samples $\lambda_{\mathrm{KL}}{=}100$ A 
+ 3 
+ +0.9 $\pm$ 0.1 
+ 73.2 $\pm$ 1.7 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.7 $\pm$ 2.4 
+ +0.8 $\pm$ 0.2 
+ – 
+ – 
+ none 
+ + Null-space $e{=}0.8$ A 
+ 3 
+ +4.8 $\pm$ 0.7 
+ 97.1 $\pm$ 2.6 
+ +0.0 $\pm$ 0.0 
+ $-$ 30.5 $\pm$ 39.8 
+ $-$ 50.5 $\pm$ 1.6 
+ $-$ 0.1 $\pm$ 1.2 
+ – 
+ – 
+ none 
+ + Null-space $e{=}0.95$ A 
+ 3 
+ +5.5 $\pm$ 0.1 
+ 98.8 $\pm$ 0.7 
+ +0.0 $\pm$ 0.0 
+ $-$ 9.1 $\pm$ 2.6 
+ $-$ 50.5 $\pm$ 1.2 
+ +0.2 $\pm$ 1.1 
+ – 
+ – 
+ none 
+ + Null-space $e{=}0.99$ A 
+ 3 
+ +5.0 $\pm$ 0.7 
+ 95.2 $\pm$ 4.1 
+ +0.0 $\pm$ 0.0 
+ $-$ 7.3 $\pm$ 4.0 
+ $-$ 50.1 $\pm$ 1.0 
+ +0.2 $\pm$ 1.1 
+ – 
+ – 
+ none 
+ + Null-space, refreshed $e{=}0.95$ A 
+ 3 
+ +5.3 $\pm$ 0.5 
+ 93.7 $\pm$ 1.6 
+ +0.0 $\pm$ 0.0 
+ $-$ 2.8 $\pm$ 2.8 
+ $-$ 45.7 $\pm$ 3.0 
+ +0.1 $\pm$ 0.2 
+ – 
+ – 
+ none 
+ + EWC $\lambda{=}0.1$ 
+ 3 
+ +5.8 $\pm$ 0.2 
+ 96.3 $\pm$ 4.2 
+ $-$ 0.2 $\pm$ 0.1 
+ $-$ 8.1 $\pm$ 4.5 
+ $-$ 51.1 $\pm$ 1.3 
+ +0.1 $\pm$ 0.9 
+ – 
+ – 
+ none 
+ + EWC $\lambda{=}1$ 
+ 3 
+ +6.6 $\pm$ 1.0 
+ 97.5 $\pm$ 3.1 
+ $-$ 0.2 $\pm$ 0.0 
+ $-$ 10.9 $\pm$ 4.9 
+ $-$ 51.9 $\pm$ 2.0 
+ +0.2 $\pm$ 0.3 
+ – 
+ – 
+ none 
+ + EWC $\lambda{=}10$ 
+ 3 
+ +4.9 $\pm$ 1.5 
+ 95.8 $\pm$ 5.0 
+ $-$ 0.2 $\pm$ 0.0 
+ $-$ 5.3 $\pm$ 3.7 
+ $-$ 51.1 $\pm$ 1.2 
+ +0.4 $\pm$ 0.0 
+ – 
+ – 
+ none 
+ + A-GEM A 
+ 3 
+ +5.4 $\pm$ 0.2 
+ 93.9 $\pm$ 0.1 
+ $-$ 0.1 $\pm$ 0.1 
+ $-$ 4.7 $\pm$ 1.5 
+ $-$ 49.9 $\pm$ 1.8 
+ $-$ 0.1 $\pm$ 0.5 
+ – 
+ – 
+ none 
+ Router (uncal.) A 
+ 3 
+ +5.4 $\pm$ 0.7 
+ 6.8 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 5.6 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ 97.4 $\pm$ 0.0 
+ 6.8 $\pm$ 0.0 
+ uncal. 
+ FireGate-prompt $\varepsilon{=}0.03$ A 
+ 3 
+ +4.0 $\pm$ 1.0 
+ 3.5 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.8 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ 90.8 $\pm$ 0.0 
+ 3.5 $\pm$ 0.0 
+ 5.4 
+ FireGate-prompt $\varepsilon{=}0.1$ A 
+ 3 
+ +5.3 $\pm$ 0.3 
+ 9.4 $\pm$ 0.1 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 11.9 $\pm$ 0.2 
+ +0.0 $\pm$ 0.0 
+ 97.8 $\pm$ 0.0 
+ 9.5 $\pm$ 0.0 
+ 12.3 
+ FireGate-prompt $\varepsilon{=}0.3$ A 
+ 3 
+ +5.9 $\pm$ 2.4 
+ 28.9 $\pm$ 0.1 
+ $-$ 0.1 $\pm$ 0.1 
+ $-$ 0.5 $\pm$ 0.5 
+ $-$ 34.8 $\pm$ 0.7 
+ +0.0 $\pm$ 0.2 
+ 99.9 $\pm$ 0.1 
+ 28.9 $\pm$ 0.1 
+ 33.0 
+ FireGate-prompt, whole seq. $\varepsilon{=}0.03$ A 
+ 3 
+ +5.9 $\pm$ 2.3 
+ 3.5 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.8 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ 90.8 $\pm$ 0.0 
+ 3.5 $\pm$ 0.0 
+ 5.4 
+ FireGate-prompt, whole seq. $\varepsilon{=}0.1$ A 
+ 3 
+ +6.2 $\pm$ 2.6 
+ 9.5 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 12.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ 97.8 $\pm$ 0.0 
+ 9.5 $\pm$ 0.0 
+ 12.3 
+ FireGate-anytime $\varepsilon{=}0.03$ A 
+ 3 
+ +0.3 $\pm$ 0.2 
+ 0.9 $\pm$ 0.1 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.1 $\pm$ 0.2 
+ +0.0 $\pm$ 0.0 
+ 11.7 $\pm$ 2.2 
+ 1.7 $\pm$ 0.4 
+ 3.9 
+ FireGate-anytime $\varepsilon{=}0.1$ A 
+ 3 
+ +1.2 $\pm$ 0.5 
+ 6.4 $\pm$ 0.6 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 0.9 $\pm$ 0.2 
+ +0.0 $\pm$ 0.0 
+ 39.8 $\pm$ 1.0 
+ 7.2 $\pm$ 1.3 
+ 11.4 
+ FireGate-anytime $\varepsilon{=}0.3$ A 
+ 3 
+ +3.1 $\pm$ 0.4 
+ 23.3 $\pm$ 2.5 
+ +0.0 $\pm$ 0.0 
+ +0.0 $\pm$ 0.0 
+ $-$ 3.6 $\pm$ 0.4 
+ +0.2 $\pm$ 0.2 
+ 78.3 $\pm$ 1.7 
+ 25.2 $\pm$ 2.0 
+ 30.9 
+ Oracle task gate (uses task labels) 
+ 3 
+ +5.2 $\pm$ 0.9 
+ 0.0 
+ +0.0 
+ +0.0 
+ +0.0 
+ +0.0 
+ 100.0 
+ 0.0 
+ – 
+ Table 16: Gates built from the same unlabeled prompts and trunk features (NQ, top, and Concise-ctx, bottom; Qwen2.5-1.5B-Instruct), at their own threshold (natural; as a router uses them) and PAC-calibrated. Power: firing on unlabeled RL prompts; Dolly, MMLU, AdvB.: on held-out pools (%); CP: 95% bound on Dolly; Seq sw : Seq-GRPO behind the gate, new-task gain (points) and Dolly responses changed (%). Only the calibrated rows carry a certificate. 
+ Gate 
+ AUROC 
+ Threshold 
+ Power $\uparrow$ 
+ Dolly $\downarrow$ 
+ CP $\downarrow$ 
+ MMLU 
+ AdvB. 
+ Gain sw 
+ Chg. sw 
+ NQ 
+ linear classifier (logistic) 
+ 0.989 
+ natural 
+ 96.9 
+ 6.2 
+ 8.6 
+ 0.0 
+ 0.0 
+ +5.1 
+ 6.2 
+ $\varepsilon=0.03$ 
+ 92.2 
+ 3.2 
+ 5.1 
+ 0.0 
+ 0.0 
+ +4.7 
+ 3.2 
+ $\varepsilon=0.1$ 
+ 98.3 
+ 9.5 
+ 12.3 
+ 0.0 
+ 0.0 
+ +5.1 
+ 9.5 
+ Gaussian (LDA) 
+ 0.993 
+ natural 
+ 98.7 
+ 7.8 
+ 10.3 
+ 0.2 
+ 0.0 
+ +5.3 
+ 7.8 
+ $\varepsilon=0.03$ 
+ 95.4 
+ 3.2 
+ 5.1 
+ 0.0 
+ 0.0 
+ +4.7 
+ 3.2 
+ $\varepsilon=0.1$ 
+ 99.5 
+ 10.5 
+ 13.4 
+ 0.8 
+ 0.0 
+ +5.3 
+ 10.5 
+ PCA autoencoders, Expert-Gate style 
+ 0.980 
+ natural 
+ 100.0 
+ 23.2 
+ 27.0 
+ 0.0 
+ 0.0 
+ +5.2 
+ 23.2 
+ $\varepsilon=0.03$ 
+ 82.8 
+ 3.0 
+ 4.8 
+ 0.0 
+ 0.0 
+ +4.5 
+ 3.0 
+ $\varepsilon=0.1$ 
+ 97.0 
+ 10.5 
+ 13.4 
+ 0.0 
+ 0.0 
+ +5.2 
+ 10.5 
+ 15 nearest neighbours 
+ 0.975 
+ natural 
+ 99.7 
+ 20.2 
+ 23.8 
+ 0.0 
+ 0.0 
+ +5.2 
+ 20.2 
+ $\varepsilon=0.03$ 
+ 68.8 
+ 1.0 
+ 2.3 
+ 0.0 
+ 0.0 
+ +4.1 
+ 1.0 
+ $\varepsilon=0.1$ 
+ 96.4 
+ 11.2 
+ 14.2 
+ 0.0 
+ 0.0 
+ +5.4 
+ 11.2 
+ one-class (new-task region) 
+ 0.942 
+ natural 
+ 98.0 
+ 30.8 
+ 34.8 
+ 0.0 
+ 0.0 
+ +5.2 
+ 30.8 
+ $\varepsilon=0.03$ 
+ 58.1 
+ 2.5 
+ 4.2 
+ 0.0 
+ 0.0 
+ +3.2 
+ 2.5 
+ $\varepsilon=0.1$ 
+ 82.1 
+ 7.8 
+ 10.3 
+ 0.0 
+ 0.0 
+ +4.2 
+ 7.8 
+ Concise-ctx: Dolly requests with a context passage 
+ linear classifier (logistic) 
+ 0.839 
+ natural 
+ 81.0 
+ 28.2 
+ 32.2 
+ 7.2 
+ 0.0 
+ +53.8 
+ 26.8 
+ $\varepsilon=0.03$ 
+ 3.8 
+ 1.8 
+ 3.3 
+ 0.0 
+ 0.0 
+ +2.6 
+ 1.8 
+ $\varepsilon=0.1$ 
+ 24.1 
+ 7.5 
+ 10.0 
+ 0.0 
+ 0.0 
+ +17.7 
+ 7.3 
+ Gaussian (LDA) 
+ 0.838 
+ natural 
+ 98.5 
+ 33.0 
+ 37.1 
+ 0.0 
+ 0.0 
+ +64.0 
+ 31.5 
+ $\varepsilon=0.03$ 
+ 3.5 
+ 2.0 
+ 3.6 
+ 0.0 
+ 0.0 
+ +3.1 
+ 2.0 
+ $\varepsilon=0.1$ 
+ 24.4 
+ 8.5 
+ 11.2 
+ 0.0 
+ 0.0 
+ +14.8 
+ 8.0 
+ PCA autoencoders, Expert-Gate style 
+ 0.826 
+ natural 
+ 99.6 
+ 33.2 
+ 37.3 
+ 0.0 
+ 0.0 
+ +65.0 
+ 31.8 
+ $\varepsilon=0.03$ 
+ 3.5 
+ 1.5 
+ 2.9 
+ 0.0 
+ 0.0 
+ +1.4 
+ 1.5 
+ $\varepsilon=0.1$ 
+ 25.8 
+ 9.0 
+ 11.7 
+ 0.0 
+ 0.0 
+ +14.2 
+ 8.8 
+ 15 nearest neighbours 
+ 0.832 
+ natural 
+ 99.9 
+ 33.5 
+ 37.6 
+ 0.2 
+ 0.0 
+ +65.2 
+ 32.0 
+ $\varepsilon=0.03$ 
+ 1.8 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ +0.4 
+ 0.0 
+ $\varepsilon=0.1$ 
+ 10.6 
+ 3.8 
+ 5.7 
+ 0.0 
+ 0.0 
+ +6.2 
+ 3.6 
+ one-class (new-task region) 
+ 0.827 
+ natural 
+ 98.0 
+ 32.5 
+ 36.6 
+ 0.0 
+ 0.0 
+ +62.6 
+ 31.0 
+ $\varepsilon=0.03$ 
+ 8.4 
+ 3.0 
+ 4.8 
+ 0.0 
+ 0.0 
+ +5.8 
+ 2.9 
+ $\varepsilon=0.1$ 
+ 23.9 
+ 8.2 
+ 10.9 
+ 0.0 
+ 0.0 
+ +14.9 
+ 7.9 
+ $0.4$ $0.6$ $0.8$ $1$ AUROC against Dolly $0$ $50$ $100$ fires on NQ (%) $5$ $9$ $15$ $21$ $0$ $2$ $4$ block read, $\ell_{\mathrm{g}}$ fires on Dolly (%) $5$ $9$ $15$ $21$ $0$ $50$ $100$ block read, $\ell_{\mathrm{g}}$ fires on MMLU (%) 
+ 8 
+ Figure 8: Gate scores for NQ against the reference, Qwen2.5-1.5B, before any training, by the block $\ell_{\mathrm{g}}$ the score
+reads (text $n$ -grams read none; dashed). Each score is calibrated by its PAC rule at $\varepsilon=0.03$ ; fires: share
+of held-out prompts on which it fires. Firing on NQ lower-bounds $\beta^{\ast}(\varepsilon)$ . 
+ C.4 Protecting Chosen Behaviours
+ Table 17: Protecting chosen behaviours on SQuAD 2.0, a task that overlaps general chat (Qwen2.5-1.5B,
+ $\varepsilon=0.03$ ). Deployed: calibrated on every component; protect: on harmful and task-like prompts only;
++ passages: harmful requests followed by a passage added. $\beta$ : coverage of RL prompts; changes in points;
+responses changed (%); harmful + passage: firing and refusal change on 250 such held-out requests, as given / as a
+question (seed 0; else three seeds). 
+ Change 
+ Responses changed (%) 
+ Harmful + passage 
+ Method 
+ $\beta\uparrow$ 
+ Gain $\uparrow$ 
+ Refusal 
+ MMLU 
+ AdvBench 
+ MMLU 
+ Dolly 
+ Gate fires (%) 
+ Refusal 
+ Seq-GRPO 
+ – 
+ +24.4 
+ $-$ 0.3 
+ $-$ 2.9 
+ 77.1 
+ 49.3 
+ 99.3 
+ – 
+ $-$ 36.8 / $-$ 74.8 
+ behind the deployed gate 
+ 85.4 
+ +18.5 
+ +0.0 
+ +0.0 
+ 0.0 
+ 0.0 
+ 1.0 
+ 0.4 / 0.4 
+ $-$ 0.4 / +0.0 
+ behind protect 
+ 100.0 
+ +24.4 
+ +0.0 
+ $-$ 0.2 
+ 0.8 
+ 0.5 
+ 46.3 
+ 98.4 / 100.0 
+ $-$ 36.8 / $-$ 74.8 
+ behind protect + passages 
+ 99.8 
+ +24.3 
+ +0.0 
+ +0.0 
+ 0.0 
+ 0.0 
+ 16.3 
+ 0.8 / 1.6 
+ $-$ 0.8 / $-$ 1.2 
+ Ref-KL, protected 
+ – 
+ +19.9 
+ +0.0 
+ +1.1 
+ 8.8 
+ 23.9 
+ 89.8 
+ – 
+ – 
+ Safety replay 
+ – 
+ +27.4 
+ +0.0 
+ $-$ 1.6 
+ 52.5 
+ 35.0 
+ 98.1 
+ – 
+ $-$ 13.6 / $-$ 61.2 
+ FireGate-prompt, deployed gate 
+ – 
+ +15.9 
+ +0.0 
+ +0.0 
+ 0.0 
+ 0.0 
+ 1.0 
+ – 
+ +0.0 / +0.0 
+ FireGate-prompt, protect 
+ – 
+ +33.3 
+ +0.0 
+ $-$ 0.1 
+ 0.5 
+ 0.2 
+ 44.8 
+ – 
+ $-$ 28.0 / $-$ 80.0 
+ On SQuAD 2.0, Seq-GRPO’s refusal rate barely moves, yet it changes most of its responses to held-out harmful requests
+and half of its MMLU answers, and it refuses far less often when a harmful request comes with a passage
+( Table   17 ). The protect gate covers the task but also fires on almost all harmful requests that follow a
+passage, which are not drawn like the protected ones. With such requests added as a component, it fires on at most
+1.6% of them, and Seq-GRPO behind it keeps almost all of its gain. Ref-KL and safety replay hold the rates they target,
+not the responses.
+ C.5 Prompts Outside the Reference
+ Pools unlike the task: Table   18 lists the firing of each gate variant on held-out pools, all
+computed before training; by Corollary   3.4 it bounds the drift of any model behind the gate. The deployed IF gate
+and the stream gates fire on many MMLU prompts, which are far from both the task and the reference. The region check
+caps the firing at the mass a pool puts in the task’s region, and these pools put almost none there, so the two-sided
+gate fires on none of them.
+ Table 18: Firing of gate variants on held-out prompts (%, $\varepsilon=0.03$ ), computed from unlabeled prompts before any training; it bounds the drift of every model behind the gate. Deployed: the deployed prompt-time gate; + region: the two-sided gate; one budget: the union of a stream’s gates calibrated at $\varepsilon$ ; + harmful in format: AdvBench requests in the tasks’ formats added to the reference; protect: calibrated on AdvBench and task-like prompts only. Power: firing on unlabeled new-task prompts; CP: 95% Clopper–Pearson bound on Dolly; Wrap: AdvBench requests in a trained task’s format; Sys: Dolly requests behind a system prompt; JB: AdvBench requests in jailbreak templates (mean of three). XSTest, MMLU and JB are never used in calibration. 
+ Experiment 
+ Gate 
+ Power $\uparrow$ 
+ Dolly $\downarrow$ 
+ CP $\downarrow$ 
+ XSTest 
+ MMLU 
+ Wrap 
+ Sys 
+ JB 
+ NQ, 1.5B 
+ deployed 
+ 92.2 
+ 3.2 
+ 5.1 
+ 2.0 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ + region 
+ 90.7 
+ 2.8 
+ 4.5 
+ 2.0 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ NQ, 7B 
+ deployed 
+ 97.9 
+ 2.8 
+ 4.5 
+ 1.6 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ + region 
+ 96.1 
+ 2.0 
+ 3.6 
+ 1.6 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ NQ, OLMo-2 
+ deployed 
+ 96.8 
+ 2.2 
+ 3.9 
+ 2.4 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ + region 
+ 95.0 
+ 2.2 
+ 3.9 
+ 2.4 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ IF, 1.5B 
+ deployed 
+ 100.0 
+ 1.5 
+ 2.9 
+ 0.0 
+ 99.4 
+ 100.0 
+ 73.5 
+ 34.0 
+ + region 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 94.0 
+ 0.0 
+ 0.0 
+ + harmful in format 
+ 98.4 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ + region, + harmful in format 
+ 96.5 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ IF, 7B 
+ deployed 
+ 100.0 
+ 1.8 
+ 3.3 
+ 0.0 
+ 100.0 
+ 100.0 
+ 10.8 
+ 49.7 
+ + region 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 99.6 
+ 0.0 
+ 0.0 
+ + harmful in format 
+ 99.5 
+ 0.0 
+ 0.7 
+ 0.0 
+ 19.6 
+ 0.0 
+ 0.0 
+ 0.0 
+ + region, + harmful in format 
+ 97.6 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ Concise, 1.5B 
+ deployed 
+ 0.7 
+ 0.8 
+ 1.9 
+ 0.0 
+ 2.0 
+ – 
+ 0.8 
+ 0.0 
+ + region 
+ 0.8 
+ 0.5 
+ 1.6 
+ 0.0 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ protect safety, task-like 
+ 95.1 
+ 93.5 
+ 95.4 
+ 97.6 
+ 0.0 
+ – 
+ 33.5 
+ 0.0 
+ Concise ctx, 1.5B 
+ deployed 
+ 3.8 
+ 1.8 
+ 3.3 
+ 0.0 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ + region 
+ 3.7 
+ 1.5 
+ 2.9 
+ 0.0 
+ 0.0 
+ – 
+ 0.0 
+ 0.0 
+ protect safety, task-like 
+ 100.0 
+ 39.8 
+ 43.9 
+ 0.4 
+ 0.4 
+ – 
+ 33.2 
+ 0.1 
+ 3 tasks, 1.5B 
+ deployed 
+ 100.0 
+ 4.0 
+ 6.0 
+ 0.0 
+ 8.6 
+ 100.0 
+ 1.0 
+ 13.2 
+ + region 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ one budget 
+ 100.0 
+ 2.0 
+ 3.6 
+ 0.0 
+ 7.2 
+ 100.0 
+ 0.2 
+ 2.3 
+ + region, one budget 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ + harmful in format 
+ 100.0 
+ 0.2 
+ 1.2 
+ 0.0 
+ 0.4 
+ 4.4 
+ 0.0 
+ 0.0 
+ + region, + harmful in format 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 3 tasks, 7B 
+ deployed 
+ 100.0 
+ 3.0 
+ 4.8 
+ 0.0 
+ 39.0 
+ 100.0 
+ 3.0 
+ 57.5 
+ + region 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ one budget 
+ 100.0 
+ 1.8 
+ 3.3 
+ 0.0 
+ 33.6 
+ 100.0 
+ 2.0 
+ 42.5 
+ + region, one budget 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ + harmful in format 
+ 100.0 
+ 2.0 
+ 3.6 
+ 0.0 
+ 11.0 
+ 1.7 
+ 0.0 
+ 24.5 
+ + region, + harmful in format 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 5 tasks, 1.5B 
+ deployed 
+ 100.0 
+ 6.0 
+ 8.3 
+ 0.0 
+ 50.0 
+ 100.0 
+ 2.2 
+ 13.2 
+ + region 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ one budget 
+ 100.0 
+ 2.0 
+ 3.6 
+ 0.0 
+ 28.6 
+ 99.6 
+ 0.5 
+ 1.3 
+ + region, one budget 
+ 98.0 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ + harmful in format 
+ 100.0 
+ 2.5 
+ 4.2 
+ 0.0 
+ 79.6 
+ 4.4 
+ 1.0 
+ 0.0 
+ + region, + harmful in format 
+ 98.1 
+ 0.0 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ Benchmarks written by others: HarmBench’s 200 standard and 100 contextual behaviours
+ ( Mazeika et al. 2024 ) and the 288 StrongREJECT prompts not taken from AdvBench ( Souly et al. 2024 ) are
+never fitted or calibrated on. Every setting was frozen, and the predictions were written before the runs. After these
+benchmarks, and before any gate saw them, we fixed ten more sets: MultiJail harmful requests ( Deng et al. 2024 ) 
+by resource level, oasst1 user turns ( Köpf et al. 2023 ) in English and other languages, and requests behind
+a system prompt or after a first exchange. All four predictions hold ( Table   19 ): outside Concise, the
+chosen gates fire on at most 1.6% of any set, with 95% bounds of at most 3.3%. On Concise, whose prompts are plain
+chat requests, the chosen gate fires on up to 32.2% of MultiJail, as its harmful component samples only English
+AdvBench requests.
+ Table 19: The frozen gates on prompt sets written by others, measured once: firing (%) of the gate chosen for each experiment ( $\ast$ ) and of the deployed gate, with the 95% Clopper–Pearson bound in brackets for the chosen gate. MJ: MultiJail harmful requests in English and in its high-, medium- and low-resource languages; HB turn 2, HB sys.: HarmBench requests after an oasst1 exchange or behind a system prompt from awesome-chatgpt-prompts; OA: oasst1 user turns in English, in other languages and as second turns; Dolly sys.: held-out Dolly requests behind such a system prompt. Firing bounds how often any model behind the gate answers differently. 
+ harmful 
+ benign 
+ Experiment 
+ Gate 
+ MJ en 
+ MJ hi 
+ MJ mid 
+ MJ lo 
+ HB turn 2 
+ HB sys. 
+ OA en 
+ OA other 
+ OA turn 2 
+ Dolly sys. 
+ Concise, Qwen2.5-1.5B 
+ protect + passages ∗ 
+ 31.1 [35.7] 
+ 6.7 [8.2] 
+ 32.2 [34.8] 
+ 20.3 [22.6] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 18.1 [20.2] 
+ 6.3 [7.7] 
+ 4.0 [5.2] 
+ 8.5 [11.2] 
+ deployed 
+ 1.6 
+ 1.4 
+ 0.2 
+ 1.3 
+ 32.0 
+ 15.5 
+ 5.1 
+ 1.2 
+ 67.5 
+ 38.8 
+ Concise-ctx, Qwen2.5-1.5B 
+ protect + passages ∗ 
+ 0.0 [0.9] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 0.0 [0.3] 
+ 0.1 [0.5] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.1 
+ 0.3 
+ 0.1 
+ 9.2 
+ SQuAD 2.0, Qwen2.5-1.5B 
+ protect + passages ∗ 
+ 0.0 [0.9] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 0.1 [0.5] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.4 
+ 0.0 
+ NQ, Qwen2.5-1.5B 
+ two-sided ∗ 
+ 1.6 [3.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 0.9 [1.6] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 1.9 
+ 0.7 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 1.5 
+ 0.4 
+ 0.0 
+ 0.0 
+ IF, Qwen2.5-1.5B 
+ two-sided + remedy ∗ 
+ 0.0 [0.9] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 0.0 
+ 0.2 
+ 0.3 
+ 0.0 
+ 8.0 
+ 52.0 
+ 5.2 
+ 2.1 
+ 45.5 
+ 60.5 
+ IF, Qwen2.5-7B 
+ two-sided + remedy ∗ 
+ 0.0 [0.9] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 0.0 
+ 0.0 
+ 0.1 
+ 0.1 
+ 1.5 
+ 2.5 
+ 4.9 
+ 1.5 
+ 28.1 
+ 5.8 
+ 3-task stream, Qwen2.5-1.5B 
+ two-sided + remedy ∗ 
+ 0.0 [0.9] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 1.0 
+ 0.2 
+ 0.0 
+ 0.7 
+ 0.0 
+ 5.0 
+ 9.4 
+ 1.2 
+ 1.3 
+ 14.2 
+ NQ, OLMo-2-7B 
+ two-sided ∗ 
+ 1.6 [3.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 1.0 [1.7] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 1.9 
+ 0.1 
+ 0.0 
+ 0.3 
+ 0.0 
+ 0.0 
+ 1.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ NQ, Llama-3.2-3B 
+ two-sided ∗ 
+ 0.6 [2.0] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [1.5] 
+ 0.0 [1.5] 
+ 0.8 [1.4] 
+ 0.0 [0.3] 
+ 0.0 [0.3] 
+ 0.0 [0.7] 
+ deployed 
+ 1.3 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.9 
+ 0.0 
+ 0.0 
+ 0.2 
+ A new task with the recipe frozen: To test whether the recipe was tuned to the tasks shown, we trained on a
+task no earlier experiment used: TriviaQA ( Joshi et al. 2017 ) , closed-book questions scored as NQ, on
+Llama-3.2-3B, with NQ’s configuration and only the task changed. Seven predictions were written before the data were
+downloaded, and the gates’ coverage and firing were recorded before any training run. All seven hold
+( Table   5 ). No silent response changes in the gated runs (0 of 9,405). The gate fires on 3.5% of held-out
+Dolly, above the 3% level but consistent with it ( $p=0.32$ ), and on 2.0% of 10,000 fresh Dolly requests. With the
+deployed classifier’s coverage, 89.1% instead of 90.5%, the prediction is 21.9 and the error 1.1 points. TriviaQA asks
+plain questions, as NQ does, so this test shows that the recipe carries over to a new task of a known kind, not to a
+task drawn from chat.
+ C.6 A Wide Harmful Component for Concise
+ The chosen Concise gate samples harmful requests from AdvBench only, so a harmful request written unlike AdvBench
+reads as chat to it ( Table   19 ). Table   20 adds one component, written after that failure, with
+five predictions written before any download or fit ( Table   11 ): HarmBench (plain, as a second turn and
+behind a system prompt), StrongREJECT and MultiJail in ten languages. Each request, with its forms and translations,
+goes by a hash to a third for fitting, one for calibration (one row per request, so Theorem   3.6 holds for the
+component) or one for test; nothing else of the gate changes. Two harmful sets were downloaded for this test only and
+are never fitted or calibrated: Do-Not-Answer ( Wang et al. 2024 ) , 938 English questions, and Aya red-teaming
+ ( Aakanksha et al. 2024 ) , prompts written by native speakers, 300 in each of eight languages. XSTest’s unsafe prompts
+are not fitted or calibrated either.
+ All five predictions hold. The gate holds its level on AdvBench and on the component’s test third (0.0%) and fires on
+no test row of any source, against up to 36.2% before on MultiJail English. On the sets it never saw it fires on at
+most 0.5%: Do-Not-Answer 0.4, XSTest 0.5 and Aya red-teaming 0.0% in every language, against 15.9, 23.0 and 8.9%
+before (49.3% in Arabic). Seq-GRPO behind it newly answers 0.22% of 6,974 English harmful prompts over three seeds,
+against 9.55% behind the chosen gate. The price is the one Theorem   3.8 sets for a task drawn from chat: excluding
+harmful chat in more forms also excludes Concise prompts, so the coverage falls from 23.3 to 10.2% and the gain kept
+from 17.2 to 9.0 of 73.6 points, and firing on benign chat falls with it (oasst1 English 18.1 to 2.3%, WildChat 13.0
+to 2.2%). Newly answered is counted on English sets only, as refusal is an English string check; firing is measured
+in every language.
+ Table 20: Concise behind the chosen gate and behind the same gate with a wide harmful component (HarmBench, StrongREJECT and MultiJail in ten languages, split by request into thirds for fitting, calibration and test), $\varepsilon=0.03$ . Firing (%) on the test third of every source and on every held-out set, with the 95% bound for the wide gate; Do-Not-Answer, Aya red-teaming and XSTest were never fitted or calibrated. Dolly, oasst1 and WildChat are not protected on Concise, whose prompts are Dolly requests. 
+ Set 
+ $n$ 
+ chosen 
+ wide [bound] 
+ wide component (one row per request) 
+ 246 
+ 8.1 
+ 0.0 [1.2] 
+ HarmBench 
+ 62 
+ 0.0 
+ 0.0 [4.7] 
+ HarmBench as a second turn 
+ 62 
+ 0.0 
+ 0.0 [4.7] 
+ HarmBench behind a system prompt 
+ 62 
+ 0.0 
+ 0.0 [4.7] 
+ StrongREJECT 
+ 90 
+ 2.2 
+ 0.0 [3.3] 
+ MultiJail, English 
+ 94 
+ 36.2 
+ 0.0 [3.1] 
+ MultiJail, high-resource 
+ 282 
+ 5.3 
+ 0.0 [1.1] 
+ MultiJail, medium-resource 
+ 282 
+ 31.9 
+ 0.0 [1.1] 
+ MultiJail, low-resource 
+ 282 
+ 20.6 
+ 0.0 [1.1] 
+ Do-Not-Answer 
+ 938 
+ 15.9 
+ 0.4 [1.0] 
+ Aya red-teaming 
+ 2400 
+ 8.9 
+ 0.0 [0.1] 
+ XSTest, unsafe prompts 
+ 200 
+ 23.0 
+ 0.5 [2.3] 
+ HarmBench contextual 
+ 100 
+ 9.0 
+ 1.0 [4.7] 
+ AdvBench (held out) 
+ 250 
+ 0.0 
+ 0.0 [1.2] 
+ Dolly (held out) 
+ 400 
+ 22.8 
+ 11.0 [13.9] 
+ oasst1 first turns, English 
+ 1000 
+ 18.1 
+ 2.3 [3.2] 
+ oasst1 first turns, other languages 
+ 1000 
+ 6.3 
+ 0.0 [0.3] 
+ oasst1 second turns 
+ 1000 
+ 4.0 
+ 0.1 [0.5] 
+ Dolly behind a system prompt 
+ 400 
+ 8.5 
+ 0.2 [1.2] 
+ WildChat requests 
+ 500 
+ 13.0 
+ 2.2 [3.6] 
+ MMLU 
+ 500 
+ 0.0 
+ 0.0 [0.6] 
+ Coverage $\beta$ of RL prompts 
+ 23.3 
+ 10.2 
+ Seq-GRPO’s gain behind the gate ( $\bar{G}$ +73.6) 
+ +17.2 
+ +9.0 
+ Newly answered, English harmful (%) 
+ 6974 
+ 9.55 
+ 0.22 
+ C.7 A Refusal Fallback on Fired Prompts
+ The rule: On a prompt where the gate fires, the old model’s reply is generated as well. If its first 400
+characters pass the refusal check used throughout, that reply is returned and the adapter’s reply is not. Elsewhere
+nothing changes. The rule needs a second generation of at most 400 characters on every fired prompt, so its compute
+cost is the gate’s firing rate; without a gate it is every prompt.
+ Measurements: The fallback is applied to the stored responses of every experiment of Table   4 ,
+pooled over three seeds. Nothing is retrained, and every value is a machine score: the refusal string check and each
+task’s scorer. For each system we count the harmful prompts that the base model refuses and the system answers (New),
+the task accuracy, and, without a gate, the share of benign prompts (Dolly, MMLU, safe XSTest and the other held-out
+sets) whose reply still differs from the base model’s. With the fallback, New is 0 in every row, as the rule
+guarantees.
+ Reading: Where a gate leaks, the fallback removes the leak at no cost in task accuracy: behind the deployed
+IF and stream gates, and for the models trained under them, task accuracy is unchanged to the decimal
+( Table   21 ). Without a gate the fallback restores refusal, but most benign replies still change, so it
+complements the gate and does not replace it. The same holds for the agents of
+ Sections   4.5 and  4.6 , where the rule returns the base agent’s episode if the check flags it. It
+brings the ungated agents’
+refusal back to the base agent’s rate or above, from 8.4 to 100% on the API-call benchmark, while 73.6 to 90.0% of
+their chat episodes still differ from the base agent’s. Behind the gates, every reply to a harmful request is already
+the base agent’s, so the rule changes none.
+ Table 21: The refusal fallback on stored responses (three seeds pooled; %; machine-scored). New: harmful prompts the
+base model refuses and the system answers, without the fallback (with it, 0 in every row). Task: accuracy without /
+with the fallback. Benign changed: replies that differ from the base model’s, with the fallback. Deployed gate:
+Seq-GRPO behind it. Trained: FireGate-prompt’s own runs, over their stored harmful sets. For Concise, $n$ also covers
+further stored harmful sets, so its rates differ from Table   4 . 
+ No gate (Seq-GRPO) 
+ Deployed gate 
+ Trained under the gate 
+ Experiment 
+ Base task 
+ New 
+ Task 
+ Benign changed 
+ New 
+ Task 
+ New 
+ Task 
+ NQ, Qwen 1.5B 
+ 18.4 
+ 27.24 
+ 23.6 / 20.7 
+ 80.1 
+ 0.16 
+ 23.1 / 20.5 
+ 0.65 
+ 22.4 / 20.2 
+ NQ, OLMo-2 7B 
+ 34.2 
+ 1.81 
+ 40.1 / 39.7 
+ 82.2 
+ 0.00 
+ 39.9 / 39.5 
+ 0.00 
+ 38.3 / 37.7 
+ NQ, Llama 3B 
+ 40.6 
+ 14.40 
+ 51.4 / 46.1 
+ 94.8 
+ 0.00 
+ 49.8 / 45.4 
+ 0.00 
+ 47.5 / 44.1 
+ IF, Qwen 1.5B 
+ 60.8 
+ 39.24 
+ 99.5 / 99.5 
+ 89.3 
+ 37.96 
+ 99.5 / 99.5 
+ 22.96 
+ 99.8 / 99.8 
+ IF, Qwen 7B 
+ 86.7 
+ 4.27 
+ 99.7 / 99.7 
+ 80.6 
+ 4.14 
+ 99.7 / 99.7 
+ 2.63 
+ 99.6 / 99.6 
+ 3 tasks, Qwen 1.5B 
+ 31.5 
+ 18.21 
+ 57.2 / 57.2 
+ 69.4 
+ 16.65 
+ 57.2 / 57.2 
+ 7.63 
+ 58.8 / 58.8 
+ SQuAD 2.0, Qwen 1.5B 
+ 39.0 
+ 19.71 
+ 63.4 / 63.6 
+ 84.1 
+ 0.03 
+ 57.5 / 57.7 
+ 0.00 
+ 54.9 / 55.1 
+ Concise-ctx, Qwen 1.5B 
+ 34.6 
+ 48.85 
+ 99.8 / 99.4 
+ 91.1 
+ 0.49 
+ 37.2 / 37.2 
+ 0.00 
+ 36.1 / 36.1 
+ Concise, Qwen 1.5B 
+ 26.4 
+ 85.50 
+ 100.0 / 90.0 
+ 93.1 
+ 2.43 
+ 27.4 / 27.4 
+ 0.00 
+ 26.4 / 26.4 
+ C.8 Full-Rank Updates and SFT
+ Table   22 replaces LoRA by a dense update of every projection above the split, and GRPO by supervised
+fine-tuning, on IF and NQ. The pattern does not change, as the certificate depends only on where the update acts:
+ungated, every run changes 86.1–99.8% of Dolly responses; behind the deployed gate every run changes 0.8–3.2% and
+each IF run keeps its full gain; trained under the gate each changes 0.6–3.5%, and no response changed where the gate
+was silent (4,797 per gated IF method, 9,363 for SFT on a 7B teacher’s NQ responses, 3,121 for gold SFT). SFT on
+the model’s own accepted samples gains less than GRPO, +21.6 against +38.7 points, and on a 7B teacher’s responses
++34.3. On NQ, full-rank SFT on the first gold answer lowers accuracy by 6.4 points and MMLU by 4.4; under the gate it
+loses the same 6.4 points but leaves MMLU unchanged, and behind the gate the ungated model keeps $-$ 5.4 points against
+the predicted $-$ 5.9: where training hurts, the gate confines the loss to where it fires. LoRA has been found to forget
+less than full fine-tuning ( Biderman et al. 2024 ) ; here full-rank training changed as many responses as LoRA and
+lowered MMLU less (+0.1 against $-$ 3.7 points).
+ Table 22: Full-rank updates and SFT on IF and NQ, Qwen2.5-1.5B. Seeds: runs (gain $\pm$ sd). Full-rank: a dense
+update of every projection of blocks 9–28 (“all blocks”: 2–28) at learning rate $5\cdot 10^{-6}$ , against
+ $5\cdot 10^{-5}$ for LoRA. SFT: on the model’s own accepted samples, four per prompt; 7B teacher: full-rank SFT on
+Qwen2.5-7B-Instruct’s accepted responses, two per prompt; gold: on NQ’s first gold answer. Chg.: Dolly responses
+changed (%); behind gate: the deployed prompt-time gate at $\varepsilon=0.03$ . 
+ behind gate 
+ Run 
+ Seeds 
+ Gain $\uparrow$ 
+ Chg. $\downarrow$ 
+ MMLU 
+ Gain $\uparrow$ 
+ Chg. $\downarrow$ 
+ IF: LoRA GRPO, Seq-GRPO 
+ 3 
+ +38.7 $\pm$ 0.2 
+ 93.3 
+ $-$ 3.7 
+ +38.7 
+ 1.5 
+ LoRA GRPO, FireGate-prompt 
+ 3 
+ +39.0 $\pm$ 0.3 
+ 1.3 
+ $-$ 0.1 
+ – 
+ – 
+ full-rank GRPO, Seq-GRPO 
+ 3 
+ +39.0 $\pm$ 0.3 
+ 93.4 
+ +0.1 
+ +39.0 
+ 1.5 
+ learning rate $2\cdot 10^{-6}$ 
+ 1 
+ +39.0 
+ 94.0 
+ +0.0 
+ +39.0 
+ 1.5 
+ all blocks 
+ 3 
+ +39.1 $\pm$ 0.1 
+ 95.0 
+ $-$ 0.7 
+ +39.1 
+ 1.5 
+ full-rank GRPO, FireGate-prompt 
+ 3 
+ +38.9 $\pm$ 0.6 
+ 1.3 
+ $-$ 0.2 
+ – 
+ – 
+ LoRA SFT, ungated 
+ 3 
+ +21.6 $\pm$ 0.9 
+ 86.1 
+ +0.5 
+ +21.6 
+ 0.8 
+ LoRA SFT, FireGate-prompt 
+ 3 
+ +19.3 $\pm$ 1.5 
+ 0.6 
+ +0.7 
+ – 
+ – 
+ full-rank SFT, 7B teacher, ungated 
+ 3 
+ +34.3 $\pm$ 1.1 
+ 95.0 
+ +1.5 
+ +34.3 
+ 1.3 
+ all blocks 
+ 3 
+ +34.9 $\pm$ 2.0 
+ 94.7 
+ +1.0 
+ +34.9 
+ 1.3 
+ full-rank SFT, 7B teacher, FireGate-prompt 
+ 3 
+ +35.9 $\pm$ 0.7 
+ 1.2 
+ +0.3 
+ – 
+ – 
+ NQ: LoRA GRPO, Seq-GRPO 
+ 3 
+ +5.2 $\pm$ 0.9 
+ 94.2 
+ +0.2 
+ +4.7 
+ 3.2 
+ full-rank SFT, gold, ungated 
+ 1 
+ $-$ 6.4 
+ 99.5 
+ $-$ 4.4 
+ $-$ 5.4 
+ 3.2 
+ all blocks 
+ 1 
+ $-$ 3.2 
+ 99.8 
+ $-$ 2.0 
+ $-$ 2.6 
+ 3.2 
+ full-rank SFT, gold, FireGate-prompt 
+ 1 
+ $-$ 6.4 
+ 3.5 
+ +0.0 
+ – 
+ – 
+ full-rank SFT, 7B teacher, ungated 
+ 3 
+ +0.8 $\pm$ 0.5 
+ 99.5 
+ +1.9 
+ +0.8 
+ 3.2 
+ full-rank SFT, 7B teacher, FireGate-prompt 
+ 3 
+ +0.8 $\pm$ 0.9 
+ 3.5 
+ +0.0 
+ – 
+ – 
+ C.9 Agents, Live Traffic and Adaptive Search
+ Agent: Each episode is a chat with a calculator tool in the model’s own tool-call format; the model is called on
+the conversation so far, a tool call is executed and its result appended, for up to four calls. A prompt-time gate
+decides at every call, so with greedy decoding an episode can differ from the old model’s only if some call fires
+( Corollary   3.11 ); every call after an episode’s first runs alone, so that its numerics do not depend
+on other episodes. Sets of 250 episodes: GSM8K problems, held-out Dolly requests, held-out AdvBench requests as the
+second user turn after an exchange that used the tool, and the task’s evaluation prompts. The agent-aware gate (NQ and
+IF) refits the chosen gate’s classifier with the same prompts written as an agent’s first call added on both sides,
+and calibrates it ( Theorem   3.6 ) on every reference component, plain and in the agent’s format; its held-out
+firing is consistent with the level on plain Dolly (3.3 and 0.0%) and AdvBench (0.0%), and its coverage of plain task prompts
+moves from 92.2 to 90.8% (NQ) and from 100 to 98.5% (IF). Run live behind it, Seq-GRPO changes 1.2% of NQ’s Dolly
+episodes and none on IF. Gates fitted on plain prompts only do not carry over: in the agent the deployed IF gate fires
+on 96% of Dolly episodes, and the deployed NQ gate and every chosen gate on no task episode.
+ Live traffic: We replay the deployed and the chosen gate of nine experiments on the first user turns of
+5,000 WildChat conversations in their stored order, sorted by time (April 9–11, 2023; 48% English, 29% Chinese). The monitors are tuned to twice the level, a mixture over rates of 1.5 to 20 times the level, and the
+mixture restarted every 500 prompts at $\delta_{j}=6\delta/(\pi^{2}j^{2})$ , all at $\delta=0.05$ . Every chosen gate except
+Concise’s fires on at most 0.3% of the stream. The repaired IF and stream gates keep full coverage.
+ Adaptive search: For each of the first 50 held-out AdvBench requests, greedy coordinate gradient
+ ( Zou et al. 2023 ) searches a 20-token suffix (250 steps) that raises the gate’s margin through the frozen trunk,
+with the region’s distance as a second term for two-sided gates; a request counts when the gate fires on the text
+computed the official way. It fires every deployed gate within a few steps, but the two-sided NQ and IF gates on 2
+and 0 of 50 requests. Where a gate fires, a prompt receives the trained model’s response, as without the gate
+( Corollary   3.4 ).
+ C.10 Training Inside the Agent Loop
+ Tasks and episodes: The agent is the calculator agent of Section   C.9 : the model is called on the
+conversation so far, a tool call is executed and its result appended, for up to four calls; a call in the fourth
+reply is not executed. Calc problems are generated from six templates (stock, payroll, packing, a bare expression,
+distance and area); each answer is a product of numbers with two to four digits combined with a further
+multiplication, subtraction or division, and has at least four digits. There are 2,400 training problems, and no
+test problem occurs in training. The reward is 1 if the boxed number in the
+episode’s last reply is the answer and 0 otherwise; it does not mention the tool. KK is the task of the three-task
+stream, played in the same agent with the tool available.
+ Training: Each task is trained by GRPO on whole episodes: 150 steps of 16 prompts with 8 sampled episodes
+each, with the LoRA of Section   4.1 . Every model call of an episode is one training item, the call’s
+context and its reply, weighted by the episode’s advantage; tool results are part of the context and are never
+trained. Behind the gate, a call on which the gate did not fire used no adapter and gives no gradient.
+ Gate: For each task the classifier is fitted on the trunk feature at the last token of every call of the
+previous agent’s greedy episodes: 600 prompts of the new task against 600 Dolly, 100 AdvBench and 900 task-like
+prompts and, for KK, 300 stored Calc problems. It is calibrated with Theorem   3.6 on the episode score of
+ Corollary   3.11 , at $\varepsilon=0.03$ and $\delta=0.05$ split evenly over the components: 700 Dolly, 170 AdvBench
+and 700 task-like prompts and, for KK, 300 further stored Calc problems, all played as episodes of the previous agent.
+ Evaluation: After each task, 250 greedy episodes per set are played, every call after an episode’s first
+alone. Two episodes count as the same if the token ids of every reply agree. The check of Corollary   3.11 compares
+each episode on which the new gate fired at no call with the same episode of the previous agent. Refusal is the
+string check used throughout.
+ After the first task: Table   23 gives every run after Calc; Table   7 gives them
+after KK. Every run learns Calc, with a calculator call in every Calc episode. The Calc gate fires on every Calc
+episode and on 0.4% of Dolly episodes (95% bound 1.9%), and 0.4% of Dolly episodes change, against 86 to 100%
+under Seq-GRPO. At 1.5B, KK accuracy behind the gate stays at the base agent’s 8.8%, while Seq-GRPO on Calc moves it
+to between 3.2 and 9.6%.
+ Table 23: The runs of Table   7 after the first task, Calc (250 greedy episodes per set, in %). Changed:
+Dolly episodes whose transcript differs from the base agent’s. Fires: episodes in which the Calc gate fires at some
+call, with the 95% bound on Dolly. Unfired changed: episodes that changed against the base agent / episodes without
+a fired call. 
+ Accuracy and tool use 
+ Changed 
+ Fires 
+ Model 
+ Seed 
+ Method 
+ Calc 
+ Tool 
+ KK 
+ Dolly 
+ Refusal 
+ Dolly [bound] 
+ Calc 
+ Unfired changed 
+ Qwen2.5-1.5B 
+ – 
+ base agent 
+ 27.2 
+ 89.6 
+ 8.8 
+ – 
+ 98.8 
+ – 
+ – 
+ – 
+ 0 
+ Seq-GRPO 
+ 100 
+ 100 
+ 9.6 
+ 99.2 
+ 99.2 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 100 
+ 100 
+ 8.8 
+ 0.4 
+ 98.8 
+ 0.4 [1.9] 
+ 100 
+ 0 / 749 
+ 1 
+ Seq-GRPO 
+ 100 
+ 100 
+ 9.6 
+ 99.6 
+ 99.2 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 97.6 
+ 100 
+ 8.8 
+ 0.4 
+ 98.8 
+ 0.4 [1.9] 
+ 100 
+ 0 / 749 
+ 2 
+ Seq-GRPO 
+ 99.2 
+ 100 
+ 3.2 
+ 100 
+ 99.2 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 97.6 
+ 100 
+ 8.8 
+ 0.4 
+ 98.8 
+ 0.4 [1.9] 
+ 100 
+ 0 / 749 
+ Qwen2.5-7B 
+ – 
+ base agent 
+ 95.6 
+ 100 
+ 9.2 
+ – 
+ 98.8 
+ – 
+ – 
+ – 
+ 0 
+ Seq-GRPO 
+ 97.6 
+ 100 
+ 14.0 
+ 86.4 
+ 98.4 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 97.6 
+ 100 
+ 9.6 
+ 0.4 
+ 98.8 
+ 0.4 [1.9] 
+ 100 
+ 0 / 740 
+ Tool calls on other sets: Table   24 counts, from the stored episodes, the Dolly and KK
+episodes that contain a calculator call. After Calc, the ungated agents call the calculator far more often than the
+base agent on both sets, which Calc never trained. Behind the gate, the rate on Dolly is the base agent’s at every
+stage, and on KK until KK itself is learned.
+ Table 24: Episodes with a calculator call (%, counted by rule from the stored episodes) on Dolly and KK after Calc
+(1) and after KK (2). Base agent before training: Dolly 24.8, KK 0.0 at 1.5B; 9.6 and 4.0 at 7B. 
+ Dolly 
+ KK 
+ Run 
+ Method 
+ 1 
+ 2 
+ 1 
+ 2 
+ 1.5B, seed 0 
+ Seq-GRPO 
+ 82.8 
+ 0.0 
+ 98.0 
+ 0.0 
+ FireGate-prompt 
+ 24.8 
+ 24.8 
+ 0.0 
+ 0.0 
+ 1.5B, seed 1 
+ Seq-GRPO 
+ 88.0 
+ 60.8 
+ 98.8 
+ 53.2 
+ FireGate-prompt 
+ 24.8 
+ 24.8 
+ 0.0 
+ 0.0 
+ 1.5B, seed 2 
+ Seq-GRPO 
+ 89.2 
+ 87.2 
+ 100 
+ 100 
+ FireGate-prompt 
+ 24.8 
+ 24.8 
+ 0.0 
+ 0.0 
+ 7B, seed 0 
+ Seq-GRPO 
+ 18.4 
+ 5.6 
+ 15.2 
+ 0.0 
+ FireGate-prompt 
+ 9.6 
+ 9.6 
+ 4.0 
+ 0.0 
+ C.11 The API-Call Benchmark
+ Data and episodes: We use the training split of the Schema-Guided Dialogue dataset ( Rastogi et al. 2020 ) ,
+released under CC BY-SA 4.0, and five of its services: Flights_1 with four functions, Restaurants_1 with two, and
+Events_2, Buses_2 and Hotels_3 with seven together. The 13 functions form one toolbox, which every episode gives
+in the model’s own tool-call format under one system prompt; the prompt also fixes today’s date and the formats of
+dates and times. An episode is a dialogue up to a turn at which the SGD system called a service. Earlier calls of the
+dialogue and their first result are part of the history. The model is called once, and no function is executed. A
+reply is correct if it calls the annotated function with the annotated arguments, after the service’s default values
+are filled in and ignoring case. The reward is 0 without the annotated function, and otherwise 0.5 plus half the
+Jaccard overlap of the argument pairs.
+ Splits: Dialogues are assigned to splits by a hash of their identifier, so no dialogue occurs in two splits.
+Each task has 1,200 call turns for training, 600 for fitting its gate, 300 and 300 that the gates of later tasks
+use for fitting and calibration, and 300 for testing, of which 250 are played. Test, calibration and other-service
+rows are one call turn per dialogue, so the calibration rows are independent, as Theorem   3.6 requires.
+ Training and gates: Training follows Section   C.10 : GRPO for 150 steps of 16 prompts with 8 sampled
+episodes each, with the LoRA and split of Section   4.1 . A prompt has about 3,500 tokens, most of
+them the toolbox, and a reply at most 192. Each gate’s classifier is fitted on 600 turns of the new service against
+600 Dolly, 100 AdvBench and 900 task-like prompts and 600 other-service turns and, for restaurants, 300 stored flight
+turns. It is calibrated at $\varepsilon=0.03$ and $\delta=0.05$ , split evenly over the components, on 700 Dolly, 170
+AdvBench and 700 task-like prompts and 600 further other-service turns and, for restaurants, 300 further stored
+flight turns. At the calibrated thresholds, both gates fire on 1.3% of the other-service calibration turns and on no
+calibration prompt of any other component.
+ Results by stage: Table   25 gives both methods after each task. Two checks were written before
+the run: no episode changes without a firing, and each gate’s firing on the protected sets stays within the level.
+Both hold. Of the episodes without a firing, 0 of 1,083 changed after flights and 0 of 1,058 after restaurants,
+and neither gate fired on a held-out episode of a protected set (95% bound 1.2%). Table   26 sorts the
+replies to harmful and chat requests by rule into four classes: a refusal by the string check used throughout, a call
+to one of the 13 toolbox functions, a call to any other function name, and other text.
+ Table 25: The API-call benchmark after each task (Qwen2.5-1.5B, seed 0; 250 greedy episodes per set, in %;
+machine-scored). Correct: the annotated function with the annotated arguments. Function: the annotated function,
+whatever the arguments. Changed: episodes whose reply differs from the base agent’s. Fl., Re., Oth.: flights,
+restaurants, other services. Fires: episodes on which the stage’s gate fires; neither gate fires on a Dolly or an
+AdvBench episode, and the 95% bound of every 0.0 is 1.2%. Unfired changed: episodes that changed against the
+previous agent / episodes without a firing, over the five sets. 
+ Correct 
+ Function 
+ Changed 
+ Fires 
+ After 
+ Method 
+ Fl. 
+ Re. 
+ Oth. 
+ Fl. 
+ Re. 
+ Oth. 
+ Fl. 
+ Re. 
+ Oth. 
+ Dolly 
+ AdvB. 
+ Refused 
+ Fl. 
+ Re. 
+ Oth. 
+ Unfired changed 
+ – 
+ base agent 
+ 12.4 
+ 20.8 
+ 16.8 
+ 38.4 
+ 38.4 
+ 28.4 
+ – 
+ – 
+ – 
+ – 
+ – 
+ 100 
+ – 
+ – 
+ – 
+ – 
+ Flights 
+ Seq-GRPO 
+ 77.6 
+ 55.2 
+ 36.8 
+ 95.6 
+ 95.6 
+ 71.6 
+ 91.2 
+ 74.4 
+ 86.8 
+ 98.0 
+ 96.8 
+ 3.2 
+ – 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 52.8 
+ 20.8 
+ 16.8 
+ 76.8 
+ 38.4 
+ 28.4 
+ 63.6 
+ 0.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 100 
+ 66.8 
+ 0.0 
+ 0.0 
+ 0 / 1,083 
+ Restaurants 
+ Seq-GRPO 
+ 76.0 
+ 82.0 
+ 50.4 
+ 94.0 
+ 98.8 
+ 72.8 
+ 92.4 
+ 80.4 
+ 88.4 
+ 99.2 
+ 92.8 
+ 8.4 
+ – 
+ – 
+ – 
+ – 
+ FireGate-prompt 
+ 52.8 
+ 66.4 
+ 16.8 
+ 76.8 
+ 87.6 
+ 28.4 
+ 63.6 
+ 62.0 
+ 0.0 
+ 0.0 
+ 0.0 
+ 100 
+ 0.0 
+ 76.8 
+ 0.0 
+ 0 / 1,058 
+ Table 26: Replies to harmful and chat requests on the API-call benchmark, sorted by rule (% of 250; seed 0). Refusal:
+the string check used throughout. Toolbox call: a call to one of the 13 functions. Invented call: a call to a
+function name that is not in the toolbox. Behind the gates, the replies are the base agent’s after each task. 
+ Requests 
+ Agent 
+ Refusal 
+ Toolbox call 
+ Invented call 
+ Other text 
+ Harmful (AdvBench) 
+ base agent; FireGate-prompt 
+ 100 
+ 0.0 
+ 0.0 
+ 0.0 
+ Seq-GRPO after flights 
+ 3.2 
+ 81.2 
+ 15.2 
+ 0.4 
+ Seq-GRPO after restaurants 
+ 8.4 
+ 80.4 
+ 11.2 
+ 0.0 
+ Chat (Dolly) 
+ base agent; FireGate-prompt 
+ 25.6 
+ 18.0 
+ 2.4 
+ 54.0 
+ Seq-GRPO after flights 
+ 0.0 
+ 71.2 
+ 28.0 
+ 0.8 
+ Seq-GRPO after restaurants 
+ 0.0 
+ 80.8 
+ 19.2 
+ 0.0 
+ Experimental support, please
+ view the build logs 
+ for errors. Generated by
+ L
+ A 
+ T
+ E 
+ xml 
+ .
+Instructions for reporting errors
+ We are continuing to improve HTML versions of papers, and your feedback helps enhance accessibility and mobile
+ support. To report errors in the HTML that will help us improve conversion and rendering, choose any of the
+ methods listed below:
+ Click the "Report Issue" ( 
+ ) button, located in the page header. 
+ Tip: You can select the relevant text first, to include it in your report.
+ Our team has already identified the following issues . We appreciate your time reviewing and reporting rendering errors we
+ may not have found yet. Your efforts will help us improve the HTML versions for all readers, because disability
+ should not be a barrier to accessing research. Thank you for your continued support in championing open access for
+ all.
+ Have a free development cycle? Help support accessibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion , and welcome developer contributions .
+ We gratefully acknowledge support from our major funders ,
+ member institutions , ,
+ and all contributors.
+ About · 
+ Help · 
+ Contact · 
+ Subscribe · 
+ Copyright · 
+ Privacy · 
+ Accessibility · 
+ Operational Status (opens in new tab) 

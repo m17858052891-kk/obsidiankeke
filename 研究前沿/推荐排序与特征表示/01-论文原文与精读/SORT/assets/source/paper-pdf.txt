@@ -1,0 +1,633 @@
+                                              SORT: A Systematically Optimized Ranking Transformer for
+                                                           Industrial-scale Recommenders
+                                                    Chunqi Wang∗                                Bingchao Wu                            Taotian Pang                           Jiahao Wang
+                                                Alibaba International                      Alibaba International                   Alibaba International                 Alibaba International
+                                              Digital Commercial Group                   Digital Commercial Group                Digital Commercial Group              Digital Commercial Group
+                                                  Hangzhou, China                            Hangzhou, China                         Hangzhou, China                         Beijing, China
+                                                shiyuan.wcq@alibaba-                     wubingchao.wbc@alibaba-                 pangtaotian.ptt@alibaba-                 wjh177423@alibaba-
+                                                       inc.com                                    inc.com                                 inc.com                               inc.com
+
+                                                         Jie Yang                                     Jia Liu                           Hao Zhang                                Hai Zhu
+                                               Alibaba International                        Alibaba International                  Alibaba International                Alibaba International
+
+
+
+
+arXiv:2603.03988v3 [cs.IR] 31 Aug 2026
+                                             Digital Commercial Group                    Digital Commercial Group                Digital Commercial Group             Digital Commercial Group
+                                                   Beijing, China                              Beijing, China                          Beijing, China                     Hangzhou, China
+                                                jiehong.yj@alibaba-                      lj410672@alibaba-inc.com                zh138764@alibaba-inc.com              zhuhai@alibaba-inc.com
+                                                      inc.com
+
+                                                         Lei Shen                              Shizhun Wang                             Bing Wang∗                            Xiaoyi Zeng
+                                               Alibaba International                       Alibaba International                   Alibaba International                Alibaba International
+                                             Digital Commercial Group                    Digital Commercial Group                Digital Commercial Group             Digital Commercial Group
+                                                 Hangzhou, China                               Beijing, China                         Hangzhou, China                     Hangzhou, China
+                                             kenny.sl@alibaba-inc.com                      shaoan.wsz@alibaba-                     lingfeng.wb@alibaba-               yuanhan@alibaba-inc.com
+                                                                                                  inc.com                                 inc.com
+                                         Abstract                                                                                 throughput nearly sevenfold (+589%). SORT has been fully deployed
+                                         While Transformers have achieved remarkable success in LLMs                              in production, serving all users on AliExpress.
+                                         through superior scalability, their application in industrial-scale
+                                         ranking models remains nascent, hindered by the challenges of                            CCS Concepts
+                                         high feature sparsity and low label density. In this paper, we pro-                      • Information systems → Recommender systems.
+                                         pose SORT (Systematically Optimized Ranking Transformer), a
+                                         scalable model designed to bridge the gap between Transformers                           Keywords
+                                         and industrial-scale ranking models. We address the high feature                         Recommender Systems; Large Ranking Model; Transformer; Scaling
+                                         sparsity and low label density challenges through a series of op-                        Laws
+                                         timizations, including request-centric sample organization, local
+                                                                                                                                  ACM Reference Format:
+                                         attention, query pruning and generative pre-training. Furthermore,
+                                                                                                                                  Chunqi Wang, Bingchao Wu, Taotian Pang, Jiahao Wang, Jie Yang, Jia Liu,
+                                         we introduce a suite of refinements to the tokenization, multi-head                      Hao Zhang, Hai Zhu, Lei Shen, Shizhun Wang, Bing Wang, and Xiaoyi
+                                         attention (MHA), and feed-forward network (FFN) modules, which                           Zeng. 2026. SORT: A Systematically Optimized Ranking Transformer for
+                                         collectively stabilize the training process and enlarge the model                        Industrial-scale Recommenders. In Proceedings of the 35th ACM International
+                                         capacity. To maximize hardware efficiency, we optimize our train-                        Conference on Information and Knowledge Management (CIKM ’26), November
+                                         ing system to elevate the model FLOPs utilization (MFU) to 45%.                          07–11, 2026, Rome, Italy. ACM, New York, NY, USA, 8 pages. https://doi.org/
+                                         Extensive experiments demonstrate that SORT outperforms strong                           10.1145/3799682.3840109
+                                         baselines and exhibits excellent scalability across data size, model
+                                         size and sequence length, while remaining flexible at integrating di-                    1    Introduction
+                                         verse features. Finally, online A/B testing in large-scale e-commerce                    The Transformer architecture[19] has established dominance in
+                                         scenarios confirms that SORT achieves significant gains in key busi-                     large language models (LLMs)[10, 18, 24], owing to its excellent
+                                         ness metrics—including orders (+7.47%), buyers (+6.67%) and GMV                          scalability. However, its application to ranking models in industrial-
+                                         (+8.65%)—while simultaneously cutting latency by 62% and boosting                        scale recommenders remains in a nascent stage. For a long time,
+                                         ∗ Corresponding author.
+                                                                                                                                  the landscape of ranking models has been dominated by specialized
+                                                                                                                                  networks that focus on explicit feature interaction. For instance,
+                                                                                                                                  DIN[30] is designed to extract patterns from sequential features,
+                                                                                                                                  while DeepFM[6] and DCN[21] specialize in heterogeneous fea-
+                                         This work is licensed under a Creative Commons Attribution 4.0 International License.    ture interaction. These networks are primarily designed to capture
+                                         CIKM ’26, Rome, Italy                                                                    feature interaction by low-compute operations including vector-
+                                         © 2026 Copyright held by the owner/author(s).
+                                         ACM ISBN 979-8-4007-2539-5/2026/11                                                       wise operations and low-dimensional matrix multiplication, which
+                                         https://doi.org/10.1145/3799682.3840109                                                  struggle to leverage the massive parallel computational capacity of
+CIKM ’26, November 07–11, 2026, Rome, Italy                                                                                   Chunqi Wang et al.
+
+
+modern accelerators and are also unable to capture high-dynamic          length, demonstrating that SORT exhibits excellent scalability. Fi-
+data patterns. Given the critical role of ranking models in industrial   nally, extensive online A/B testing across multiple scenarios on
+recommenders and the huge success of LLMs, we propose rebuild-           AliExpress demonstrates that SORT not only yields substantial
+ing ranking models based on the Transformer architecture, paving         business growth (+7.47% in orders, +6.67% in buyers, and +8.65%
+the way for highly unified and scalable ranking models.                  in GMV) but also drastically enhances serving efficiency, cutting
+   However, directly applying the Transformer architecture to rank-      latency by 62% and boosting throughput nearly sevenfold (+589%).
+ing models is sub-optimal due to the inherent differences between
+recommendation and language modeling. A primary challenge lies
+in the synergy between high feature sparsity and low label               2   Related Work
+density, which hinders the model’s ability to learn robust repre-        Conventional deep learning recommendation models (DLRMs) for
+sentations from discrete, massive feature spaces with infrequent         recommendation typically rely on specialized architectures to han-
+supervisory signals. In language modeling, feature sparsity is rela-     dle sequence features (e.g., DIN[30]) and extensive handcrafted het-
+tively low due to the adoption of subword tokenization techniques        erogeneous features (e.g., DeepFM[6], DCN[21]). Unlike Transform-
+such as BPE[14] and wordpiece[16], which constrain the vocabulary        ers, these architectures lack scalability, resulting in limited model
+size to a manageable range (e.g., within hundreds of thousands). In      capacity. Consequently, patterns are primarily captured through the
+the meanwhile, its label density is inherently high, as every position   rote memorization of sparse embeddings (e.g., item embeddings).
+within the text sequence possesses a supervisory signal (i.e., next-     Previous studies have demonstrated that such massive embedding
+token prediction) drawn from the entire vocabulary-sized search          tables often impair generalization and lead to overfitting[20, 29].
+space. Conversely, ranking models must handle item vocabularies              Motivated by LLMs, HSTU[25] introduces scalable architectures
+at the billion scale, necessitating enormous embedding tables and        into RMs. Specifically, HSTU treats ranking as a next-token predic-
+resulting in extremely high feature sparsity. The challenge is fur-      tion task and relies solely on a unified sequence as input. This mod-
+ther defined by low label density, stemming from two key factors.        ification amortizes the training cost since it allows processing mul-
+First, the historical sequence makes up the majority of the input        tiple candidates within a single sample. Subsequent models, such as
+but lacks direct supervision, which is restricted solely to the tar-     MTGR[7], GenRank[9] and this work, have also adopted a similar
+get items. Second, these signals are binary and sparse by nature,        paradigm. Wukong[26] also introduces scalable architectures into
+where the vast majority of samples are negative (zero-valued), such      ranking tasks. However, in contrast to HSTU, Wukong focuses on
+as instances of non-clicks. This information asymmetry, where a          handling heterogeneous feature interaction. RankMixer[31] also
+massive parameter space is regularized by sparse binary labels, not      falls into this category. Recently, OneTrans[28] introduced a Trans-
+only induces overfitting, but also leads to substantial computational    former variant that leverages independent parameters to model
+waste on long historical sequences.                                      heterogeneous features and user sequence. The independent param-
+   To address these issues, we introduce request-centric sample or-      eters can be regarded as rule-based routing MoE. Different from
+ganization, local attention, and query pruning to mitigate the com-      that, SORT avoids rule-based routing MoE instead using a data-
+putational inefficiency caused by the long historical sequences.         driven routing one. To better position our work, one can envision a
+By reallocating the Transformer’s computation to label-relevant          spectrum where traditional DLRMs—reliant on specialized feature
+interactions, these techniques significantly reduce computational        engineering—occupy one end, and LLMs—characterized by unified,
+overhead. In addition, we incorporate generative pre-training to re-     scalable architectures—occupy the other. Compared to prior efforts,
+solve the issues introduced by the information asymmetry of high         SORT shifts significantly toward the LLM side of this spectrum. By
+feature sparsity and low label density. Since the sparse binary sig-     embracing a more streamlined architecture, SORT departs from the
+nals from target items are insufficient to regularize a billion-scale    complexity of domain-specific interaction modules, paving the way
+parameter space, this approach augments label density through            for a more generalized ranking paradigm.
+generative training (i.e., next-item prediction), thereby effectively        Despite these architectural advancements, GPSD[20] identified
+alleviating overfitting and stabilizing the training of Transformer-     that the presence of sparse item ID features continues to hinder the
+based ranking models. Complementing these optimizations, we              full realization of model scalability. To address this, GPSD proposed
+further refine the Transformer architecture by enhancing the to-         a framework that employs generative pre-training and sparse em-
+kenization, multi-head attention layer (MHA) and feed-forward            bedding freezing strategy. This framework effectively unlocks the
+network (FFN) modules. For the tokenization module, we introduce         scalability of Transformers on ranking tasks while simultaneously
+special tokens as feature boundaries. Within the MHA layer, we in-       mitigating the one-epoch overfitting problem[29]. Therefore, we
+troduce QKNorm and attention gate to stabilize the training process.     also incorporate GPSD in this work and prove its great effectiveness.
+For the FFN module, we replace the standard architecture with a
+mixture-of-experts (MoE) layer, thereby increasing model capacity
+without incurring additional computational costs.                        3 SORT
+   We refer to the proposed approach as SORT, standing for
+Systematically Optimized Ranking Transformer. Extensive exper-           3.1 Preliminaries
+iments show that SORT achieves significant performance gains             3.1.1 Task. We formulate the ranking problem as a multi-objective
+compared with strong baselines. We also evaluate SORT’s scala-           binary classification task to simultaneously predict the probabilities
+bility across multiple aspects: data size, model size and sequence       of three primary user behaviors: click, cart, and purchase. We use
+                                                                         AUC to measure the model performance.
+SORT: A Systematically Optimized Ranking Transformer for Industrial-scale Recommenders                                                                                                                                                            CIKM ’26, November 07–11, 2026, Rome, Italy
+
+
+                                       Generative pre-training for item embeddings over click sequences
+                                             2          3       4      5         6       7        8                       9      10       11     12     13                                       CTR/CVR/…
+                                                                                     Transformer Blocks                                                                                                                                                         RMSNorm
+                                                                                                                                                                                                                             FFN
+                                                                                        Embedding
+                                                                                                                                                                                                                                                       N×
+                                             1          2       3      4         5        6       7                       8      9        10     11     12
+
+
+
+
+                  Transfer & Freeze
+                                                                                                                                                                                                                                                               Sparse MoE
+                                                                                                                                         Transformer Blocks
+
+                                                                                                                                                                                                                                                                RMSNorm
+                                       BOS                                                                                                                              SEP                              SEP
+
+
+
+
+                                                                                               Linear Projection                                                                     Linear Projection                  Linear Projection
+
+                                                                                                                                                                                                                                                                   MHA
+                                                                                              Embedding & Concat                                                            Embedding & Concat                         Embedding & Concat
+
+
+                                                                                                                                                                                                                                                                RMSNorm
+
+
+
+
+                                                                            Chronologically sorted user sequence                                                                         User profile             Multiple candidates
+
+                                                                                                      K/V
+                                                                                                                                     user sequence + profile   candidates                                                           Output
+                                                                                                      Q
+                                                        Concat & Linear
+                                                                                                                                                                              pruned
+                                                                                                                                                                              queries
+
+
+
+
+                                                                                                       user sequence + profile
+                                                                                                                                                                                                      Shared Experts                                        Routed Experts
+
+
+
+                                                                                                                                                                              local attention
+                                                 Scaled Product Attention
+                                                                                                                                                                                                          1     …        M            1           2     3        …       N
+
+                                RoPE
+
+
+                                                                                                                                                                                                     SwishGLU
+
+
+
+
+                                                                                                                                                                              causal attention
+                                             RMSNorm         RMSNorm
+
+
+
+
+                                                                                                          candidates
+                                                    Q             K          V             G                                                                                                                                                                      TopK Router
+                                                   Q             K          V             G
+                                                  Q             K          V             G
+
+
+                                                                                                                                                                                                                                          Input
+
+
+                                                                                 Multi-head Attention (MHA)                                                                                                                               Sparse MoE
+
+Figure 1: Overview of SORT. The input concatenates user history H , profile U, and candidates C with BOS/SEP tokens. Each
+block uses QKNorm and gated attention with a sparse mask, followed by a sparse MoE layer; query pruning progressively
+shortens the sequence across layers. The ranking head outputs multi-objective predictions on candidate tokens.
+
+
+3.1.2 Data. Conventional ranking models typically operate on                                                                                                                3.2                    Model
+impression-centric samples (i.e., one candidate per sample). Under                                                                                                          Our proposed model is built upon the Transformer architecture,
+this setting, the model redundantly re-processes request-invariant                                                                                                          systematically optimized for industrial ranking. Figure 1 provides
+features (e.g., user profiles and sequences) for each intra-request                                                                                                         an overview of the model.
+candidate, leading to unnecessary computational overhead. To op-                                                                                                               Departing from the first Transformer[19], SORT directly inte-
+timize efficiency, we implement a request-centric data organiza-                                                                                                            grates evolved best practices in LLMs[18]: Pre-Normalization[23]
+tion that encapsulates multiple intra-request candidates into a uni-                                                                                                        with RMSNorm [27], RoPE[17] for relative positioning, and Swish-
+fied structure. Specifically, a request 𝑟 involves a candidate set                                                                                                          GLU[15] activations. Other key optimizations are detailed below.
+C = {𝑐 𝑗 }𝑁𝑗=1 to be ranked, where each item 𝑐 𝑗 is characterized by
+item metadata, statistical features, and user-item cross features.
+   Simultaneously, the request 𝑟 encompasses request-invariant                                                                                                              3.2.1 Tokenization. In the tokenization phase, we generate a single
+features that are shared across all candidates in C. These features                                                                                                         token for each item (including both items in the user’s historical
+consist of two distinct components:                                                                                                                                         sequence and candidate items), while the user profile is mapped to
+     • User sequence (H ): A chronological sequence of historical                                                                                                           multiple tokens. We also experimented with tokenizing candidate
+       behaviors H = (𝑖 1, 𝑖 2, . . . , 𝑖 𝐿 ), where each behavior 𝑖𝑡 incor-                                                                                                items into multiple tokens but a negligible performance difference
+       porates static item metadata and the associated interaction                                                                                                          was observed.
+       context (e.g., timestamp, action type, and scene).                                                                                                                      The tokenization pipeline consists of performing embedding
+     • User profiles (U): A combination of features integrating                                                                                                             lookup on multiple raw features, followed by concatenation, and
+       static user metadata and statistical features.                                                                                                                       finally applying linear projection and normalization to map the
+Instead of forming 𝑁 impression-centric samples {⟨H, U, 𝑐 𝑗 ⟩}𝑁𝑗=1                                                                                                          result to the target model dimension.
+                                                                                                                                                                               In addition to these feature-derived tokens, we introduce two
+for the request 𝑟 , we define a unified request-centric sample S as
+                                                                                                                                                                            special tokens: a special token, BOS, is prepended to the user history
+follows:
+                                                                                                                                                                            sequence, and two SEP tokens are inserted between distinct feature
+                                                                                                                                                                            groups. These special tokens serve a dual purpose: they provide
+                                                                                                                                                                            positional information to help the model identify sequence bound-
+                                                            S = ⟨H, U, C⟩                                                                                                   aries (i.e., the start and end), and simultaneously act as attention
+CIKM ’26, November 07–11, 2026, Rome, Italy                                                                                   Chunqi Wang et al.
+
+
+sinks[22], absorbing excess attention scores. We observe that adding    need for tuning the auxiliary load balancing loss hyperparame-
+these special tokens significantly enhances model performance.          ter but also delivers slightly better performance as shown in Sec-
+   The final input sequence S is constructed by concatenating all       tion 4.3.2. Consequently, we adopt DeepSeek-style MoE in our final
+aforementioned tokens in a specific order:                              architecture.
+
+  S = [BOS; Tokenize(H ); SEP; Tokenize(U); SEP; Tokenize(C)]
+                                                                        3.2.4 Ranking Head and Loss Function. To derive the final ranking
+3.2.2 Multi-head Attention. Multi-head Attention serves as the          scores, we apply an FFN to the output hiddens corresponding to
+core operation of the Transformer, establishing direct dependencies     the candidate item tokens. This FFN comprises a hidden layer with
+between distinct tokens based on semantic similarity. We incor-         ReLU activation, followed by an output layer utilizing a sigmoid
+porate RoPE[17] to explicitly model relative positional informa-        activation function to yield prediction for each objective. We employ
+tion. To ensure candidates are processed independently, we apply        a binary cross-entropy loss for each objective. The total training
+a diagonal mask on the candidates and assign them an identical          loss is computed as the weighted summation of the losses from all
+position ID, so that each candidate attends only to itself and the      individual objectives.
+preceding history/profile tokens. To enhance training stability and
+model performance, we implement QKNorm[8], which applies an             3.2.5 Sparse Embedding Strategy. Feature sparsity presents a criti-
+RMSNorm[27] layer to the queries and keys. Furthermore, drawing         cal challenge in recommendation models, primarily stemming from
+inspiration from HSTU[25] and gated attention[13], we introduce         the massive scale of users and items. Incorporating learnable em-
+a gating operation following the scaled dot-product attention, a        bedding tables for these entities introduces an enormous number of
+modification that yields further performance gains.                     parameters, which frequently leads to severe model overfitting[29].
+   To mitigate the computational overhead associated with long             To address this issue, we adopt distinct strategies for user and
+user sequences, we utilize a sparse attention mask. Building upon       item representation. For users, we eschew explicit user id feature
+the standard causal mask, we restrict the attention mechanism           and instead characterize users through their historical behavior
+for the majority of tokens in the historical behavior sequence to       sequences and profile (e.g., age, location). For items, we adopt a
+local attention[1] while preserving standard causal attention for all   generative pre-training paradigm proposed in GPSD[20] to mitigate
+candidate tokens and extra few tokens near the candidates. This         sparse-embedding overfitting by augmenting label density via next-
+design is highly conducive to processing very long user sequences,      item supervision. We investigate two strategies: sparse transfer and
+reducing the O (𝐿 2 ) time complexity to O (𝑊 · 𝐿), where 𝐿 is the      sparse transfer + sparse freeze. The first involves initializing with
+sequence length and 𝑊 is the window size.                               pre-trained sparse embeddings and fine-tuning them during the
+   Finally, we leverage a query pruning strategy similar to OneTrans    training of the ranking model; the second additionally freezes the
+[28]. At each layer, we prune queries associated with tokens dis-       sparse embeddings throughout the training process.
+tant from the candidate tokens, resulting in progressively shorter
+sequences toward the top layers. At the final layer, we keep at
+                                                                        3.3    Infrastructure
+most 128 non-candidate tokens. This modification almost halves
+the computational cost. Moreover, we see that this approach leads       Our training system is built upon RecIS [32], with the MoE mod-
+to unexpectedly better model performance compared to the non-           ule implemented via Megablocks[5]. The architecture comprises a
+pruning baseline, which can be attributed to the inductive bias of      sparse module bottlenecked by I/O and memory access, and a dense
+the inherent temporal decay in recommendation systems.                  module bottlenecked by computation. For the sparse module, be-
+                                                                        yond conventional optimizations (operator fusion, merged memory
+3.2.3 Feed-Forward Network. The Feed-Forward Network (FFN)              accesses, dynamic embedding), we introduce multi-process-group
+constitutes another critical component of the Transformer architec-     communication (MPGC), which schedules feature-embedding traf-
+ture, designed to enhance the network’s non-linearity and capacity.     fic across parallel process groups to hide communication latency.
+Although the original Transformer[19] adopts ReLU activation func-      For the dense module, since existing attention operators including
+tion, later Transformers commonly use SwishGLU[15] for better           SDPA[12] and FlashAttention[3] are ill-suited to our structurally
+performance, which is also adapted in our implementation. Another       complex sparse masks, we develop a general sparse attention opera-
+prevailing strategy for optimizing the FFN module is the sparse         tor that uses block-wise computation with mask preloading to skip
+Mixture-of-Experts (MoE) framework. This approach deploys mul-          fully masked blocks, complemented by mixed-precision computing
+tiple experts and employs a routing network to assign routing           and gradient accumulation. Together, these optimizations elevate
+weights, thereby activating only a specific subset of top-k experts     MFU from 13% to 22% for models at the base scale. Notably, for
+for each input. The final output is obtained via the weighted aggre-    the large model, MFU further reaches 45%, demonstrating that our
+gation of the selected experts’ outputs. The primary advantage of       training system scales efficiently with model size.
+Sparse MoE lies in its ability to significantly scale up the number        For inference, we convert dynamic graphs to static graphs via
+of parameters—thereby enhancing the model’s memorization ca-            torch.export and AOTInductor[11], and apply three classes of en-
+pacity—without incurring additional computational overhead. This        hancements: (i) high-performance sparse attention kernels tailored
+characteristic is particularly critical in recommendation scenarios,    to diverse masks, (ii) operator fusion that consolidates self-attention
+which demand strict adherence to low-latency constraints.               linear layers and merges fragmented trivial operators, and (iii) gen-
+   We conducted a comparative analysis between Switch-style MoE         eral LLM-style optimizations including half-precision computing,
+[4] and DeepSeek-style MoE[2]. The latter not only obviates the         KV caching, and multi-context/multi-stream execution. Together,
+SORT: A Systematically Optimized Ranking Transformer for Industrial-scale Recommenders                                                                                CIKM ’26, November 07–11, 2026, Rome, Italy
+
+                                                                                                             0.78
+                      #Requests         #Users     #Impressions
+                                                                                                             0.76
+
+             Train        0.6B           50M            9B                                                   0.74
+
+             Test         20M             4M           0.3B
+                                                                                                  CTR AUC
+                                                                                                             0.72
+
+                                                                                                             0.70
+                      Table 1: Dataset statistics.
+                                                                                                             0.68
+                                                                                                                            Transformer(training)                                   Transformer(validation)
+                                                                                                                            Transformer+sparse transfer(training)                   Transformer+sparse transfer(validation)
+                                                                                                             0.66           Transformer+sparse transfer+sparse freeze(training)     Transformer+sparse transfer+sparse freeze(validation)
+         Scale   Model           Depth     Width    Intermediate Size                                               0                                       1                                     2                                         3
+                                                                                                                                                                      Training Epochs
+                 Transformer       6        512           1280                       Figure 2: Training and validation AUC curves across multiple
+                 OneTrans          6        512           1280
+         Base                                                                        epochs under different strategies.
+                 HSTU              6        768             -
+                 SORT              6        512           1280
+                 Transformer       4        256           640                                                                                       CTR                                 CVR                          AddCart
+         Small                                                                             Model
+                                                                                                                                         AUC                    Imp               AUC            Imp               AUC    Imp
+                 SORT              4        256           640
+                 Transformer       12      1024           2560                             Transformer
+         Large                                                                                                                          0.7175                    -           0.8959                  -           0.8455                    -
+                                                                                           (from scratch)
+                 SORT              12      1024           2560
+                                                                                           Transformer
+                                                                                                                                        0.7162             -0.13pt            0.8943           -0.16pt            0.8449             -0.06pt
+Table 2: Model settings. Because SORT is built on MoE, the                                 +sparse transfer
+                                                                                           Transformer
+effective intermediate size is the product of the number of                                +sparse transfer                            0.7456             +2.81pt             0.9093         +1.34pt              0.8663            +2.08pt
+the activated experts for each token and the intermediate size                             +sparse freeze
+of each expert. HSTU lacks an FFN block, so its intermediate
+                                                                                     Table 3: Impact of generative pre-training. Imp stands for
+size is omitted in the table. To match the parameter number
+                                                                                     absolute AUC improvements.
+and FLOPs of other models, we accordingly widen HSTU.
+
+                                                                                                             0.10              CTR
+                                                                                                                               CVR
+these deliver a 29.4% throughput increase and a 29.3% latency re-                                            0.05              AddCart
+
+
+                                                                                            AUC Diff (pt)
+duction over the unoptimized baseline.                                                                       0.00
+
+                                                                                                             0.05
+4 Experiments                                                                                                0.10
+4.1 Settings                                                                                                            64                                      128
+                                                                                                                                                         Window Size of Local Attention
+                                                                                                                                                                                                 256                                  INF
+
+4.1.1 Dataset. We collect the training set from the user logs of an
+                                                                                                                             CTR (DeepSeek-style)                        CTR (Switch-style)
+industrial recommender system over the past months and reserve                                              0.15
+                                                                                                                             CVR (DeepSeek-style)                        CVR (Switch-style)
+                                                                                                                             AddCart (DeepSeek-style)                    AddCart (Switch-style)
+
+
+                                                                                            AUC Diff (pt)
+the subsequent day for evaluation. The dataset statistics are listed
+                                                                                                            0.10
+in Table 1.
+                                                                                                            0.05
+4.1.2 Baseline. We select several strong baseline models, includ-
+                                                                                                            0.00
+ing Transformer, HSTU[25] and OneTrans[28]. The baseline Trans-                                                         1                                       1/2                              1/4                                  1/8
+                                                                                                                                                                  Sparsity Ratio of MoE
+former is a standard implementation that lacks the specialized
+features of SORT, including local attention, query pruning, MoE,                         Figure 3: Impacts of various hyperparameter options.
+attention gate, and QKNorm. We carefully set the size of each model
+for fair comparisons, as listed in Table 2.
+                                                                                     contrast, additionally freezing the pre-trained embeddings (sparse
+4.1.3 Training Settings. We use AdamW optimizer to train all the
+                                                                                     freeze) yields a significant performance boost. Another advantage
+models. We set (𝛽 1, 𝛽 2 ) = (0.9, 0.99) and weight decay to 0.01. We
+                                                                                     of sparse freeze is that it allows multi-epoch training without severe
+use learning rates of 5e-4, 2e-4 and 1e-4 for small, base and large
+                                                                                     overfitting. As we can see for the CTR task in Figure 2, the training
+models respectively. We use a batch size of 12K in all experiments.
+                                                                                     and validation AUC curves both keep growing smoothly across
+Unless otherwise specified, we train each model by one epoch with a
+                                                                                     multiple epochs. Given the effectiveness, we adopt sparse transfer +
+max user historical sequence length of 1K. Except for retaining FP32
+                                                                                     sparse freeze as the default strategy for the remainder of this paper.
+precision for the ranking head and MoE routers, we use automatic
+BF16 mixed precision to train the models. Each model is trained on
+                                                                                     4.3             Hyperparameter Exploration
+4 to 32 A100 GPUs for 1 to 10 days, depending on the model size.
+                                                                                     In this section, we explore two important hyperparameters, i.e.
+4.2     Effectiveness of Generative Pre-training                                     window size of local attention and sparsity ratio of MoE, trying to
+                                                                                     figure out their optimal values. The results are presented in Figure 3.
+We verified the effectiveness of the generative pre-training par-
+adigm on the baseline Transformer architecture. The results are                      4.3.1 Local Attention Window Size. This hyperparameter controls
+presented in Table 3. It can be observed that the strategy of sim-                   how many tokens a token can at most attend to. If the value is small,
+ply transferring pre-trained embeddings (sparse transfer) yields no                  it can only attend to very few tokens nearby thus lacks long-term
+performance improvements but even led to a slight degradation. In                    dependencies. Conversely, if the value is large, it can attend to too
+CIKM ’26, November 07–11, 2026, Rome, Italy                                                                                                                                                          Chunqi Wang et al.
+
+
+                                                                                First 20 Columns
+                                                                                                         Attention Logits Heatmap                    First 20 Columns
+                                                                                                                                                                                   Attention Logits Heatmap
+many tokens thus cost much computation. We select three values
+for this hyperparameter: 64, 128, and 256. It is evident that 256
+achieves the superior results across all tested values. Surprisingly,                          Zoomed                                                               Zoomed
+
+
+its performance even surpasses that of the vanilla causal attention,
+which suggests that an appropriately constrained local window                                                     2       0         2                                                  3    2    1   0     1   2   3
+                                                                                                                      Logit Value                                                                Logit Value
+acts as a beneficial inductive bias, filtering out distant noise and
+allowing the model to focus on the most semantically relevant local                                (a) Transformer                                            (b) Transformer + ST
+context.                                                                 Figure 4: Heatmap visualization of the impact of special to-
+4.3.2 MoE Sparsity Ratio. This hyperparameter is a ratio calculated      ken on averaged attention logits at layer 0.
+by
+                                                                                      0.77
+         The number of activated experts per token
+                                                       ,                              0.76
+                    Total number of experts                                           0.75
+
+                                                                                      0.74
+which controls how sparse the MoE is. A dense model without
+                                                                               AUC    0.73
+MoE can be regarded as a special case where the sparsity ratio                        0.72
+equals 1. We select three values for this hyperparameter: 1/2, 1/4,                   0.71                                              SORT-small             Transformer-small
+                                                                                                                                        SORT-base              Transformer-base
+and 1/8. Besides, we also compare two popular MoE implementa-                         0.70                                              SORT-large             Transformer-large
+                                                                                      0.69
+tions: Switch-style MoE and DeepSeek-style MoE. In summary, the                                    0k           10k                         20k
+                                                                                                                                              Training Steps
+                                                                                                                                                                        30k                40k                         50k
+
+DeepSeek-style MoE demonstrates more effectiveness compared
+                                                                                      Figure 5: Training AUC curves for CTR task.
+to the Switch-style counterpart. Notably, it simplifies the training
+process by obviating the effort required for hyperparameter tuning.
+The optimal result is observed at a sparsity ratio of 1/8.
+                                                                         data, recommender systems are inherently constrained by the vol-
+                                                                         ume of user interactions. Consequently, the available data within
+4.4     Architectural Ablation and Comparison                            a given timeframe is finite. To address this limitation, we explore
+We validate the efficacy of individual optimizations integrated into     the following two strategies to expand the effective data size. The
+the base Transformer. As illustrated in Table 4, key techniques          first method is to train the model for multiple epochs on the same
+including special tokens, query pruning, and MoE, demonstrate sub-       dataset. Benefiting from generative pre-training and frozen embed-
+stantial independent gains, with special tokens and query pruning        dings, the model avoids the common issue of overfitting during
+notably boosting CTR-AUC by +0.33pt and +0.26pt respectively in          multiple epochs, as we see in Figure 2. The second approach in-
+the base scale. To visualize the impact of special tokens, we show       volves combining data from other scenarios with the target set to
+the attention heatmap in Figure 4, which demonstrates that the BOS       improve model performance on the target scenario. In this setup,
+token absorbs considerable attention weights, acting as attention        the specific scenario identifier is encoded as an input feature, en-
+sink[22]. We also observe that QKNorm effectively mitigates the          abling the model to distinguish between different data sources. In
+fluctuations of the attention weights, which is beneficial for the       summary, we investigate the scaling effects under the following
+stability of the model training. Other optimizations, such as atten-     experimental configurations:
+tion gate and local attention, also demonstrate substantial gains.             • Data scaling (multi-epoch): Training for 1, 2, and 3 epochs.
+The synergy of these optimizations culminates in our SORT model,
+                                                                               • Data scaling (multi-scenario): Comparison between single-
+which achieves state-of-the-art results across all primary tasks,
+                                                                                 scenario and multi-scenario settings.
+significantly outperforming both standard Transformer and special-
+ized architectures like HSTU and OneTrans. Notably, while local                • Model scaling: Model variants of small, base, and large sizes.
+attention only reduces FLOPs from 43G to 40G at a sequence length              • Sequence length scaling: Sequence lengths of 256, 512, 1K,
+of 1K, it becomes crucial for longer sequences.                                  2K and 4K.
+   Beyond static metrics, the robust scalability of SORT is a high-         The experimental results are illustrated in Figure 6. We observe
+light of our empirical findings. Across small, base, and large scales,   that increasing the data size, model size, or sequence length con-
+SORT consistently maintains a significant advantage over the Trans-      sistently leads to performance gains, thereby validating the strong
+former baseline. Notably, at the large scale, SORT achieves +0.51pt      scalability of our proposed method. Overall, data scaling proves to
+improvement in CTR-AUC, while requiring substantially fewer              be the most effective, exhibiting a steeper upward slope in perfor-
+FLOPs (188G vs. 322G). As illustrated in Figure 5, across all scales,    mance improvement. This finding suggests that in production, the
+the training AUC curves for SORT consistently stay above their           best practice is to assign higher priority to data scaling, followed
+Transformer counterparts, demonstrating both its remarkable per-         by the sequence length scaling and model scaling, to achieve better
+formance and sample efficiency.                                          performance under a given computational budget.
+
+4.5     Data, Model and Sequence Length Scaling                          4.6    Online A/B Testing
+We conducted scaling experiments across three dimensions: data           To validate the effectiveness of SORT, we conduct extensive online
+size, model size (number of parameters), and sequence length. Un-        A/B testing in four main recommendation scenarios on AliExpress,
+like LLMs, which benefit from a virtually inexhaustible supply of        including HomePage, DetailPage, ShoppingCart and AfterPayment.
+SORT: A Systematically Optimized Ranking Transformer for Industrial-scale Recommenders                                                                                       CIKM ’26, November 07–11, 2026, Rome, Italy
+
+
+                                                                                                                     CTR                               CVR                AddCart                   Params             FLOPs
+             Scale                  Model
+                                                                                                              AUC           Imp             AUC                  Imp    AUC    Imp
+                                    Transformer                                                               0.7456        -             0.9093                -       0.8663        -                18M                43G
+                                    HSTU                                                                      0.7438     -0.18pt          0.9070             -0.23pt    0.8644     -0.19pt             18M                43G
+                                    OneTrans                                                                  0.7476     +0.20pt          0.9103             +0.10pt    0.8677     +0.14pt             54M                24G
+                                    Transformer+special token (ST)                                            0.7489     +0.33pt          0.9113             +0.20pt    0.8685     +0.22pt             18M                43G
+                                    Transformer+local attention (LA)                                          0.7466     +0.10pt          0.9099             +0.06pt    0.8671     +0.08pt             18M                40G
+             Base
+                                    Transformer+query pruning (QP)                                            0.7482     +0.26pt          0.9112             +0.19pt    0.8676     +0.13pt             18M                24G
+                                    Transformer+attention gate (AG)                                           0.7477     +0.21pt          0.9097             +0.04pt    0.8672     +0.09pt             20M                47G
+                                    Transformer+QKNorm (QKN)                                                  0.7468     +0.12pt          0.9104             +0.11pt    0.8670     +0.07pt             18M                43G
+                                    Transformer+MoE                                                           0.7475     +0.19pt          0.9099             +0.06pt    0.8675     +0.12pt             83M                43G
+                                    SORT(Transformer+ST+LA+QP+AG+QKN+MoE)                                     0.7497     +0.41pt          0.9118             +0.25pt    0.8694     +0.31pt             85M               24G
+                                    Transformer                                                               0.7424        -             0.9049                -       0.8612        -                 3M                8G
+             Small
+                                    SORT                                                                      0.7465     +0.41pt          0.9082             +0.33pt    0.8656     +0.44pt             14M                4G
+                                    Transformer                                                               0.7485        -             0.9122                -       0.8695        -               144M               322G
+             Large
+                                    SORT                                                                      0.7536     +0.51pt          0.9156             +0.34pt    0.8736     +0.41pt            685M               188G
+
+Table 4: Comparison of different models. Results are grouped by model scale for fair comparison. Bold indicates the best
+performance within each group. Imp stands for absolute improvements over the Transformer baseline within each scale.
+Note that FLOPs are calculated for a single sample forward pass, and Params refers to the number of parameters excluding
+embeddings. For all models, the number of embedding parameters is about 20B.
+
+                                                       CTR                                                               CVR                                                             AddCart
+                                                                                               0.6                                                                0.6
+                             0.4
+                                                                                               0.4                                                                0.4
+                             0.2
+
+
+
+             AUC Diff (pt)
+                                                   SORT-base                                   0.2                                                                0.2
+                             0.0                                                                                                                                                     SORT-base
+                                                                                                                     SORT-base
+                                                                                               0.0                                                                0.0
+                             0.2
+                                                               Data scaling (multi-epoch)      0.2                               Data scaling (multi-epoch)       0.2                              Data scaling (multi-epoch)
+                             0.4                               Data scaling (multi-scenario)                                     Data scaling (multi-scenario)                                     Data scaling (multi-scenario)
+                                                               Model scaling                   0.4                               Model scaling                    0.4                              Model scaling
+                             0.6                               Sequence length scaling                                           Sequence length scaling                                           Sequence length scaling
+                                                1019                                1020                          1019                                1020                        1019                                  1020
+                                               Total Training FLOPs                                              Total Training FLOPs                                            Total Training FLOPs
+
+Figure 6: Scaling SORT over data size, model size and sequence length. The SORT-base model is trained on single-scenario data
+for one epoch, with sequence length of 1K.
+
+
+Table 5: Online A/B test results over a one-month duration. ↑                                                                latency and an average 589% boost in throughput in four scenarios.
+(↓) indicates higher (lower) values are preferred.                                                                           The improved efficiency is attributed to a synergy of data, model,
+  Scenario                         Orders↑   Buyers↑       GMV↑            Latency↓            Throughput↑
+                                                                                                                             and system-level optimizations. Specifically, the request-centric
+                                                                                                                             data paradigm enables the reuse of shared user profile and histor-
+  HomePage                         +2.37%    +2.58%       +10.01%              -62%                  +325%
+  DetailPage                       +8.99%    +7.46%       +11.49%              -51%                  +405%                   ical sequence across all candidates in a single pass. Furthermore,
+  ShoppingCart                     +7.10%    +6.74%       +6.98%               -64%                  +448%                   the unified Transformer architecture mitigates the computational
+  AfterPayment                     +11.43%   +9.91%       +6.12%               -72%                  +1180%                  overhead associated with fragmented operators. These factors, com-
+  Macro Average                    +7.47%    +6.67%       +8.65%               -62%                  +589%                   bined with our optimized inference system, collectively result in
+                                                                                                                             significant gains in efficiency.
+
+The production baseline utilizes the conventional DLRM architec-
+ture, which has been incrementally trained on data spanning over                                                             5        Conclusion
+a year. In contrast, the deployed SORT model, which employs a                                                                We present SORT, a systematically optimized ranking Transformer
+base-scale configuration, is trained using only recent three months’                                                         that bridges the gap between Transformers and industrial-scale
+data.                                                                                                                        ranking. Targeting high feature sparsity and low label density,
+   The experimental results (shown in Table 5) demonstrate that                                                              SORT combines request-centric sample organization, local atten-
+SORT achieves significant improvements in both effectiveness and                                                             tion with query pruning, generative pre-training, and architectural
+efficiency. In terms of effectiveness, SORT yields substantial gains                                                         refinements (special tokens, QKNorm, attention gate, sparse MoE)
+across multiple key performance indicators across all scenarios.                                                             into a unified, hardware-efficient design. SORT outperforms strong
+On average, SORT achieves remarkable improvements of 7.47%,                                                                  baselines and scales smoothly along data, model size and sequence
+6.67%, and 8.65% in orders, buyers, and GMV, respectively. This                                                              length, with data scaling yielding the steepest gains under a fixed
+highlights the ability of SORT to accurately model user interests                                                            compute budget. Fully deployed on AliExpress, SORT delivers sub-
+and improve the core metrics of the recommender system. Regard-                                                              stantial business gains (+8.65% GMV) while cutting latency by 62%
+ing serving efficiency, SORT achieves an average 62% reduction in                                                            and boosting throughput nearly sevenfold.
+CIKM ’26, November 07–11, 2026, Rome, Italy                                                                                                                Chunqi Wang et al.
+
+
+6    GenAI Usage Disclosure                                                                   methods in natural language processing. 2089–2103.
+                                                                                         [17] Jianlin Su, Murtadha Ahmed, Yu Lu, Shengfeng Pan, Wen Bo, and Yunfeng
+Generative AI tools (Qwen, Gemini) were used solely for gram-                                 Liu. 2024. Roformer: Enhanced transformer with rotary position embedding.
+matical editing/polishing of the text. All content, ideas, and data                           Neurocomputing 568 (2024), 127063.
+                                                                                         [18] Hugo Touvron, Thibaut Lavril, Gautier Izacard, Xavier Martinet, Marie-Anne
+analysis remain the original work of the authors.                                             Lachaux, Timothée Lacroix, Baptiste Rozière, Naman Goyal, Eric Hambro, Faisal
+                                                                                              Azhar, et al. 2023. Llama: Open and efficient foundation language models. arXiv
+References                                                                                    preprint arXiv:2302.13971 (2023).
+                                                                                         [19] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones,
+ [1] Iz Beltagy, Matthew E Peters, and Arman Cohan. 2020. Longformer: The long-
+                                                                                              Aidan N Gomez, Łukasz Kaiser, and Illia Polosukhin. 2017. Attention is all
+     document transformer. arXiv preprint arXiv:2004.05150 (2020).
+                                                                                              you need. Advances in neural information processing systems 30 (2017).
+ [2] Damai Dai, Chengqi Deng, Chenggang Zhao, RX Xu, Huazuo Gao, Deli Chen,
+                                                                                         [20] Chunqi Wang, Bingchao Wu, Zheng Chen, Lei Shen, Bing Wang, and Xiaoyi Zeng.
+     Jiashi Li, Wangding Zeng, Xingkai Yu, Yu Wu, et al. 2024. Deepseekmoe: Towards
+                                                                                              2025. Scaling transformers for discriminative recommendation via generative
+     ultimate expert specialization in mixture-of-experts language models. arXiv
+                                                                                              pretraining. In Proceedings of the 31st ACM SIGKDD Conference on Knowledge
+     preprint arXiv:2401.06066 (2024).
+                                                                                              Discovery and Data Mining V. 2. 2893–2903.
+ [3] Tri Dao, Dan Fu, Stefano Ermon, Atri Rudra, and Christopher Ré. 2022. Flashat-
+                                                                                         [21] Ruoxi Wang, Bin Fu, Gang Fu, and Mingliang Wang. 2017. Deep & cross network
+     tention: Fast and memory-efficient exact attention with io-awareness. Advances
+                                                                                              for ad click predictions. In Proceedings of the ADKDD’17. 1–7.
+     in neural information processing systems 35 (2022), 16344–16359.
+                                                                                         [22] Guangxuan Xiao, Yuandong Tian, Beidi Chen, Song Han, and Mike Lewis.
+ [4] William Fedus, Barret Zoph, and Noam Shazeer. 2022. Switch transformers:
+                                                                                              2023. Efficient streaming language models with attention sinks. arXiv preprint
+     Scaling to trillion parameter models with simple and efficient sparsity. Journal
+                                                                                              arXiv:2309.17453 (2023).
+     of Machine Learning Research 23, 120 (2022), 1–39.                                  [23] Ruibin Xiong, Yunchang Yang, Di He, Kai Zheng, Shuxin Zheng, Chen Xing,
+ [5] Trevor Gale, Deepak Narayanan, Cliff Young, and Matei Zaharia. 2023.                     Huishuai Zhang, Yanyan Lan, Liwei Wang, and Tieyan Liu. 2020. On layer
+     Megablocks: Efficient sparse training with mixture-of-experts. Proceedings of            normalization in the transformer architecture. In International conference on
+     Machine Learning and Systems 5 (2023), 288–304.                                          machine learning. PMLR, 10524–10533.
+ [6] Huifeng Guo, Ruiming Tang, Yunming Ye, Zhenguo Li, and Xiuqiang He. 2017.           [24] An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng,
+     DeepFM: a factorization-machine based neural network for CTR prediction. arXiv           Bowen Yu, Chang Gao, Chengen Huang, Chenxu Lv, et al. 2025. Qwen3 technical
+     preprint arXiv:1703.04247 (2017).                                                        report. arXiv preprint arXiv:2505.09388 (2025).
+ [7] Ruidong Han, Bin Yin, Shangyu Chen, He Jiang, Fei Jiang, Xiang Li, Chi Ma,          [25] Jiaqi Zhai, Lucy Liao, Xing Liu, Yueming Wang, Rui Li, Xuan Cao, Leon Gao, Zhao-
+     Mincong Huang, Xiaoguang Li, Chunzhen Jing, et al. 2025. Mtgr: Industrial-               jie Gong, Fangda Gu, Michael He, et al. 2024. Actions speak louder than words:
+     scale generative recommendation framework in meituan. In Proceedings of the              Trillion-parameter sequential transducers for generative recommendations. arXiv
+     34th ACM International Conference on Information and Knowledge Management.               preprint arXiv:2402.17152 (2024).
+     5731–5738.                                                                          [26] Buyun Zhang, Liang Luo, Yuxin Chen, Jade Nie, Xi Liu, Daifeng Guo, Yanli Zhao,
+ [8] Alex Henry, Prudhvi Raj Dachapally, Shubham Shantaram Pawar, and Yuxuan                  Shen Li, Yuchen Hao, Yantao Yao, et al. 2024. Wukong: Towards a scaling law for
+     Chen. 2020. Query-key normalization for transformers. In Findings of the Associ-         large-scale recommendation. arXiv preprint arXiv:2403.02545 (2024).
+     ation for Computational Linguistics: EMNLP 2020. 4246–4253.                         [27] Biao Zhang and Rico Sennrich. 2019. Root mean square layer normalization.
+ [9] Yanhua Huang, Yuqi Chen, Xiong Cao, Rui Yang, Mingliang Qi, Yinghao Zhu,                 Advances in neural information processing systems 32 (2019).
+     Qingchang Han, Yaowei Liu, Zhaoyu Liu, Xuefeng Yao, et al. 2025. Towards            [28] Zhaoqi Zhang, Haolei Pei, Jun Guo, Tianyu Wang, Yufei Feng, Hui Sun, Shaowei
+     Large-scale Generative Ranking. arXiv preprint arXiv:2505.04180 (2025).                  Liu, and Aixin Sun. 2025. OneTrans: Unified Feature Interaction and Sequence
+[10] Aixin Liu, Bei Feng, Bing Xue, Bingxuan Wang, Bochao Wu, Chengda Lu, Cheng-              Modeling with One Transformer in Industrial Recommender. arXiv preprint
+     gang Zhao, Chengqi Deng, Chenyu Zhang, Chong Ruan, et al. 2024. Deepseek-v3              arXiv:2510.26104 (2025).
+     technical report. arXiv preprint arXiv:2412.19437 (2024).                           [29] Zhao-Yu Zhang, Xiang-Rong Sheng, Yujing Zhang, Biye Jiang, Shuguang Han,
+[11] PyTorch Authors. 2024. AOTInductor. https://docs.pytorch.org/docs/stable/user_           Hongbo Deng, and Bo Zheng. 2022. Towards understanding the overfitting
+     guide/torch_compiler/torch.compiler_aot_inductor.html. Accessed: 2025-02-10.             phenomenon of deep click-through rate models. In Proceedings of the 31st ACM
+[12] PyTorch Authors. 2024.              Scaled Dot-Product Attention (SDPA).                 international conference on information & knowledge management. 2671–2680.
+     https://pytorch.org/docs/stable/generated/torch.nn.functional.scaled_dot_           [30] Guorui Zhou, Xiaoqiang Zhu, Chenru Song, Ying Fan, Han Zhu, Xiao Ma, Yanghui
+     product_attention.html. Accessed: 2025-02-10.                                            Yan, Junqi Jin, Han Li, and Kun Gai. 2018. Deep interest network for click-through
+[13] Zihan Qiu, Zekun Wang, Bo Zheng, Zeyu Huang, Kaiyue Wen, Songlin Yang,                   rate prediction. In Proceedings of the 24th ACM SIGKDD international conference
+     Rui Men, Le Yu, Fei Huang, Suozhi Huang, et al. 2025. Gated Attention for                on knowledge discovery & data mining. 1059–1068.
+     Large Language Models: Non-linearity, Sparsity, and Attention-Sink-Free. arXiv      [31] Jie Zhu, Zhifang Fan, Xiaoxie Zhu, Yuchen Jiang, Hangyu Wang, Xintian Han,
+     preprint arXiv:2505.06708 (2025).                                                        Haoran Ding, Xinmin Wang, Wenlin Zhao, Zhen Gong, et al. 2025. Rankmixer:
+[14] Rico Sennrich, Barry Haddow, and Alexandra Birch. 2016. Neural machine                   Scaling up ranking models in industrial recommenders. In Proceedings of the
+     translation of rare words with subword units. In Proceedings of the 54th annual          34th ACM International Conference on Information and Knowledge Management.
+     meeting of the association for computational linguistics (volume 1: long papers).        6309–6316.
+     1715–1725.                                                                          [32] Hua Zong, Qingtao Zeng, Zhengxiong Zhou, Zhihua Han, Zhensong Yan, Mingjie
+[15] Noam Shazeer. 2020. Glu variants improve transformer. arXiv preprint                     Liu, Hechen Sun, Jiawei Liu, Yiwen Hu, Qi Wang, et al. 2025. RecIS: Sparse to
+     arXiv:2002.05202 (2020).                                                                 Dense, A Unified Training Framework for Recommendation Models. arXiv
+[16] Xinying Song, Alex Salcianu, Yang Song, Dave Dopson, and Denny Zhou. 2021.               preprint arXiv:2509.20883 (2025).
+     Fast wordpiece tokenization. In Proceedings of the 2021 conference on empirical
+

@@ -1,0 +1,1627 @@
+CP-MOPD: Consensus Policy-Guided Multimodal Multi-Expert On-Policy
+Distillation
+Qinxuan Wang1,2,3,† Shuo Tang1,2,† Zheyu Zhang3 Yijing Yang3 Han Shu3,*
+Chuang Wang1,2,* Peipei Yang1,2 Mingyu Zhang1,2 Jie Hu3 Shiming Xiang1,2
+1 MAIS, Institute of Automation, Chinese Academy of Sciences
+2 School of Artificial Intelligence, University of Chinese Academy of Sciences
+3 Huawei Technologies Ltd.
+† Equal contribution.
+Qinxuan Wang:wqinxuan4@gmail.com
+* Corresponding authors: Han Shu and Chuang Wang.
+han.shu@huawei.com wangchuang@ia.ac.cn
+Abstract
+Multi-Teacher On-Policy Distillation (MOPD) transfers
+knowledge through supervision from domain experts on
+student-generated trajectories, but unreliable teacher guid-
+ance and policy conflicts among experts may hinder ef-
+fective cross-domain capability integration. To address
+these challenges, we propose Consensus Policy-Guided
+Multi-Expert On-Policy Distillation (CP-MOPD), com-
+bining expertise-aware dynamic teacher selection with
+consensus-guided token masking. At each token position,
+CP-MOPD selects the expert with the strongest alignment
+between its expertise and teaching directions, while filtering
+supervision based on cross-expert teaching consistency and
+positive expertise alignment. This enables different experts
+to supervise interleaved tokens within the same student-
+generated trajectory, facilitating fine-grained cross-domain
+knowledge transfer. To validate our method, we construct
+two MLLM teachers specializing in global visual reason-
+ing for STEM tasks and local detail recognition for fine-
+grained perception, respectively, enhanced with recover-
+able privileged visual information. Experiments on Qwen3-
+VL-4B and Qwen3-VL-8B demonstrate consistent improve-
+ments over their base models in visual STEM reasoning,
+fine-grained visual perception, and general visual under-
+standing. Further analysis shows that distillation perfor-
+mance improves even when approximately 60% of token-
+level supervision is masked, highlighting the importance of
+supervision quality in multi-teacher on-policy distillation.
+1. Introduction
+Reinforcement learning (RL) can develop expert mod-
+els with distinct specialized capabilities through domain-
+specific rewards and training tasks [12, 39]. However, real-
+world tasks often involve diverse knowledge and skills, re-
+quiring models to solve problems across domains. There-
+fore, consolidating the knowledge and capabilities of dif-
+ferent experts into a single student model while preserving
+their respective strengths has become an important research
+question in model post-training [19].
+Multi-Teacher On-Policy Distillation (MOPD) provides
+an effective approach to integrating the capabilities of dif-
+ferent experts [14]. During training, the student gener-
+ates responses under its current policy, and teachers pro-
+vide token-level supervision on student-generated contexts,
+guiding the student to learn their predictive distributions [1].
+Standard MOPD assigns each sample to its corresponding
+domain teacher, which supervises the entire generated tra-
+jectory. As multiple experts contribute to training a sin-
+gle student, selecting suitable teachers and effectively us-
+ing their supervision signals become central to successful
+capability integration [5].
+However, integrating visual experts through MOPD still
+faces two challenges. Experts may exhibit different dis-
+tributions of expertise across token positions, motivating
+token-wise dynamic teacher selection to identify an appro-
+priate source of supervision for the current student. MOPD-
+Router [30] introduces ExpertAlign, which weights teacher
+signals based on the alignment between their expertise and
+teaching directions. When multiple teachers satisfy the
+1
+arXiv:2612.01698v1  [cs.AI]  1 Dec 2026
+b Visual Privilege Construction c Domain-Specific GRPO Training
+Visual STEM
+(vs) Domain
+(Visual Cue)
+Q: Which represents the moon when it is
+visible as a fully illuminated disk?
+Prompt
++ API </>
+Visual Detail
+(vd) Domain
+(Visual Pixel)
+Q: What type of container is being held in the 
+person’s arm?
+Bbox
+Crop & Zoom
+d Consensus Policy-Guided Multi-Expert OPD
+Base Model
+GRPO loss
+Q, I Q, I
+??? ????? ????????
+(Visual STEM )
+Teachervs
+(Visual Detail)
+Teachervd
+Visual Cue: G represents the 
+Sun, located on the right side. 
+H represents the Earth in the 
+center. ....
+GRPO loss
+a Performance Improvement
+1 Policy Vector Illustration 2 Policy Similarity 3 Supervision Signal 4 Consensus Gate 5 JSD Loss
+eᵥₛ,ₜ = tᵥₛ,ₜ − bₜ (Expertise Direction, vs)
+eᵥd,ₜ = tvd,t − bₜ (Expertise Direction, vd)
+dᵥₛ,ₜ = tᵥₛ,ₜ − sₜ (Teaching Direction, vs)
+dᵥd,ₜ = tvd,t − sₜ (Teaching Direction, vd)
+hₜ = dᵥₛ,ₜ − dvd,t (Inter-Expert Difference)
+αvs,t
+αvd,t
+βₜ
+cos(eᵥₛ,ₜ, dᵥₛ,ₜ)
+(Expertise Alignment)
+cos(evd,t, dvd,t)
+(Expertise Alignment)
+cos(dᵥₛ,ₜ, dvd,t)
+(Teaching Consistency)
+αvs,t , αvd,t 
+αvs,t > αvd,t αvs,t < αvd,t
+Tᵥₛ,ₜ Tvd,ₜ
+Tttarget
+Mask
+(token off)
+Keep
+(token on)
+··· ···
+··· ···
+Ŝₜ
+T̂ₜ
+···
+···
+JSD₀.₅
+ℒdistill
+(Visual STEM )
+Teachervs
+Q, I, Z
+(Visual Detail )
+Teachervd
+Q, I, Z
+Base 
+Q, I, Z
+Student
+eᵥₛ,t
+dᵥₛ,ₜ
+evd,t
+dvd,t
+eᵥₛ,ₜ dᵥₛ,ₜ
+evd,t
+dvd,t
+αvs,t
+αvd,t
+hₜ
+hₜ
+(αvs,t <0 & αvd,t <0) |  βₜ<0
+(αvs,t >0 | αvd,t >0) & βₜ>0
+βₜ
+Figure 1. Overview of CP-MOPD. (a) Performance improvements across three visual capability categories. (b) Construction of recoverable
+visual privileges, including Visual Cue and Visual Pixel. (c) Independent GRPO training of Visual STEM and Visual Detail experts. (d)
+Consensus-guided multi-expert on-policy distillation: expertise alignment (α) guides token-wise teacher selection, while cross-expert
+teaching consistency (β) and positive expertise alignment determine token masking. JSD distillation is performed on the retained tokens.
+alignment criterion, their supervision signals are aggregated
+and may contain conflicting teaching directions. Individ-
+ual expertise alignment alone cannot explicitly identify such
+cross-expert disagreement. Therefore, it is necessary to fur-
+ther consider cross-expert policy consistency.
+To address these challenges, we propose a consensus-
+guided multi-expert on-policy distillation framework that
+combines expertise-aware dynamic teacher selection with
+consensus-guided token masking. First, we evaluate the
+alignment between each teacher’s expertise direction and
+teaching direction along student-generated trajectories and
+select the expert with the strongest expertise alignment as
+the source of supervision. This strategy allows different ex-
+perts to supervise interleaved tokens within the same trajec-
+tory, enabling fine-grained cross-domain knowledge trans-
+fer. Furthermore, we jointly consider expertise alignment
+and cross-expert policy consistency to determine whether
+supervision at each position is accepted. A token is retained
+for distillation only when at least one teacher exhibits posi-
+tive expertise alignment and the teaching directions of both
+teachers are positively aligned; supervision at all other po-
+sitions is masked out. Finally, the student learns the se-
+lected teacher’s predictive distribution at retained positions
+by minimizing Jensen-Shannon divergence (JSD), combin-
+ing dynamic teacher selection with selective supervision.
+To evaluate the effectiveness of our framework in multi-
+domain capability integration, we study visual STEM rea-
+soning and fine-grained visual perception. The former fo-
+cuses on complex reasoning grounded in global visual in-
+formation, while the latter emphasizes fine-grained recog-
+nition of small objects, local attributes, and subtle visual
+differences. These two domains provide a concrete setting
+for evaluating the integration of distinct visual expertise.
+To further enhance the capabilities of the teacher models,
+we introduce domain-specific privileged information in the
+form of visual cues for visual STEM reasoning and pixel-
+level visual information for fine-grained visual perception.
+We build domain experts and student models based on
+Qwen3-VL-4B and Qwen3-VL-8B [2] and evaluate them
+on 12 benchmarks covering visual STEM reasoning, fine-
+grained visual perception, and general visual understand-
+ing. Compared with the base model, our method achieves
+relative improvements of 18.4%, 12.4%, and 8.3% in the
+average scores of the three categories on the 4B model, re-
+spectively, and also improves all three category averages on
+the 8B model. Ablation studies further show that dynamic
+teacher selection and consensus-guided token masking are
+complementary, with their combination achieving the best
+average performance in all three categories. Moreover, our
+method improves distillation effectiveness while masking
+approximately 60%–65% of token-level supervision, sup-
+porting the value of selective supervision in multi-expert
+2
+capability integration.
+Our main contributions are summarized as follows:
+•Expertise-Aware Dynamic Teacher Selection.We pro-
+pose a token-wise teacher selection strategy that inde-
+pendently selects the expert with the strongest exper-
+tise alignment for each token. By allowing different
+experts to supervise interleaved tokens within the same
+student-generated trajectory, our method enables fine-
+grained cross-domain knowledge transfer while mitigat-
+ing expert interference.
+•Consensus-Guided Token Masking.We introduce a
+token-level consensus mechanism that jointly considers
+expertise alignment and cross-expert policy consistency
+to filter unreliable supervision. Remarkably, our method
+masks 60%–65% of tokens while improving distillation
+effectiveness, demonstrating that supervision quality mat-
+ters more than quantity.
+•Consistent Cross-Domain Performance Gains.Exten-
+sive experiments on 12 benchmarks demonstrate substan-
+tial and balanced improvements. On Qwen3-VL-4B, our
+method achieves relative gains of 18.4%, 12.4%, and
+8.3% in visual STEM reasoning, fine-grained perception,
+and general visual understanding, respectively, with con-
+sistent improvements on the 8B model.
+2. Related Work
+2.1. On-Policy Knowledge Distillation
+Knowledge distillation transfers predictive behavior from a
+teacher or an ensemble to a student model [9]. For autore-
+gressive models, a central challenge is the mismatch be-
+tween the sequences used for training and those generated
+by the student at inference. Generalized Knowledge Distil-
+lation (GKD) [1] addresses this issue by obtaining teacher
+feedback on student-generated sequences and supports dif-
+ferent divergence objectives. MiniLLM [6] studies reverse
+Kullback–Leibler divergence for language-model distilla-
+tion, reducing the tendency of the student to assign exces-
+sive probability to regions that the teacher considers un-
+likely. These approaches establish student-generated trajec-
+tories as a useful basis for transferring a teacher’s behav-
+ior. Teacher supervision can also be constructed through
+asymmetric conditioning: Self-Distilled Reasoner [41] uses
+privileged solution information to obtain an informative
+teacher policy and distills its token distributions along the
+student’s own rollouts. Our work adopts on-policy supervi-
+sion but studies how a single multimodal student can learn
+jointly from domain experts whose visual observations are
+enhanced by domain-specific privileges.
+2.2. Multi-Teacher On-Policy Distillation
+Consolidating specialized policies into a unified model has
+long been a goal of policy distillation. Rusu et al. [17]
+demonstrate that multiple task-specific reinforcement-
+learning policies can be distilled into a single multitask
+policy. For language-model post-training, MOPD [14]
+trains separate domain experts and transfers their capabili-
+ties through token-level supervision on student rollouts, as-
+signing each example to its corresponding domain teacher.
+Recent methods explore other aspects of teacher construc-
+tion and supervision allocation. PromptSD [15] constructs
+task-specific teachers using learned soft prompts on a frozen
+backbone and distills them into one student over a merged
+training corpus. MT-SDPO [7] uses answer verification to
+identify eligible teachers for individual samples and com-
+bines their feedback with self-anchors as privileged con-
+text for an exponential-moving-average self-teacher. These
+methods show that multi-teacher learning depends on both
+the available experts and the way their supervision is con-
+structed.
+2.3. Multi-Expert Policy Alignment
+Multi-teacher distillation aims to integrate complemen-
+tary expertise by coordinating supervision from different
+teachers. Prior studies explore adaptive gradient balanc-
+ing [4], teacher selection and weighting [32, 36], and di-
+rectional interference mitigation in gradient or parameter
+spaces [31, 35]. In on-policy distillation, H-OPD [33] em-
+ploys confidence-based multimodal teacher selection, while
+On-Policy Delta Distillation [8] and∆-MOPD [18] lever-
+age base-relative policy shifts to characterize and transfer
+expert knowledge. MOPD-Router [30] introduces Exper-
+tAlign to perform token-level teacher routing through co-
+sine alignment between expertise and teaching directions,
+whereas SF-MOPD [34] mitigates capability interference
+through log-probability direction projection. Building on
+these studies, we further combine within-expert expertise
+alignment with cross-expert teaching consistency to iden-
+tify reliable token-level supervision under shared recover-
+able visual privileges.
+3. Methodology
+3.1. Domain Expert Construction
+To construct domain experts with complementary visual
+capabilities, we initialize two models from the same base
+modelM b and independently optimize them using Group
+Relative Policy Optimization (GRPO) on the Visual Stem
+datasetD vs and the Visual Detail datasetD vd, respectively:
+Mvs = GRPO(Mb,D vs),
+Mvd = GRPO(Mb,D vd). (1)
+WhereM vs specializes in identifying and understanding
+task-relevant visual cues, whereasM vd focuses on perceiv-
+ing small objects and fine-grained local visual details. Al-
+though the two experts share the same architecture and ini-
+3
+tial parameters, domain-specific reinforcement learning en-
+ables them to acquire complementary visual capabilities.
+We thus obtain an expert ensembleE={M vs,M vd}.
+During subsequent distillation, both experts remain frozen,
+while the student modelM θ is initialized from the same
+base modelM b.
+3.2. Recoverable Visual Privileged Information
+Prior studies have demonstrated that privileged supervision
+derived from recoverable visual information in the origi-
+nal image can effectively improve the learning of vision-
+language models [21, 25, 37]. Motivated by these find-
+ings, we employ two forms of visual privileged information,
+termedVisual CueandVisual Pixel, tailored to the charac-
+teristics of the two visual domains.
+Visual Cue.For the Visual Stem dataset, we employ
+an advanced vision-language modelM adv to extract task-
+relevant visual cues. Given an imageI, a questionq, and
+a system promptp cue, we generate a textual description of
+visual cues through an API call:
+zcue =M adv(I, q, pcue).(2)
+The prompt instructs the model to describe only the key
+visual evidence relevant to the question, such as object
+attributes, spatial locations, and inter-object relationships,
+while explicitly excluding the final answer and the model’s
+reasoning process. In this way, Visual Cue transforms im-
+plicit visual information in the original image into explicit
+textual evidence that facilitates task-relevant visual under-
+standing.
+Visual Pixel.For the Visual Detail dataset, we directly
+adopt the fine-grained visual question-answering data re-
+leased with Vision-OPD [37]. Each sample contains a
+question-answer pair and an associated localized image re-
+gion from the original imageI. We use the provided region
+to obtain the Visual Pixel privilegez. By highlighting and
+magnifying local visual details already present in the origi-
+nal image, Visual Pixel provides clearer visual evidence for
+fine-grained visual understanding.
+Visual Cue and Visual Pixel enhance task-relevant visual
+information through textual descriptions and local image re-
+gions, respectively. Both forms of privileged information
+are derived from recoverable content in the original image
+and are tailored to their corresponding visual domains.
+During subsequent on-policy distillation, the privileged
+information is determined by the domain of each training
+sample. For a given sample, all experts and the shared base
+model receive the same privileged information, whereas the
+student only observes the original image and question. This
+design ensures consistent input conditions for multi-expert
+policy comparison and facilitates the transfer of domain-
+specific visual capabilities into a unified student model.
+3.3. Multi-Expert Policy Consensus
+To effectively integrate policy knowledge from experts spe-
+cializing in different visual domains, we propose a multi-
+expert consensus mechanism based on policy directional
+consistency. By modeling each expert’s domain-specific ex-
+pertise direction and its teaching direction relative to the
+student, our mechanism jointly evaluates expertise align-
+ment and cross-expert policy consistency to identify reliable
+token-level distillation signals. For each retained token, the
+expert with the highest expertise alignment is dynamically
+selected to provide the complete supervision signal.
+3.3.1. Policy Distribution Definition
+Given a sample(x, z, g), wherex= (I, q)is the origi-
+nal image-question pair,zdenotes visual privileged infor-
+mation, andg∈ {vs, vd}is the domain label, the student
+samples a responsey∼π roll(· |x)using onlyx. Condi-
+tioned on the same student-generated prefixy <t, we define
+the next-token distributions as
+St(v) =π θ(v|x, y <t),
+Ti,t(v) =π ϕi (v|x, z, y<t),
+Bt(v) =π b(v|x, z, y<t),
+(3)
+wherev∈ Vandi∈ {vs, vd}. Both experts and the
+shared base model evaluate student-generated trajectories
+via teacher forcing under the same privileged context. Their
+parameters remain frozen, while only the student is updated.
+3.3.2. Policy Direction Modeling
+To characterize the policy adjustment directions of different
+domain experts, we construct a shared comparison space us-
+ing the top-ktokens with the highest probabilities under the
+student policy, wherek= 16. We extract the corresponding
+log-probability vectors of the student, each expert, and the
+shared base model, denoted bys t,t i,t, andb t, respectively.
+All probabilities are normalized over the full vocabulary,
+and no renormalization is performed after selecting the top-
+ktokens. Based on these representations, we define three
+policy directions:
+ei,t =t i,t −b t,
+di,t =t i,t −s t,
+ht =d vs,t −d vd,t.
+(4)
+Wheree i,t represents theExpertise Direction, which mea-
+sures the policy shift of expertirelative to the shared base
+model and captures the changes induced by domain-specific
+reinforcement learning. TheTeaching Directiond i,t char-
+acterizes the policy correction suggested by expertirela-
+tive to the current student. Furthermore,h t denotes the
+4
+Inter-Expert Difference, which quantifies the discrepancy
+between the teaching directions of the two domain experts
+and reflects their disagreement on how the student policy
+should be adjusted. Since all experts and the shared base
+model are conditioned on identical privileged inputs, these
+directions can be compared within a unified log-probability
+space.
+3.3.3. Consensus-Based Policy Selection
+To establish multi-expert policy consensus, we evaluate the
+reliability of supervision signals from two complementary
+perspectives: expertise alignment and cross-expert teaching
+consistency. Specifically, we compute the cosine similarity
+between the expertise and teaching directions for each ex-
+pert, as well as the cosine similarity between the teaching
+directions of the two experts:
+αvs,t = cos(evs,t,d vs,t),
+αvd,t = cos(evd,t,d vd,t),
+βt = cos(dvs,t,d vd,t).
+(5)
+Where,α vs,t andα vd,t measure the degree of expertise
+alignment for the two domain experts, respectively, while
+βt quantifies the consistency of their proposed policy ad-
+justments relative to the current student. Based on these
+similarities, we introduce a token-level consensus gate:
+mt =I[max(α vs,t, αvd,t)>0]·I[β t >0].(6)
+Where,m t ∈ {0,1}is a binary consensus gate at token
+positiont. A token is retained for distillation only when
+at least one expert exhibits positive alignment between its
+teaching and expertise directions, and the teaching direc-
+tions of both experts are positively aligned. Otherwise, the
+distillation supervision at that position is masked out.
+For each retained token, we further compare the exper-
+tise alignment scores of the two experts and select the expert
+with higher alignment to provide the supervision signal. In
+the case of equal alignment scores, we use the expert corre-
+sponding to the sample’s source domain as the supervising
+expert:
+T targett (v) =
+
+
+
+Tvs,t(v), α vs,t > αvd,t,
+Tvd,t(v), α vd,t > αvs,t,
+Tc,t(v), α vs,t =α vd,t,
+(7)
+Where,T targett denotes the target distribution provided by
+the selected expert, andc∈ {vs, vd}denotes the sam-
+ple’s source-domain label, which is used to determine the
+supervising expert only when both experts have equal ex-
+pertise alignment scores. Unlike similarity-weighted aggre-
+gation of multiple experts, our mechanism uses expertise
+alignment solely for expert selection, without mixing the
+probability distributions of different experts [30], thereby
+preserving the integrity of each selected expert’s supervi-
+sion signal. Meanwhile, different token positions can be su-
+pervised by different domain experts, allowing the student
+to flexibly integrate cross-domain policy knowledge within
+the same generated trajectory without being restricted to
+the sample’s source domain. In this way, our method per-
+forms token-level dynamic knowledge distillation guided
+by multi-expert policy consensus.
+3.3.4. Loss Function
+Based on the token-level consensus gate and dynamic ex-
+pert selection mechanism, we adopt Jensen-Shannon Diver-
+gence (JSD) as the distillation objective. The token-level
+consensus gate determines which positions contribute to the
+loss, while the dynamically selected expert provides the tar-
+get distribution for each retained token. The overall distil-
+lation objective is defined as
+Ldistill =
+PT
+t=1 mt JSD0.5( ˆSt, ˆTt)
+max(1, PTt=1 mt) .(8)
+Where ˆSt and ˆTt denote the student and selected expert dis-
+tributions over the student top-100 tokens, with the remain-
+ing probability mass aggregated into a tail bucket without
+renormalization.JSD 0.5 denotes the symmetric JSD with a
+mixing coefficient of0.5. The gatem t determines whether
+a token contributes to the loss, while the selected expert pro-
+vides its supervision.
+4. Experiments
+4.1. Datasets
+Training Datasets. We use two training datasets to develop
+complementary domain experts, each comprising 6k sam-
+ples. For Visual STEM, we randomly sample 6k exam-
+ples from ViRL39K [23], and generate task-relevant vi-
+sual cues for these samples. For Visual Detail, we use 6k
+fine-grained visual question-answering examples from the
+dataset released with Vision-OPD [37]; these examples fo-
+cus on small objects and localized visual attributes and are
+accompanied by corresponding pixel-level privileged visual
+information.
+Evaluation Datasets. We evaluate on 12 bench-
+marks across three categories: visual STEM reasoning
+(MathVista MINI [13], MathVision MINI [24], Math-
+Verse MINI [40], WeMath [16], and DynaMath [42]),
+fine-grained visual perception (VStarBench [29],
+ZoomBench MCQ [28], and HRBench4K [26]),
+and general visual retention (MMMU Pro V [38],
+AI2D TEST [10], CV-Bench-2D [22], and MMStar [3]).
+For each category, we report the arithmetic mean of the
+corresponding benchmark scores.
+5
+Table 1. Comparison with open-weight model baselines and post-training methods across visual STEM reasoning, visual fine-grained
+perception, and general visual retention benchmarks. For post-training methods, all methods use Qwen3-VL-Instruct as the base model.
+The subscript “m” denotes the MINI version. Best and second-best results are highlighted in bold and underlined, respectively.
+Visual STEM Reasoning Visual Fine-grained Perception General Visual Retention
+Model MathVistam MathVisionm MathVersem WeMath DynaMathAvg. VStarB ZoomB-MCQ HRB-4KAvg. MMMUVPro AI2DTest CVB-2D MMStarAvg.
+Open-Weight Model Baselines
+Idefics3-8B-Llama3 57.10 13.16 15.10 11.14 30.02 25.30 63.87 42.90 55.62 54.13 13.76 76.17 65.17 55.20 52.58
+InternVL3 5-8B 70.60 33.55 44.54 37.81 56.15 48.53 55.50 38.87 59.50 51.29 38.90 80.51 77.68 65.20 65.57
+InternVL3 5-14B 68.60 39.14 46.95 42.48 61.10 51.65 62.83 44.03 64.25 57.04 42.25 82.77 80.24 66.40 67.92
+InternVL3 5-30B-A3B 73.30 35.86 47.97 39.62 62.91 51.93 54.45 47.74 67.12 56.44 40.40 83.68 78.44 67.93 67.61
+InternVL3 5-38B 74.20 40.79 50.00 43.14 65.97 54.82 74.87 50.97 71.38 65.74 47.28 85.20 79.59 69.13 70.30
+Post-Training Method Baselines
+Qwen3-VL-4B (base) 73.00 40.79 31.09 47.90 64.83 51.52 67.02 41.45 61.37 56.61 29.31 83.84 77.80 67.53 64.62
+Vision-OPD 74.20 42.11 50.25 45.52 64.89 55.39 74.87 41.61 66.13 60.87 40.35 82.45 78.77 65.07 66.66
+Open-MOPD 76.20 45.3933.12 52.86 66.05 54.72 75.92 44.8468.00 62.92 31.04 84.07 78.92 68.87 65.73
+MOPD-Router 75.40 44.0858.2556.48 62.04 59.25 73.30 43.39 67.75 61.48 42.89 84.2080.0269.13 69.06
+GRPO (mix) 72.60 42.76 31.47 50.00 64.73 52.31 68.06 42.74 65.62 58.81 30.00 84.81 79.02 69.87 65.93
+Teacher (visual stem) 75.50 42.43 32.49 49.71 64.29 52.88 66.49 41.61 65.00 57.70 31.6285.0477.8971.5366.52
+Teacher (visual detail) 76.00 43.42 32.23 54.48 66.39 54.50 73.82 44.52 68.75 62.36 29.94 84.42 78.96 69.27 65.65
+OPSD (mix) 75.50 38.49 51.52 45.14 64.51 55.03 76.9641.13 65.75 61.28 40.87 82.90 78.90 68.67 67.84
+CP-MOPD 77.9045.07 56.22 57.81 68.08 61.02 75.92 44.1970.75 63.62 44.9184.94 79.91 70.13 69.97
+Qwen3-VL-8B (base) 77.20 45.39 36.68 53.71 67.25 56.05 71.73 43.39 65.75 60.29 40.17 84.91 78.24 70.67 68.50
+Vision-OPD 75.70 42.11 55.33 51.05 69.20 58.68 76.96 39.84 69.25 62.02 49.02 83.74 78.23 70.53 70.38
+Open-MOPD 77.30 44.74 36.93 55.14 67.01 56.22 73.30 44.68 67.00 61.66 35.61 85.40 79.69 69.80 67.63
+MOPD-Router 75.10 40.46 59.01 59.43 66.91 60.18 72.25 43.55 63.75 59.85 45.38 83.91 78.75 67.13 68.79
+GRPO (mix) 77.50 44.41 37.82 61.43 66.75 57.58 71.7346.7070.00 62.81 35.84 85.30 79.45 71.27 67.97
+Teacher (visual stem) 76.40 45.07 35.79 56.57 66.73 56.11 71.72 43.55 66.38 60.55 36.82 85.27 80.19 70.60 68.22
+Teacher (visual detail) 74.6048.3635.53 56.10 67.66 56.45 71.74 43.71 67.88 61.11 35.43 85.62 80.07 69.33 67.61
+OPSD (mix) 77.4048.3655.84 54.10 68.30 60.80 76.96 40.65 70.12 62.58 48.44 84.29 80.22 70.13 70.77
+CP-MOPD 78.5047.04 63.20 61.71 69.72 64.03 77.4944.5270.60 64.20 50.29 86.17 81.69 73.67 72.96
+4.2. Comparison with advanced methods
+As shown in Table 1, we compare CP-MOPD with ad-
+vanced open-weight vision-language models and repre-
+sentative post-training methods. The open-weight base-
+lines include Idefics3 [11] and InternVL3.5 [27] models
+of different scales. The post-training baselines include
+Vision-OPD [37], Open-MOPD [5], MOPD-Router [30],
+GRPO [20] with mixed-domain training, independently
+trained domain experts by GRPO, and OPSD [41] with
+mixed-domain training. For post-training comparisons, we
+use Qwen3-VL-4B/8B-Instruct [2] as the corresponding
+base models. We evaluate all methods across three capabil-
+ity categories: visual STEM reasoning, fine-grained visual
+perception, and general visual retention. For fair compari-
+son, thinking mode is disabled for all models during evalu-
+ation. Note that the official InternVL3.5 report [27] enables
+thinking mode by default, which may lead to differences in
+the reported results.
+As shown in Table 1, CP-MOPD achieves the high-
+est average performance across visual STEM reasoning,
+fine-grained visual perception, and general visual reten-
+tion at both the 4B and 8B model scales. Taking the 4B
+model as an example, CP-MOPD improves the average
+scores in these three categories by 9.50, 7.01, and 5.35
+percentage points over the base model, respectively. Com-
+pared with the better-performing of the two independently
+trained domain experts in each category, CP-MOPD further
+achieves improvements of 6.52, 1.26, and 3.45 points, re-
+spectively, demonstrating that the unified student can sur-
+pass individual domain experts. Furthermore, compared
+with other post-training methods, CP-MOPD outperforms
+MOPD-Router by 1.77 points on visual STEM reasoning,
+Open-MOPD by 0.70 points on fine-grained visual percep-
+tion, and MOPD-Router by 0.91 points on general visual
+retention. These results demonstrate that CP-MOPD effec-
+tively integrates complementary domain expertise, improv-
+ing both visual reasoning and fine-grained perception while
+further enhancing general visual understanding, thereby
+achieving more balanced cross-domain capability improve-
+ments.
+Open-MOPD [5] primarily addresses cross-domain op-
+timization imbalance through token-share balancing and
+dynamic training budget allocation, but retaining domain-
+based fixed teacher routing. MOPD-Router [30] weights
+and aggregates teacher signals based on expertise alignment
+without explicitly considering cross-expert teaching con-
+flicts. In contrast, CP-MOPD enables fine-grained token-
+wise teacher selection and filters unreliable supervision
+through cross-expert teaching consistency, thereby improv-
+6
+ing supervision quality and distillation effectiveness.
+4.3. Ablation Experiments
+To evaluate the effectiveness of CP-MOPD, we conduct ab-
+lation studies on domain-specific expert training, recover-
+able visual privileged information, and multi-expert policy
+consensus. The results are presented in Table 2.
+The effect of domain-specific expert training. GRPO-
+trained experts exhibit distinct strengths in their respec-
+tive domains, while mixed-domain training does not con-
+sistently achieve balanced improvements across domains.
+This suggests that independent expert training helps de-
+velop complementary domain capabilities for subsequent
+multi-expert knowledge integration.
+The effect of visual privileged information. Visual Cue
+and Visual Pixel exhibit complementary advantages across
+visual tasks, while simply mixing them does not consis-
+tently improve performance. Furthermore, using domain-
+specific GRPO-trained experts as OPSD teachers yields ad-
+ditional gains, indicating that domain expertise and privi-
+leged visual supervision are complementary.
+The effect of teacher selection and token masking.
+Teacher selection helps preserve general visual capabili-
+ties, while token masking provides more consistent im-
+provements across domains. Combining both mechanisms
+achieves the best average performance across all evaluation
+domains. These results suggest that expertise-aware teacher
+selection and cross-expert consensus-based token filtering
+jointly mitigate knowledge interference and enable more
+balanced cross-domain knowledge transfer.
+We further investigate the two masking constraints based
+on expertise alignment (α) and cross-expert teaching con-
+sistency (β), while keeping the dynamic teacher selection
+strategy unchanged. Removing either constraint reduces the
+average performance across all three evaluation categories,
+indicating that both are important for identifying reliable
+supervision signals. Specifically, theαconstraint filters su-
+pervision lacking positive expertise alignment, while theβ
+constraint further excludes tokens with conflicting teaching
+directions across experts. These complementary constraints
+jointly improve the reliability of token-level supervision.
+4.4. Token Masking Analysis
+To analyze the multi-expert consensus mechanism during
+training, we investigate the token masking ratios induced
+by different constraints.
+As shown in Fig. 2, the overall masking ratio increases
+rapidly during early training and stabilizes at approximately
+60%–65%. The masking ratio induced by expertise align-
+ment (α) reaches approximately 50% around the 20th train-
+ing step, before gradually decreasing and stabilizing at
+30%–40%. The gap between these two ratios represents
+additional tokens filtered by cross-expert teaching consis-
+Figure 2. Token masking ratios during training. The orange solid
+line denotes the overall masking ratio, the blue dashed line rep-
+resents tokens filtered by expertise alignment (α), and the green
+shaded region indicates additional tokens filtered by cross-expert
+teaching consistency (β).
+tency (β), indicating that experts may still disagree on pol-
+icy adjustments even when their teaching directions align
+with their respective expertise.
+Despite masking approximately 60% of the tokens, CP-
+MOPD still improves the student model’s average perfor-
+mance across the three evaluation domains. This suggests
+that filtering out unreliable or conflicting supervisory sig-
+nals can enhance distillation effectiveness, highlighting that
+the quality of supervisory signals matters more than their
+quantity.
+4.5. Visualization of Capability Enhancement
+Across Different Domains
+To qualitatively illustrate the effectiveness of our multi-
+expert on-policy distillation framework, we present repre-
+sentative examples from visual STEM reasoning and fine-
+grained visual perception. As shown in Fig. 3, we compare
+the student’s reasoning processes and predictions before
+and after distillation to demonstrate capability improve-
+ments across different visual domains.
+As illustrated in Fig. 3(a), the visual STEM task requires
+identifying the stage immediately preceding Second Feed
+in a mosquito life-cycle diagram. Before distillation, the
+student misinterprets the transition relationships and incor-
+rectly selects Digestion. After distillation, the student cor-
+rectly follows the directional arrows and identifies Ovipo-
+sition as the preceding stage. This demonstrates improved
+reasoning over structured visual information and its logical
+relationships.
+As shown in Fig. 3(b), the fine-grained perception task
+requires recognizing a phone number written on a boat.
+Before distillation, the student fails to identify the small
+text and incorrectly rejects all options. After distillation,
+7
+Table 2. The ablation experiment results of CP-MOPD. The subscript “m” denotes the MINI version. The best and second-best results are
+highlighted in bold and underlined, respectively.
+Visual STEM Reasoning Visual Fine-grained Perception General Visual Retention
+Model MathVistam MathVisionm MathVersem WeMath DynaMathAvg. VStarB ZoomB-MCQ HRB-4KAvg. MMMUVPro AI2DTest CVB-2D MMStarAvg.
+Qwen3-VL-4B (base) 73.00 40.79 31.09 47.90 64.83 51.52 67.02 41.45 61.37 56.61 29.31 83.84 77.80 67.53 64.62
+GRPO (teachervs) 75.50 42.43 32.49 49.71 64.29 52.88 66.49 41.61 65.00 57.70 31.62 85.04 77.8971.5366.52
+GRPO (teachervd) 76.00 43.42 32.23 54.48 66.39 54.50 73.82 44.52 68.75 62.36 29.94 84.42 78.96 69.27 65.65
+GRPO (mix) 72.60 42.76 31.47 50.00 64.73 52.31 68.06 42.74 65.62 58.81 30.00 84.81 79.02 69.87 65.93
+OPSD (visual cue) 75.50 40.46 52.41 46.48 64.33 55.84 68.59 37.90 64.88 57.12 41.50 83.26 79.03 67.53 67.83
+OPSD (visual pixel) 75.10 40.13 52.54 45.05 63.73 55.31 75.39 42.58 66.50 61.49 40.35 82.77 77.05 66.33 66.63
+OPSD (mix) 75.50 38.49 51.52 45.14 64.51 55.03 76.9641.13 65.75 61.28 40.87 82.90 78.90 68.67 67.84
+GRPO+OPSD (visual cue) 76.20 40.7957.6152.19 65.19 58.40 73.30 38.06 64.75 58.70 41.33 84.36 78.62 69.73 68.51
+GRPO+OPSD (visual pixel) 75.40 41.12 54.82 52.57 65.75 57.93 75.92 45.8169.1263.62 42.83 83.68 78.40 68.00 68.23
+MOPD 74.80 44.74 55.33 52.38 65.47 58.54 74.39 44.45 69.62 62.82 43.12 84.65 77.72 68.27 68.44
++teacher select 75.80 41.78 55.4657.8167.82 59.73 74.35 44.35 69.38 62.69 44.74 85.04 79.38 69.33 69.62
++token mask 78.30 45.3957.36 53.81 67.31 60.43 74.87 45.32 69.87 63.35 44.1085.46 80.2069.27 69.76
++teacher select+token mask (Ours) 77.90 45.07 56.2257.81 68.08 61.02 75.92 44.1970.75 63.62 44.9184.94 79.91 70.13 69.97
+Ours withoutβ 75.80 44.08 57.23 55.52 68.24 60.18 75.44 43.87 69.25 62.85 44.91 85.04 79.51 69.93 69.85
+Ours withoutα 77.60 41.12 56.22 55.52 67.11 59.51 75.39 44.03 69.75 63.06 44.39 84.59 79.21 69.00 69.30
+Question: What comes before Second Feed?
+A. Digestion  B. First Feed  C. Indigestion  D. Oviposition
+Response from the student model before training:
+• Step 1: In the life cycle shown in the figure, after the mosquito takes its First Feed (blood meal), it enters the blood meal 
+digestion stage.
+• Step 2: Only after digesting the blood meal does it take the Second Feed (usually for egg development, not for survival).
+• Step 3: The process shown in the figure is: First Feed → Digestion of bloodmeal → Second Feed → Oviposition. 
+Therefore, Digestion occurs before Second Feed. 
+• Final answer: A. Digestion 
+Response  from the student model after training:
+• Step 1: After the first feed, the mosquito goes to a resting place. 
+• Step 2: Then, it undergoes digestion of the bloodmeal. After digestion, it proceeds to oviposition. Then, it takes the second 
+feed.
+• Step 3: So, according to the diagram, the arrow points from Oviposition to Second Feed, which means Oviposition occurs 
+immediately before Second Feed.
+• Final answer: D. Oviposition 
+Question: What's the phone number written on the boat?
+A. 0905 87 38 28
+B. 0905 87 38 38
+C. 0905 87 39 38
+D. 0905 87 36 38
+Incorrect response from the student model before training:
+• Step 1: There is no visible phone number on the boat in the image.
+• Step 2: Therefore, reject all the given options.  
+• Final Answer: None of the options provided 
+Correct response from the student model after training:
+• Step 1: Observing the image, especially the close-up of the boat in the water, we 
+can clearly see text written on its side.
+• Step 2: Reading out the text content as "0905 87 38 38".
+• Step 3: The text content corresponds to option B. 
+• Final Answer: B. 0905 87 38 38 
+(a)
+(b)
+Figure 3. Visualization of capability enhancement across different domains. (a) Improvement in visual STEM reasoning. (b) Improvement
+in fine-grained visual perception.
+it accurately reads the phone number and selects the cor-
+rect answer. Together, these examples illustrate that multi-
+expert on-policy distillation can transfer complementary
+domain capabilities into a unified student, improving both
+visual reasoning and fine-grained perception without requir-
+ing privileged visual information at inference.
+5. Conclusion
+CP-MOPD is proposed as a consensus-guided multi-expert
+on-policy distillation framework for integrating comple-
+mentary visual capabilities. Our method selects the ex-
+pert with the strongest expertise alignment at each retained
+token and filters conflicting supervision through cross-
+expert teaching consistency. Experiments on 12 bench-
+marks demonstrate that CP-MOPD improves visual STEM
+reasoning, fine-grained visual perception, and general vi-
+8
+sual understanding on both 4B and 8B multimodal large lan-
+guage models. On the 4B model, CP-MOPD achieves rela-
+tive gains of 18.4%, 12.4%, and 8.3% over the base model
+in these three categories, respectively. Moreover, perfor-
+mance improves even when approximately 60% of token-
+level supervision is masked, highlighting the importance of
+supervision quality in on-policy distillation.
+References
+[1] Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr
+Stanczyk, Sabela Ramos Garea, Matthieu Geist, and Olivier
+Bachem. On-policy distillation of language models: Learn-
+ing from self-generated mistakes. InInternational Con-
+ference on Learning Representations, pages 21246–21263,
+2024. 1, 3
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al. Qwen3-vl technical report.arXiv
+preprint arXiv:2511.21631, 2025. 2, 6
+[3] Lin Chen, Jinsong Li, Xiaoyi Dong, Pan Zhang, Yuhang
+Zang, Zehui Chen, Haodong Duan, Jiaqi Wang, Yu Qiao,
+Dahua Lin, et al. Are we on the right way for evaluating
+large vision-language models?Advances in Neural Informa-
+tion Processing Systems, 37:27056–27087, 2024. 5, 1
+[4] Shangchen Du, Shan You, Xiaojie Li, Jianlong Wu, Fei
+Wang, Chen Qian, and Changshui Zhang. Agree to dis-
+agree: Adaptive ensemble knowledge distillation in gradient
+space.advances in neural information processing systems,
+33:12345–12355, 2020. 3
+[5] Huan-ang Gao, Haohan Chi, Yong Yan, Shiyuan Feng, Han-
+lin Wu, Zheng Jiang, Bingxiang He, Wei-Ying Ma, Ya-Qin
+Zhang, and Hao Zhou. Open-mopd: Diagnosing and fixing
+capability imbalance in multi-teacher on-policy distillation.
+arXiv preprint arXiv:2608.19098, 2026. 1, 6
+[6] Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. Minillm:
+Knowledge distillation of large language models. InIn-
+ternational Conference on Learning Representations, pages
+32694–32717, 2024. 3
+[7] Xixiang He, Xingming Li, Baiqi Wu, Qiyao Sun, Xuanyu Ji,
+Ao Cheng, and Qingyong Hu. Learn from whoever is right:
+Answer-verified multi-teacher distillation for multi-domain
+llms.arXiv preprint arXiv:2609.02548, 2026. 3
+[8] Byeongho Heo, Jaehui Hwang, Sangdoo Yun, and Dongy-
+oon Han. On-policy delta distillation.arXiv preprint
+arXiv:2607.15161, 2026. 3
+[9] Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distill-
+ing the knowledge in a neural network.arXiv preprint
+arXiv:1503.02531, 2015. 3
+[10] Aniruddha Kembhavi, Mike Salvato, Eric Kolve, Minjoon
+Seo, Hannaneh Hajishirzi, and Ali Farhadi. A diagram is
+worth a dozen images. InEuropean conference on computer
+vision, pages 235–251. Springer, 2016. 5, 1
+[11] Hugo Laurenc ¸on, Andr´es Marafioti, Victor Sanh, and L ´eo
+Tronchon. Building and better understanding vision-
+language models: insights and future directions.arXiv
+preprint arXiv:2408.12637, 2024. 6
+[12] Ziyu Liu, Zeyi Sun, Yuhang Zang, Xiaoyi Dong, Yuhang
+Cao, Haodong Duan, Dahua Lin, and Jiaqi Wang. Visual-
+rft: Visual reinforcement fine-tuning. In2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+2034–2044. IEEE, 2025. 1
+[13] Pan Lu, Hritik Bansal, Tony Xia, Jiacheng Liu, Chunyuan Li,
+Hannaneh Hajishirzi, Hao Cheng, Kai-Wei Chang, Michel
+Galley, and Jianfeng Gao. Mathvista: Evaluating mathemat-
+ical reasoning of foundation models in visual contexts. InIn-
+ternational Conference on Learning Representations, pages
+23439–23554, 2024. 5, 1
+[14] Wenhan Ma, Jianyu Wei, Liang Zhao, Hailin Zhang,
+Bangjun Xiao, Lei Li, Qibin Yang, Bofei Gao, Yudong
+Wang, Rang Li, et al. Mopd: Multi-teacher on-policy dis-
+tillation for capability integration in llm post-training.arXiv
+preprint arXiv:2606.30406, 2026. 1, 3
+[15] Yingzi Ma, Zichen Zhu, Ming Jiang, and Chaowei Xiao.
+One student, many teachers: Multi-task on-policy distil-
+lation via soft-prompt privileged context.arXiv preprint
+arXiv:2607.18293, 2026. 3
+[16] Runqi Qiao, Qiuna Tan, Guanting Dong, Minhui Wu, Chong
+Sun, Xiaoshuai Song, Jiapeng Wang, Zhuoma GongQue,
+Shanglin Lei, YiFan Zhang, Zhe Wei, Miaoxuan Zhang,
+Runfeng Qiao, Xiao Zong, Yida Xu, Peiqing Yang, Zhimin
+Bao, Muxi Diao, Chen Li, and Honggang Zhang. We-
+math: Does your large multimodal model achieve human-
+like mathematical reasoning? InProceedings of the 63rd An-
+nual Meeting of the Association for Computational Linguis-
+tics (Volume 1: Long Papers), pages 20023–20070, Vienna,
+Austria, 2025. Association for Computational Linguistics. 5,
+1
+[17] Andrei A Rusu, Sergio Gomez Colmenarejo, Caglar Gul-
+cehre, Guillaume Desjardins, James Kirkpatrick, Raz-
+van Pascanu, V olodymyr Mnih, Koray Kavukcuoglu, and
+Raia Hadsell. Policy distillation.arXiv preprint
+arXiv:1511.06295, 2015. 3
+[18] Hejian Sang, Zhengze Zhou, Shayan Mohajer Hamidi, Xi-
+aomin Li, Rohit Jain, and Alborz Geramifard. Compos-
+ing what each teacher learned: Multi-teacher on-policy
+distillation through teacher-relative shifts.arXiv preprint
+arXiv:2610.10460, 2026. 3
+[19] Simon Schmitt, Jonathan J Hudson, Augustin Zidek, Si-
+mon Osindero, Carl Doersch, Wojciech M Czarnecki, Joel Z
+Leibo, Heinrich Kuttler, Andrew Zisserman, Karen Si-
+monyan, et al. Kickstarting deep reinforcement learning.
+arXiv preprint arXiv:1803.03835, 2018. 1
+[20] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li,
+Yang Wu, et al. Deepseekmath: Pushing the limits of math-
+ematical reasoning in open language models.arXiv preprint
+arXiv:2402.03300, 2024. 6
+[21] Kanghui Tian, Siyuan Liu, Ziang Yan, Sheng Xia, Shuai
+Dong, and Yi Wang. Vicur: Visual cues as recoverable priv-
+ilege for multimodal on-policy distillation.arXiv preprint
+arXiv:2606.05718, 2026. 4
+[22] Shengbang Tong, Ellis Brown, Penghao Wu, Sanghyun Woo,
+Manoj Middepogu, Sai C Akula, Jihan Yang, Shusheng
+9
+Yang, Adithya Iyer, Xichen Pan, et al. Cambrian-1: A
+fully open, vision-centric exploration of multimodal llms.
+Advances in Neural Information Processing Systems, 37:
+87310–87356, 2024. 5, 1
+[23] Haozhe Wang, Chao Qu, Zuming Huang, Wei Chu,
+Fangzhen Lin, and Wenhu Chen. Vl-rethinker: Incentivizing
+self-reflection of vision-language models with reinforcement
+learning. InAdvances in Neural Information Processing Sys-
+tems, pages 30865–30891. Curran Associates, Inc., 2025. 5,
+1
+[24] Ke Wang, Junting Pan, Weikang Shi, Zimu Lu, Houxing
+Ren, Aojun Zhou, Mingjie Zhan, and Hongsheng Li. Mea-
+suring multimodal mathematical reasoning with math-vision
+dataset.Advances in Neural Information Processing Sys-
+tems, 37:95095–95169, 2024. 5, 1
+[25] Qinxuan Wang, Zheyu Zhang, Yijing Yang, Han Shu,
+Chuang Wang, Peipei Yang, Shuo Tang, Jie Hu, and Shiming
+Xiang. Vc-opd: Learning to see what matters via visual cue
+on-policy self-distillation, 2026. 4
+[26] Wenbin Wang, Liang Ding, Minyan Zeng, Xiabin Zhou, Li
+Shen, Yong Luo, Wei Yu, and Dacheng Tao. Divide, conquer
+and combine: A training-free framework for high-resolution
+image perception in multimodal large language models. In
+Proceedings of the AAAI Conference on Artificial Intelli-
+gence, pages 7907–7915, 2025. 5, 1
+[27] Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu, Long
+Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing, Sheng-
+long Ye, Jie Shao, et al. Internvl3.5: Advancing open-source
+multimodal models in versatility, reasoning, and efficiency.
+arXiv preprint arXiv:2508.18265, 2025. 6
+[28] Lai Wei, Liangbo He, Jun Lan, Lingzhong Dong, Yutong
+Cai, Siyuan Li, Huijia Zhu, Weiqiang Wang, Linghe Kong,
+Yue Wang, et al. Zooming without zooming: Region-to-
+image distillation for fine-grained multimodal perception.
+arXiv preprint arXiv:2602.11858, 2026. 5, 1
+[29] Penghao Wu and Saining Xie. V*: Guided visual search as
+a core mechanism in multimodal llms. In2024 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 13084–13094. IEEE, 2024. 5, 1
+[30] Tianze Xu, Yanzhao Zheng, Zhentao Zhang, Yuanqiang Yu,
+Chao Ma, Jihuai Zhu, Lelun Wu, Lyumanshan Ye, Pengfei
+Liu, Baohua Dong, et al. Mopd-router: Rethinking teacher
+routing in multi-teacher on-policy distillation.arXiv preprint
+arXiv:2609.30837, 2026. 1, 3, 5, 6
+[31] Prateek Yadav, Derek Tam, Leshem Choshen, Colin Raffel,
+and Mohit Bansal. Ties-merging: Resolving interference
+when merging models.Advances in neural information pro-
+cessing systems, 36:7093–7115, 2023. 3
+[32] Chuanguang Yang, Xinqiang Yu, Han Yang, Zhulin An,
+Chengqing Yu, Libo Huang, and Yongjun Xu. Multi-teacher
+knowledge distillation with reinforcement learning for visual
+recognition. InProceedings of the AAAI Conference on Ar-
+tificial Intelligence, pages 9148–9156, 2025. 3
+[33] Qixiang Yin, Huanjin Yao, Cai Yuchen, Jianghao Chen, Ziyi
+Wang, Min Yang, Fei Su, and Zhicheng Zhao. H-OPD: Con-
+fidence aware heterogeneous multi-teacher multimodal on-
+policy distillation. InProceedings of the 2026 Conference on
+Empirical Methods in Natural Language Processing, pages
+4780–4797, Budapest, Hungary, 2026. Association for Com-
+putational Linguistics. 3
+[34] Xiaofei Yin, Tong Chu, Jiyuan Fu, Jun Lan, Shuheng
+Zhou, and Huijia Zhu. Slow-fast multi-teacher on-policy
+distillation for capability preservation.arXiv preprint
+arXiv:2610.02324, 2026. 3
+[35] Tianhe Yu, Saurabh Kumar, Abhishek Gupta, Sergey Levine,
+Karol Hausman, and Chelsea Finn. Gradient surgery for
+multi-task learning.Advances in neural information process-
+ing systems, 33:5824–5836, 2020. 3
+[36] Fei Yuan, Linjun Shou, Jian Pei, Wutao Lin, Ming Gong,
+Yan Fu, and Daxin Jiang. Reinforced multi-teacher selection
+for knowledge distillation. InProceedings of the AAAI con-
+ference on artificial intelligence, pages 14284–14291, 2021.
+3
+[37] Qianhao Yuan, Jie Lou, Xing Yu, Hongyu Lin, Le Sun, Xian-
+pei Han, and Yaojie Lu. Vision-opd: Learning to see fine de-
+tails for multimodal llms via on-policy self-distillation.arXiv
+preprint arXiv:2605.18740, 2026. 4, 5, 6, 1
+[38] Xiang Yue, Tianyu Zheng, Yuansheng Ni, Yubo Wang, Kai
+Zhang, Shengbang Tong, Yuxuan Sun, Botao Yu, Ge Zhang,
+Huan Sun, et al. Mmmu-pro: A more robust multi-discipline
+multimodal understanding benchmark. InProceedings of the
+63rd Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 15134–15186,
+2025. 5, 1
+[39] Jingyi Zhang, Jiaxing Huang, Huanjin Yao, Shunyu Liu,
+Xikun Zhang, Shijian Lu, and Dacheng Tao. R1-vl: Learning
+to reason with multimodal large language models via step-
+wise group relative policy optimization. In2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+1859–1869. IEEE, 2025. 1
+[40] Renrui Zhang, Dongzhi Jiang, Yichi Zhang, Haokun Lin,
+Ziyu Guo, Pengshuo Qiu, Aojun Zhou, Pan Lu, Kai-Wei
+Chang, Yu Qiao, et al. Mathverse: Does your multi-modal
+llm truly see the diagrams in visual math problems? In
+European Conference on Computer Vision, pages 169–186.
+Springer, 2024. 5, 1
+[41] Siyan Zhao, Zhihui Xie, Mengchen Liu, Jing Huang, Guan
+Pang, Feiyu Chen, and Aditya Grover. Self-distilled rea-
+soner: On-policy self-distillation for large language models.
+arXiv preprint arXiv:2601.18734, 2026. 3, 6
+[42] Chengke Zou, Xingang Guo, Rui Yang, Junyu Zhang, Bin
+Hu, and Huan Zhang. Dynamath: A dynamic visual bench-
+mark for evaluating mathematical reasoning robustness of
+vision language models. InInternational Conference on
+Learning Representations, pages 48337–48383, 2025. 5, 1
+10
+CP-MOPD: Consensus Policy-Guided Multimodal Multi-Expert On-Policy
+Distillation
+Supplementary Material
+6. Datasets
+6.1. Training Datasets
+The Visual STEM and Visual Detail training datasets target
+complementary domain-specific visual capabilities. Each
+dataset contains approximately 6,000 samples for indepen-
+dently training the corresponding domain expert through
+Group Relative Policy Optimization (GRPO). For subse-
+quent multi-expert on-policy distillation, we combine the
+datasets to transfer the experts’ complementary knowledge
+to a single student model. During this stage, the teachers re-
+ceive domain-specific visual privileged information recov-
+erable from the original images.
+Visual STEM Dataset.The Visual STEM training set
+comprises approximately 6,000 samples drawn at ran-
+dom from ViRL39K. Introduced by VL-Rethinker [23],
+ViRL39K contains 38,870 visual question-answer pairs
+with verifiable answers, covering mathematical and scien-
+tific reasoning problems involving charts, diagrams, tables,
+documents, and spatial relationships. These tasks require
+models to interpret visual evidence and reason systemati-
+cally, making them suitable for training the Visual STEM
+expertM vs through reinforcement learning. During on-
+policy distillation, each selected sample is paired with a
+question-conditioned Visual Cue that serves as privileged
+information for the teachers. These textual cues explicitly
+describe task-relevant visual evidence without revealing the
+answer.
+Visual Detail Dataset.The training data for the Visual
+Detail expertM vd come from the approximately 6,000-
+sample fine-grained visual question-answering dataset re-
+leased with Vision-OPD [37]. Its focus on small objects
+and local details in natural images supports the development
+of small-object recognition and fine-grained visual percep-
+tion. Each sample is associated with a specific image re-
+gion. Cropping and enlarging this region produces the Vi-
+sual Pixel privileged information used during on-policy dis-
+tillation, giving the teachers a clearer view of the relevant
+details.
+6.2. Evaluation Datasets
+The evaluation covers 12 benchmarks in three categories:
+Visual STEM Reasoning, Visual Fine-grained Perception,
+and General Visual Retention. The first two assess mathe-
+matical and scientific reasoning from visual inputs and the
+perception of local visual details, respectively. The third
+examines how well the student retains its general multi-
+modal understanding after distillation. For each category,
+we report the arithmetic mean of its constituent benchmark
+scores.
+Visual STEM Reasoning.Five benchmarks assess vi-
+sual STEM reasoning.MathVista MINI[13] eval-
+uates mathematical reasoning grounded in visual infor-
+mation such as geometric figures, charts, and diagrams.
+MathVision MINI[24] focuses on challenging visual
+problems that require advanced mathematical reasoning.
+By varying the combination of visual and textual informa-
+tion,MathVerse MINI[40] examines how well a model
+integrates multimodal evidence to solve mathematical prob-
+lems.WeMath[16] assesses reasoning across a hierar-
+chy of mathematical concepts, whileDynaMath[42] tests
+robustness and generalization by dynamically varying the
+conditions of visual mathematics problems.
+Visual Fine-grained Perception.Three benchmarks as-
+sess fine-grained visual perception.VStarBench[29]
+tests the ability to recognize and localize small objects in
+complex scenes, with an emphasis on easily overlooked
+details. For ZoomBench, we use its multiple-choice sub-
+set,ZoomBench MCQ[28], to evaluate fine-grained under-
+standing of local image regions.HRBench4K[26] uses
+the 4K setting of HR-Bench to assess perception and under-
+standing in high-resolution images, where small objects and
+subtle visual attributes are particularly important. Together,
+these benchmarks measure the ability to identify and inter-
+pret fine-grained visual evidence and use it in reasoning.
+General Visual Retention.Four benchmarks assess
+how well the student retains general multimodal un-
+derstanding after integrating domain-specific expertise.
+MMMU Pro V[38] uses the vision-only setting of MMMU-
+Pro, in which both questions and answer choices are pre-
+sented as images, to test multidisciplinary knowledge and
+multimodal reasoning.AI2D TEST[10] examines the abil-
+ity to interpret scientific diagrams and answer questions us-
+ing the information they contain.CV-Bench-2D[22] fo-
+cuses on fundamental aspects of two-dimensional percep-
+tion, including object counting and spatial relationships.
+MMStar[3] evaluates broader multimodal understanding
+and reasoning across diverse visual tasks.
+1
+7. Hyperparameter Settings
+We employ GRPO to train domain experts from the base
+model and subsequently integrate their knowledge into a
+unified student model through distillation. During distil-
+lation, all teacher models and the shared base model re-
+main frozen, while only the student parameters are up-
+dated. The optimizer configuration, learning rate schedule,
+sequence lengths, and evaluation-related hyperparameters
+are detailed in Table 3.
+All results in Table 1 are obtained under a unified evalu-
+ation protocol. The Open-Weight Model Baselines are eval-
+uated directly using their publicly available model weights
+without additional training. For post-training methods,
+Open-MOPD and MOPD-Router are trained on the same
+training datasets as our method using their official im-
+plementations and default configurations. OPSD uses the
+same training datasets and hyperparameter settings as our
+method, with Visual Cue and Visual Pixel serving as priv-
+ileged information for their respective domains. Vision-
+OPD is trained using its official implementation and orig-
+inal training dataset. All methods are evaluated under the
+same protocol to ensure comparability.
+8. Results of Ablation Experiments for CP-
+MOPD
+Table 4 presents the complete ablation results of CP-MOPD
+across different model scales, further validating the effec-
+tiveness of its individual components.
+Domain Experts and Visual Privileged Information. In-
+dependently trained domain experts exhibit distinct capa-
+bility strengths, while simply mixing data from different do-
+mains or visual privileged information does not consistently
+yield balanced performance gains. Combining domain ex-
+pert training with OPSD further improves performance on
+the corresponding visual tasks, indicating that domain ex-
+pertise and recoverable visual privileged information are
+complementary.
+Dynamic Teacher Selection and Token Masking. Intro-
+ducing dynamic teacher selection or token masking alone
+improves performance on some tasks. When both mech-
+anisms are combined, CP-MOPD achieves the highest av-
+erage performance across all three evaluation categories at
+different model scales, demonstrating that dynamic teacher
+selection and selective supervision complement each other
+and facilitate more balanced cross-domain knowledge inte-
+gration.
+Effectiveness of Consensus Constraints. Removing ei-
+ther the expertise alignment constraintαor the cross-expert
+teaching consistency constraintβreduces the average per-
+formance across all three evaluation categories at different
+model scales. This indicates that the two constraints are
+complementary, jointly filtering unreliable or conflicting su-
+Table 3. Hyperparameter settings for CP-MOPD training.
+Category Hyperparameter Value
+Data Train batch size 96
+Data Actor mini-batch size 96
+Data Samples per prompt 8
+Data Max prompt length 8192
+Data Max response length 4096
+Data Total training steps 60
+GRPO PPO epochs 1
+GRPO Clip ratio (low/high) 0.2 / 0.3
+GRPO Advantage normalization Enabled
+GRPO Rollout temperature 1.0
+GRPO Reward0.9C+ 0.1F
+Distillation Distillation top-k100
+Distillation Distillation top-ksource student model
+Distillation JSD mixing coefficient (λ) 0.5
+Distillation Teacher model update Frozen
+Distillation Reward model Disabled
+Distillation Tail probability bucket Enabled
+Optimization Learning rate2×10 −6
+Optimization LR scheduler type constant
+Optimization Weight decay 0.01
+Optimization LR warmup steps 10
+Optimization Optimizer AdamW
+Consensus Policy Consensus threshold 0
+Consensus Policy Policy direction top-k16
+Evaluation Evaluation Tool VLMEvalKit
+Evaluation Inference engine vLLM
+Evaluation Model class LMDeployAPI
+Evaluation Max generation tokens 4096
+Evaluation Judge model Qwen3.5-27B
+Evaluation Sampling temperature 0.0
+Note.For the GRPO reward,C, F∈ {0,1}.Cindicates answer correct-
+ness, whileFindicates whether the response follows the prompt require-
+ment to enclose the final answer in\boxed{}. The Data and Optimization
+hyperparameters are shared by both GRPO expert training and CP-MOPD
+student distillation.
+pervision signals and thereby improving the effectiveness of
+multi-expert distillation.
+9. Complementarity of Visual Experts
+Although the two visual experts are trained on data from
+different domains, their supervisory roles are not confined
+to their respective domains. As shown in Fig. 4, we track
+the cross-domain teacher selection rates among retained to-
+kens during distillation. As training progresses, both rates
+gradually increase and stabilize at approximately 40%–50%
+in later stages. These results indicate that the experts’ su-
+pervisory advantages are not strictly limited by the sample
+2
+Table 4. The ablation experiment results of CP-MOPD. The subscript “ m” denotes the MINI version. Within each model scale, the best
+and second-best results across all rows, including the two “Ours without” variants, are highlighted in bold and underlined, respectively.
+Ties receive the same highlighting.
+Visual STEM Reasoning Visual Fine-grained Perception General Visual Retention
+Model MathVistam MathVisionm MathVersem WeMath DynaMathAvg. VStarB ZoomB-MCQ HRB-4KAvg. MMMUVPro AI2DTest CVB-2D MMStarAvg.
+Base Model: Qwen3-VL-4B-Instruct
+Qwen3-VL-4B (base) 73.00 40.79 31.09 47.90 64.83 51.52 67.02 41.45 61.37 56.61 29.31 83.84 77.80 67.53 64.62
+GRPO (teachervs) 75.50 42.43 32.49 49.71 64.29 52.88 66.49 41.61 65.00 57.70 31.62 85.04 77.8971.5366.52
+GRPO (teachervd) 76.00 43.42 32.23 54.48 66.39 54.50 73.82 44.52 68.75 62.36 29.94 84.42 78.96 69.27 65.65
+GRPO (mix) 72.60 42.76 31.47 50.00 64.73 52.31 68.06 42.74 65.62 58.81 30.00 84.81 79.02 69.87 65.93
+OPSD (visual cue) 75.50 40.46 52.41 46.48 64.33 55.84 68.59 37.90 64.88 57.12 41.50 83.26 79.03 67.53 67.83
+OPSD (visual pixel) 75.10 40.13 52.54 45.05 63.73 55.31 75.39 42.58 66.50 61.49 40.35 82.77 77.05 66.33 66.63
+OPSD (mix) 75.50 38.49 51.52 45.14 64.51 55.03 76.9641.13 65.75 61.28 40.87 82.90 78.90 68.67 67.84
+GRPO+OPSD (visual cue) 76.20 40.7957.6152.19 65.19 58.40 73.30 38.06 64.75 58.70 41.33 84.36 78.62 69.73 68.51
+GRPO+OPSD (visual pixel) 75.40 41.12 54.82 52.57 65.75 57.93 75.92 45.8169.1263.62 42.83 83.68 78.40 68.00 68.23
+MOPD 74.80 44.74 55.33 52.38 65.47 58.54 74.39 44.45 69.62 62.82 43.12 84.65 77.72 68.27 68.44
++teacher select 75.80 41.78 55.4657.8167.82 59.73 74.35 44.35 69.38 62.69 44.74 85.04 79.38 69.33 69.62
++token mask 78.30 45.3957.36 53.81 67.31 60.43 74.87 45.32 69.87 63.35 44.1085.46 80.2069.27 69.76
++teacher select+token mask (Ours) 77.90 45.07 56.2257.8168.08 61.02 75.92 44.1970.75 63.62 44.9184.94 79.91 70.13 69.97
+Ours withoutβ 75.80 44.08 57.23 55.52 68.2460.18 75.44 43.87 69.25 62.85 44.9185.04 79.51 69.93 69.85
+Ours withoutα 77.60 41.12 56.22 55.52 67.11 59.51 75.39 44.03 69.75 63.06 44.39 84.59 79.21 69.00 69.30
+Base Model: Qwen3-VL-8B-Instruct
+Qwen3-VL-8B (base) 77.20 45.39 36.68 53.71 67.25 56.05 71.73 43.39 65.75 60.29 40.17 84.91 78.24 70.67 68.50
+GRPO (teachervs) 76.40 45.07 35.79 56.57 66.73 56.11 71.72 43.55 66.38 60.55 36.82 85.27 80.19 70.60 68.22
+GRPO (teachervd) 74.6048.3635.53 56.10 67.66 56.45 71.74 43.71 67.88 61.11 35.43 85.62 80.07 69.33 67.61
+GRPO (mix) 77.50 44.41 37.82 61.43 66.75 57.58 71.7346.7070.00 62.81 35.84 85.30 79.45 71.27 67.97
+OPSD (visual cue) 77.30 40.79 57.49 53.62 67.84 59.41 73.82 41.61 68.38 61.27 48.55 83.94 80.14 69.27 70.48
+OPSD (visual pixel) 76.50 44.41 56.60 53.71 67.37 59.72 76.96 39.84 68.00 61.60 48.79 85.14 79.67 72.53 71.53
+OPSD (mix) 77.4048.3655.84 54.10 68.30 60.80 76.96 40.65 70.12 62.58 48.44 84.29 80.22 70.13 70.77
+GRPO+OPSD (visual cue) 76.90 45.07 62.06 55.52 69.38 61.79 74.87 38.06 69.25 60.73 48.21 85.72 79.70 72.67 71.58
+GRPO+OPSD (visual pixel) 76.70 43.09 54.19 55.71 68.68 59.67 76.96 42.74 69.50 63.07 49.88 84.23 80.29 70.60 71.25
+MOPD 76.70 44.41 59.39 58.00 69.64 61.63 77.48 41.13 70.12 62.91 47.8086.4680.17 71.40 71.46
++teacher select 76.50 42.43 62.31 55.33 68.76 61.07 73.30 44.84 70.62 62.92 49.83 85.69 80.96 72.07 72.14
++token mask 78.30 47.70 60.53 58.95 69.38 62.97 77.48 42.7471.5063.91 49.60 85.59 81.24 71.27 71.93
++teacher select+token mask (Ours) 78.5047.0463.20 61.71 69.72 64.03 77.4944.52 70.6064.20 50.2986.17 81.69 73.67 72.96
+Ours withoutβ 76.60 43.75 61.68 59.43 68.96 62.08 73.82 43.71 68.00 61.84 49.54 85.88 81.51 71.53 72.12
+Ours withoutα 77.40 47.04 60.66 58.00 68.62 62.34 74.87 43.55 70.37 62.93 49.77 85.85 80.85 71.80 72.07
+domains, but instead exhibit overlap and complementarity
+at the token level, supporting the need for dynamic teacher
+selection.
+The Visual STEM teacher focuses on interpreting the
+overall structure of an image and reasoning about relation-
+ships among its elements. The Visual Detail teacher fo-
+cuses on identifying small objects, local attributes, and sub-
+tle visual differences. Their capabilities overlap. As shown
+in Table 1, at both the 4B and 8B scales, the Visual De-
+tail teacher outperforms its base model on average in vi-
+sual STEM reasoning, and the Visual STEM teacher outper-
+forms its base model on average in fine-grained perception.
+A direct comparison also reveals complementary strengths.
+The Visual Detail teacher achieves higher average scores in
+visual STEM reasoning and fine-grained perception, while
+the Visual STEM teacher achieves a higher average score
+in general visual understanding and outperforms the Visual
+Detail teacher on both MMMU-Pro and MMStar at both
+scales.
+A single visual STEM problem often requires both rec-
+ognizing local details and understanding how they relate to
+the overall figure. Figure 7 illustrates this interplay. After
+distillation, the student recognizes that the labeled segment
+extends from the center of the circular base to its circum-
+ference. It therefore identifies10 cmas the base radius and
+uses it to calculate the sector area. In the money demand
+example, the student correctly identifiesMon the horizon-
+tal axis andPon the vertical axis, then derives the slope
+1/(kY)fromM=kP Y.
+Because different reasoning steps within a single prob-
+lem may draw on different visual capabilities, CP-MOPD
+selects, at each token position, the teacher whose expertise
+direction aligns most closely with its teaching direction. It
+retains supervision only when this alignment is positive and
+the two teachers’ teaching directions also align positively.
+After joint distillation, both the 4B and 8B students achieve
+higher average scores than either of their respective teach-
+ers in all three evaluation categories. These results support
+the use of joint distillation to integrate the teachers’ com-
+plementary strengths into a single student.
+3
+Figure 4. Cross-domain teacher selection rates among retained to-
+kens during distillation. The blue curve represents the proportion
+of tokens assigned to the Detail expert on STEM data, while the
+orange curve represents the proportion assigned to the STEM ex-
+pert on Detail data.
+Table 5. Prompt template for Visual Cue generation. The im-
+age and question placeholders are replaced with the corresponding
+sample inputs.
+Visual Cue Generation Prompt
+You are given one image and a visual question.
+Describe only the visual facts that are directly useful for answering
+the question.
+Be objective and concise. Do not reason, solve the problem, men-
+tion any answer choice, or reveal the final answer. Return only the
+description.
+Image:
+<image>
+Question:
+{question}
+10. Visual Cue Prompt
+To construct task-relevant visual privileged information for
+the Visual STEM domain, we employ an advanced vision-
+language modelM adv to generate question-conditioned vi-
+sual cues from the original images. As described in Sec. 3.2,
+the objective is to explicitly identify visual evidence that is
+useful for answering a given question, without providing
+additional reasoning or revealing the answer. The complete
+prompt template is presented in Table 5.
+For each Visual STEM sample, the original imageIis
+provided through the model’s visual input, while the ques-
+tion placeholder is replaced with the corresponding ques-
+tionq. The model is instructed to describe only the vi-
+sual information relevant to the question, such as object
+attributes, spatial relationships, and structural elements in
+diagrams or charts. Importantly, the prompt explicitly pro-
+hibits reasoning steps, references to answer choices, and
+disclosure of the final answer, ensuring that the generated
+cues focus on visual evidence rather than solution content.
+The resulting textual cuez cue serves as recoverable vi-
+sual privileged information during multi-expert on-policy
+distillation. It provides the teachers with an explicit rep-
+resentation of task-relevant evidence already present in the
+original image, while the student observes only the original
+image and question. Consequently, the student can bene-
+fit from cue-enhanced teacher supervision without requiring
+additional privileged information at inference time.
+11. Performance improvement visualization
+display
+To complement the quantitative results in the main text, this
+section presents examples illustrating two changes: how
+the model uses key evidence from the original image when
+given privileged visual information, and how the student
+model corrects errors in visual STEM reasoning and fine-
+grained perception after CP-MOPD distillation.
+11.1. The Role of Privileged Visual Information
+Figure 5 compares the model’s responses to three visual
+STEM questions with and without Visual Cue. By describ-
+ing relevant objects and their relationships in the original
+image, Visual Cue helps the model determine which ob-
+jects to count or which boundaries define a geometric re-
+gion. (1)Dot counting.The model initially counts only
+the dots inside the grid, overlooking the two dots in the first
+row that lie just outside the grid on the right. It therefore
+obtains 13 after adding the three dots specified in the ques-
+tion. The textual cue clarifies that the two dots outside the
+grid also belong to the first row. The model then counts 7
+dots in the first row and 8 in the second after the addition,
+correcting the total to 15. (2)Visible wheel counting.The
+model correctly counts six cars but assumes that all four
+wheels of each car are visible, giving a total of 24. The tex-
+tual cue specifies that only two wheels are visible on each
+car, allowing the model to correct the total to6×2 = 12.
+(3)Shaded area calculation.The model initially identi-
+fies the entire90 ◦ sector as the shaded region. The textual
+cue clarifies that chordABand its corresponding arc bound
+the shaded region. The model then subtracts the area of tri-
+angleOABfrom the sector area to obtain a shaded area of
+(π−2) cm2. Multiplying by four, as the question asks, gives
+(4π−8) cm 2.
+Figure 6 compares the model’s responses to three fine-
+grained visual perception questions with and without Visual
+Pixel. Each question concerns a single visual attribute of a
+4
+Question:
+ If 3 more dots are added to the second row, how many dots are there 
+in total?
+Visual cues:
+First row: there are 5 dots inside the grid and 2 dots outside the grid on 
+the right side, for a total of 7 dots.
+Second row: there are 5 dots inside the grid and 0 dots outside the grid, 
+for a total of 5 dots.
+Response from the model without Visual Cue:
+• step1: There are two rows of dots in the figure: the first row has 5 in the five-column grid, and the 
+second row also has 5. ❌
+• step2: The current total number of dots is 5 + 5 = 10. ❌
+• step3: The problem asks to add 3 more dots to the second row, that is, add 3 on top of the original 5. ✅
+• step4: Therefore, the new total is 10 + 3 = 13. ❌
+• Final Answer: 13 ❌
+Response from the model with Visual Cue:
+• step1: The first row has 5 dots inside the grid and 2 dots outside the grid, for a total of 7; the second row 
+has 5 dots inside the grid and none outside the grid, for a total of 5. ✅
+• step2: The current total is 7 + 5 = 12. ✅
+• step3: After adding 3 more dots to the second row, it becomes 5 + 3 = 8. ✅
+• step4: Therefore, the total is the 7 in the first row plus the 8 in the second row, i.e., 7 + 8 = 15. ✅
+• Final Answer: 15 ✅
+Response from the model without Visual Cue:
+• step1: The image shows blue cartoon cars, and the visible wheels need to be counted. There 
+are 5 cars in the top row and 1 in the bottom row, totaling 6 cars. ☑
+• step2: Each car is shown from the front. While rear wheels are sometimes occluded in such 
+illustrations, looking closely here, each car clearly shows two front and two rear wheels, all 
+visible. ❌
+• step3: Since each car has 4 visible wheels, the total for 6 cars is 6 × 4 = 24. ❌
+• step4: Re-checking for occlusion confirms all 4 wheels of each car are clearly drawn with 
+no missing wheels, so the answer is 24. ❌
+• Final Answer: 24 ❌
+Response from the model with Visual Cue:
+• step1: It is known that there are 6 identical blue cartoon cars in the image, and each car has 
+2 visible wheels, namely one front wheel and one rear wheel. ☑
+• step2: The total number of visible wheels equals the number of cars multiplied by the 
+number of visible wheels per car, that is, 6 × 2 = 12. ☑
+• Final Answer: 12 ☑
+Question: 
+How many wheels can be seen in the image?
+Visual cues: 
+There are 6 identical blue cartoon cars in the image (5 in 
+the top row and 1 in the bottom row). Each car shows 2 
+visible wheels (one front wheel and one rear wheel).
+Response from the model without Visual Cue:
+• step1: Triangle OAB has a right angle at O, the center is O, and radius OA = 2 cm. The circle also passes through B, and OB 
+is likewise a radius, so OA = OB = 2 cm and angle AOB = 90 degrees. ✅
+• step2: The shaded region is the 90-degree sector bounded by radii OA, OB, and arc AB, that is, one quarter of the whole 
+circle. ❌
+• step3: The area of a sector with central angle theta and radius r is (theta/360 degrees) times pi r squared. ✅
+• step4: Substituting theta = 90 degrees and r = 2 cm, the shaded area is (90/360) times pi times 2 squared = pi square 
+centimeters. ❌
+• step5: Multiplying the shaded area by 4 gives 4 pi square centimeters. ❌
+• Final Answer: 4 pi square centimeters ❌
+Response from the model with Visual Cue:
+• step1: The center is O, OA = 2 cm, and OA and OB are both radii, so OB = 2 cm. Triangle OAB is an isosceles right triangle 
+with both legs equal to 2 cm. ✅
+• step2: The shaded region is the segment corresponding to arc AB. Angle AOB = 90 degrees, so arc AB accounts for one 
+quarter of the whole circle. ✅
+• step3: The area of the whole circle is pi r squared = pi times 2 squared = 4 pi square centimeters. ✅
+• step4: The area of sector AOB is one quarter of the whole circle, that is, (1/4) times 4 pi = pi square centimeters. ✅
+• step5: The area of triangle OAB is (1/2) times OA times OB = (1/2) times 2 times 2 = 2 square centimeters. ✅
+• step6: The shaded region lies between arc AB and chord AB, so the shaded area equals the sector area minus the triangle area, 
+that is, pi minus 2 square centimeters. ✅
+• step7: Multiplying the shaded area by 4 gives 4(pi minus 2) = 4 pi minus 8 square centimeters. ✅
+• Final Answer: 4 pi minus 8 square centimeters ✅
+Question: 
+As shown in the figure, with the right-angle vertex O of 
+right triangle OAB as the center and OA (or OB) as the 
+radius, draw a circle, and the circle passes through B (or 
+A). What is 4 times the area of the shaded part in square 
+centimeters?
+Visual cues:
+Circle and radius: There is a circle centered at O. Points 
+A and B lie on the circumference, so OA and OB are 
+both radii. Given length: The length of radius OA is 
+marked as 2 cm. Right angle: Angle AOB is a right 
+angle (90 degrees). Shaded region: The shaded part is 
+the segment region bounded by chord AB and arc AB.
+Figure 5. Model responses with and without Visual Cue.
+particular object. Visual Pixel crops and enlarges the rele-
+vant region, making the local detail that determines the an-
+swer easier to discern. (1)Traffic sign recognition.From
+the original image, the model recognizes that the red cir-
+cle and diagonal slash indicate a prohibition but misreads
+the arrow’s direction. The enlarged crop shows that the
+black arrow points left, prompting the model to revise its
+answer from “no right turn” to “no left turn.” (2)Lamp
+ornament recognition.The model initially describes the
+ornament at the top of the lamp as spherical. The en-
+larged crop reveals several upward-pointing tips arranged
+symmetrically, allowing the model to recognize the orna-
+ment’s crown-shaped outline. (3)Clothing color recogni-
+tion.The model initially assumes that the question refers to
+a blue vest worn by the person on the left and therefore an-
+swers blue. In the enlarged crop, it recognizes the garment
+in question as a green dress and revises its answer to green.
+Both forms of privileged visual information are derived
+5
+Question:
+Which driving maneuver does the traffic sign in the image prohibit?
+A. Making a U-turn  B. Turning right  C. Turning left  D. Overtaking
+Response from the model without Visual Pixel:
+• Step 1: The image shows a circular traffic sign with a red border and a 
+diagonal slash across a curved arrow.✅
+• Step 2: The arrow curves to the right, so the sign prohibits right turns.
+• Step 3: Choose B.❌
+• Final Answer: B. Turning right❌
+Response from the model with Visual Pixel:
+• Step 1: The sign has a red circular border and a red diagonal slash across a 
+black arrow.
+• Step 2: The arrow points to the left, so the sign prohibits left turns.
+• Step 3: Choose C.
+• Final Answer: C. Turning left
+Crop and Zoom Image
+Question：
+What shape is the decorative piece at the very top of the light fixture?
+A. Spike  B. Sphere  C. Cross  D. Crown
+Response from the model without Visual Pixel:
+• Step 1. The light fixture mounted on the beige building has a decorative finial that appears to be 
+spherical. This is a common design for decorative light fixtures. ❌
+• Step 2. The other options (a spike, a cross, and a crown) do not match the details in the image, so 
+the answer is B. ❌
+• Final answer: B. Sphere ❌
+Response from the model with Visual Pixel:
+• Step 1. The enlarged crop shows that the finial at the very top of the light fixture has several 
+points and resembles a crown. ✅
+• Step 2. Several distinct upward-pointing spikes or teeth are arranged symmetrically, giving the 
+finial a crown-shaped outline. ✅
+• Final answer: D. Crown ✅
+Response from the model without Visual Pixel:
+• Step 1. The person on the left is wearing a dark blue vest over a gray sweater 
+and blue jeans. A vest and sweater are visible, but there is no clearly 
+identifiable dress. ❌
+• Step 2. If “dress” in the question refers to the main garment the person is 
+wearing, the vest, then the color is blue. ❌
+• Step 3. Looking again, the person on the left is wearing a dark blue vest, and 
+no separate dress is visible. Assuming the question refers to the main garment, 
+its color is blue, so the best answer is C. ❌
+• Final Answer: C. Blue❌
+Response from the model with Visual Pixel:
+• Step 1. The person on the left inside the red box is wearing a green dress. ✅
+• Step 2. The image is slightly blurry, but the color is still clearly visible, so the 
+answer is B. ✅
+• Final Answer: B. Green ✅
+Question:
+What color is the dress worn by the person 
+on the left?
+A. White  B. Green  C. Blue  D. Black
+Crop and Zoom Image
+Crop and Zoom Image
+Figure 6. Model responses with and without Visual Pixel. Enlarged crops highlight details of the traffic sign, the lamp ornament, and the
+person’s clothing.
+from the original image. Visual Cue provides a textual sum-
+mary of the more abstract visual relationships relevant to the
+question, giving the model an important basis for its reason-
+ing. Visual Pixel highlights a specific feature of the target
+by enlarging the relevant region, making that detail easier
+for the model to discern.
+11.2. Effects of CP-MOPD
+Figure 7 compares the student model’s responses to visual
+STEM questions before and after CP-MOPD distillation.
+After distillation, the student correctly reads the time on a
+digital clock, derives the slope of a line from the variables
+shown on the axes, and uses the labeled lengths in a geo-
+metric diagram to calculate the area of a sector. (1)Read-
+ing a digital clock.Before distillation, the student correctly
+reads the minutes as 46 but misreads the second hour digit,
+7, as 1, giving 11:46. After distillation, it correctly reads
+the two digits to the left of the colon as 17 and reports the
+time as 17:46. (2)Finding the slope of the money de-
+mand curve.Before distillation, the student writes the cor-
+rect money demand equation,M=kP Y, but reverses the
+roles of the axes and obtains a slope ofkY. After distil-
+lation, it identifiesMas the horizontal variable andPas
+the vertical variable. It therefore rewrites the equation as
+P=M/(kY)and obtains the slope of the plotted line as
+∆P/∆M= 1/(kY). (3)Calculating the area of a sector.
+Before distillation, the student interprets the10 cmlabel as
+the diameter of the cone’s base. After distillation, it ob-
+serves that the labeled segment extends from the center of
+the base to its circumference and correctly identifies it as the
+6
+Question: The clock shows the time. What time is it? Answer in the form of __:__.
+Response from the student model before training:
+• step1: The image displays a digital clock showing the time as 11:46.❌
+• step2: The digits "11" represent the hour, and "46" represent the minutes.❌
+• step3: The colon ":" separates the hour from the minutes. Therefore, the time is 11 hours and 46 minutes.❌
+• Final answer: 11:46❌
+Response from the student model after training:
+• step1: Looking at the image, the time displayed on the clock consists of two numbers: 17 on the left and 46 on the right, separated by a 
+colon.✅
+• step2: This is a 24-hour clock format, where: The first number (17) represents the hour. The second number (46) represents the minutes. In 
+the 24-hour format, 17 is equivalent to 5:00 PM in the 12-hour format.✅
+• step3: The answer should be provided in the format __:__ as requested.✅
+• Final answer: 17:46✅
+Question: Line D represents the Cambridge money demand equation. P is the price level, M is nominal money demand, Y is real GDP, and k is the 
+fraction of income held as money. P is on the vertical axis and M is on the horizontal axis. What is the slope of D?
+A. Y; B. k; C. Y²; D. k/Y; E. Y/k; F. 1/k; G. 1/(kY); H. kY; I. 1/Y; J. k².
+Student model response before training:
+• Step 1: The Cambridge equation is M = kPY, where k is the fraction of income held as money. ✅
+• Step 2: Line D rises from the origin, suggesting that Y is held constant and that M may be treated as a function of P. ✅
+• Step 3: Rearranging gives M/P = kY. ✅
+• Step 4: M is proportional to P and Y. With M on the horizontal axis and P on the vertical axis, the graph shows M as a function of P. ❌
+• Step 5: Writing M = (kY)P gives a slope of kY. ❌
+• Step 6: This matches option H. ❌
+• Final answer: H. kY❌
+Student model response after training:
+• Step 1: The Cambridge equation is M = kPY, where k is a constant money demand parameter. ✅
+• Step 2: With P on the vertical axis and M on the horizontal axis, the graph shows P as a function of M, holding Y fixed. ✅
+• Step 3: Solving for P gives P = M/(kY). ✅
+• Step 4: The coefficient of M is 1/(kY), so option D is incorrect. ✅
+• Step 5: The slope is ΔP/ΔM = 1/(kY), which matches option G. ✅
+• Step 6: Reversing the axes would give a slope of kY. With the axes as shown, the slope is 1/(kY). ✅
+• Final answer: G. 1/(kY)✅
+Question: As shown in the figure, what is the area of the sector-shaped piece of cardboard?
+A. 240π cm²  B. 480π cm²  C. 1200π cm²  D. 2400π cm²
+Student model response before training:
+Step 1: The sector is rolled into a cone. The sector has a radius of 24 cm. The cone’s base has a diameter of 10 cm, so its radius is 
+5 cm. ❌
+Step 2: The sector’s arc becomes the circumference of the cone’s base. Using L = rθ, where θ is in radians, the arc length is L = 
+2π × 5 = 10π cm. ❌
+Step 3: Since 10π = 24θ, θ = 5π/12 radians. ❌
+Step 4: The sector’s area is A = ½r²θ = ½ × 24² × (5π/12) = 120π cm². ❌
+Step 5: The area is 120π cm², so the correct choice is C. ❌
+Final answer: C ❌
+Student model response after training:
+Step 1: The sector forms the curved surface of the cone. Its radius of 24 cm becomes the cone’s slant height. The base radius is 10 
+cm, but if the label shows the diameter, the radius would be 5 cm. Let’s check the figure. ✅
+Step 2: The dashed line labeled 10 runs from the center O to the edge, so the base radius is 10 cm. ✅
+Step 3: The base circumference is 2π × 10 = 20π cm, which is also the sector’s arc length. ✅
+Step 4: The sector’s area is half the radius times the arc length: ½ × 24 × 20π = 240π cm². ✅
+Step 5: This matches option A. ✅
+Final answer: A. 240π cm² ✅
+Figure 7. Student model responses to visual STEM questions before and after CP-MOPD.
+radius. The base circumference, which equals the sector’s
+arc length, is therefore20πcm. Using the sector radius of
+24 cm, the student obtains an area of240πcm 2.
+Figure 8 compares the student model’s responses to three
+fine-grained visual perception questions before and after
+CP-MOPD distillation. The questions ask the student to
+distinguish adjacent objects of the same type, associate nu-
+merical readings with their positions on a display, and iden-
+tify the color of a small object. (1)Counting pillows.Be-
+fore distillation, the student counts one large pillow and one
+striped pillow on each bed, giving a total of 4. After dis-
+tillation, it identifies two large white pillows at the back of
+each bed and one striped pillow in front, correcting the to-
+tal across both beds to 6. (2)Comparing monitor read-
+ings.Before distillation, the student correctly determines
+that97>73but describes the readings as arranged hor-
+izontally and answers that the larger value is on the right.
+After distillation, it correctly reads 73 at the top and 97 at
+the bottom, concluding that the bottom reading is larger. (3)
+Identifying the color of a tissue box.Before distillation,
+the student locates the tissue box on the truck’s dashboard
+but infers from the surroundings and lighting that it is white.
+After distillation, it identifies the color of the small rectan-
+gular box itself and corrects its answer to blue.
+These two sets of examples show that, after CP-MOPD
+distillation, the student can better understand abstract vi-
+sual relationships and use them in its reasoning given only
+the original image and the question. It also perceives local
+7
+Question: How many pillows are on the beds in the image? A. Two; B. Six; C. Five; D. Four.
+Student model response before training:
+• Step 1: There are two beds in the image, and each bed has two pillows, one large pillow and one smaller striped pillow. ❌
+• Step 2: The total is 2 beds × 2 pillows per bed = 4 pillows, so the correct answer is D. ❌
+• Final Answer: D. Four ❌
+Student model response after training:
+• Step 1: Count the pillows on each bed separately. The bed on the left has two large white pillows at the back and one striped pillow 
+in front, for a total of 3 pillows. ✅
+• Step 2: The bed on the right also has two large white pillows at the back and one striped pillow in front, for a total of 3 pillows. ✅
+• Step 3: The total is 3 + 3 = 6 pillows, so the correct answer is B. ✅
+• Final Answer: B. Six✅
+Question: Which number on the monitor is higher?
+(A) top  (B) bottom  (C) left  (D) right
+Student model response before training:
+• Step 1: The monitor shows 97 on the right and 73 on the left. ❌
+• Step 2: Since 97 is greater than 73, the number on the right is higher. ❌
+• Final answer: D. right ❌
+Student model response after training:
+• Step 1: The monitor shows 73 at the top and 97 at the bottom. ✅
+• Step 2: Since 97 is greater than 73, the bottom number is higher. ✅
+• Step 3: The correct choice is B. ✅
+• Final answer: B. bottom ✅
+Question: What color is the tissue box? A. gray; B. white; C. black; D. blue.
+Student model response before training:
+Step 1: The image shows a white MAN truck. There is a small object on the dashboard that 
+appears to be a tissue box. ✅
+Step 2: Judging by the surroundings and lighting, the tissue box is white. Therefore, the 
+correct answer is B. white. ❌
+Final Answer: B. white❌
+Student model response after training:
+Step 1: The image shows the front of a white MAN truck. There is a small rectangular 
+object on the dashboard that appears to be a tissue box. ✅
+Step 2: The box is clearly blue, as shown in the image. Therefore, the correct answer is D. 
+blue. ✅
+Final Answer: D. blue ✅
+Figure 8. Student model responses to fine-grained visual perception questions before and after CP-MOPD. In both settings, the student
+received only the original image and the question. The enlarged views of the monitor and tissue box are shown solely to help readers see
+the details.
+details more accurately, allowing it to identify task-relevant
+objects and their attributes more reliably.
+8

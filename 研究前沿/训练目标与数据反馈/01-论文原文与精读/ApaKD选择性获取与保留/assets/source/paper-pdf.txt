@@ -1,0 +1,1787 @@
+[PDF page 1]
+Acquire, Preserve, or Abstain:
+Student-Aware Factual Knowledge Distillation
+Hayeong Ryu1 Sunhee Jo2 Youngbin Kim1,2†
+1Department of Artificial Intelligence, Chung-Ang University
+2Graduate School of Advanced Imaging Sciences, Multimedia and Film, Chung-Ang University
+{bluebarry37, jo3438, ybkim85}@cau.ac.kr
+Abstract
+Knowledge distillation transfers capabilities
+from large teachers to smaller students, but
+its impact on retained student knowledge re-
+mains underexplored. We formulate factual
+distillation as a joint acquisition–preservation
+problem and distinguish acquisition and preser-
+vation hallucination. A controlled study shows
+that correct targets absent from the initial stu-
+dent are harder to acquire and more disruptive,
+while conflicting incorrect targets induce inter-
+ference and overwrite. We propose ApaKD, a
+gold-free framework that routes examples to
+acquisition, preservation, or abstention using
+teacher consistency, student stability, and dis-
+agreement. Across two teacher–student pairs
+and four factual QA benchmarks, ApaKD im-
+proves preservation while retaining selective
+acquisition.
+1 Introduction
+Knowledge distillation (KD) is widely used to
+transfer the capabilities of large language models
+(LLMs) to smaller, more efficient students (Hinton
+et al., 2015; Kim and Rush, 2016; Gu et al., 2024;
+Agarwal et al., 2024; Ko et al., 2024). Recent work
+has made this transfer more practical by refining
+or filtering teacher-generated supervision (Hsieh
+et al., 2023; Zhou and Ai, 2024; Kim et al., 2024;
+Li et al., 2025b), improving training objectives and
+sampling strategies (Wen et al., 2023; Gu et al.,
+2024; Agarwal et al., 2024; Ko et al., 2024), mit-
+igating teacher–student mismatch (Zhong et al.,
+2024; Kim et al., 2024; Zhang et al., 2025), and
+selecting supervision by expected utility or learn-
+ability (Ren et al., 2023; Zhou and Ai, 2024; Li
+et al., 2025a; Zhang and Liu, 2025).
+Reliable KD has largely framed distillation fail-
+ure as a problem of supervision quality or transfer
+efficiency, emphasizing the filtering or refinement
+of imperfect teacher outputs (Zhou and Ai, 2024;
+†Corresponding author.
+Li et al., 2025b), the reduction of optimization or
+distributional mismatch (Gu et al., 2024; Agarwal
+et al., 2024; Ko et al., 2024; Jang et al., 2026),
+and the prioritization of reliable or learnable exam-
+ples (Ren et al., 2023; Zhou and Ai, 2024; Li et al.,
+2025a; Zhang and Liu, 2025). This framing as-
+sumes that sufficiently accurate and well-matched
+supervision can be safely integrated, leaving un-
+clear whether correct teacher targets can be ac-
+quired without disrupting knowledge already re-
+tained by the student.
+This concern is motivated by prior evidence
+that facts beyond a model’s knowledge boundary
+are learned more slowly and that continued fit-
+ting of such facts can increase hallucination on
+unrelated knowledge (Gekhman et al., 2024). In
+knowledge distillation, this issue arises naturally
+from teacher–student knowledge asymmetry, as
+teacher-generated factual targets may be absent
+from, weakly supported by, or in conflict with the
+student’s pre-distillation knowledge. We therefore
+hypothesize thatdistillation reliability depends not
+only on target correctness, but also on how the tar-
+get relates to the student’s pre-distillation knowl-
+edge state. Under this view, correct but weakly
+supported targets may lead toacquisition halluci-
+nation, where teacher-provided knowledge is not
+sufficiently internalized, while distillation updates
+may simultaneously inducepreservation halluci-
+nationby corrupting previously retained knowl-
+edge through off-target interference or on-target
+overwrite.
+To examine this hypothesis, we conduct a con-
+trolled pilot study that groups examples by teacher
+correctness and the student’s pre-distillation knowl-
+edge state. Across six teacher–student pairs, cor-
+rect targets unknown to the initial student were
+learned more slowly than familiar targets, and train-
+ing on them was associated with greater off-target
+interference. When incorrect teacher targets con-
+flicted with answers the student initially knew, the
+arXiv:2612.00676v1  [cs.AI]  1 Dec 2026
+[PDF page 2]
+Condition Teacher Student Definition Explanation
+K+ Correct Known(t i = 1)∧(s i ≥6)Correct target reliably known by the student.
+PK+ Correct Partially Known(t i = 1)∧(1≤s i ≤5)Correct target weakly supported by the student.
+U+ Correct Unknown(t i = 1)∧(s i = 0) Correct target outside the student’s prior knowledge.
+K− Incorrect Known(t i = 0)∧(s i ≥6)Incorrect target conflicts with known knowledge.
+U− Incorrect Unknown(t i = 0)∧(s i = 0)Incorrect target without prior student knowledge.
+Table 1: Pilot conditions defined by teacher correctness and the initial student’s knowledge state. Student refers to
+the initial student before distillation. ti ∈ {0,1}indicates whether the teacher’s greedy response exactly matches a
+gold answer, and si ∈ {0, . . . ,9}denotes the number of the initial student’s responses that exactly match a gold
+answer. Superscripts+and−denotet i = 1andt i = 0, respectively.
+student increasingly reproduced the teacher’s error
+over the course of training.
+Motivated by these findings, we propose ApaKD,
+anAcquire–Preserve–Abstain framework that se-
+lectively acquires reliable but weakly supported
+targets, preserves shared knowledge through replay
+and locality regularization, and abstains from unre-
+solved conflicts. Across two teacher–student pairs
+and four factual QA benchmarks, ApaKD improves
+preservation-related outcomes while maintaining
+selective acquisition.
+To summarize, our contributions are: (1) We
+frame factual knowledge distillation as a joint
+acquisition–preservation problem and distinguish
+acquisition and preservation hallucination; (2)
+Through a controlled pilot study, we show that
+distillation outcomes depend not only on target
+correctness, but also on how teacher supervision re-
+lates to the student’s pre-distillation knowledge; (3)
+We propose ApaKD, an Acquire–Preserve–Abstain
+framework that supports selective knowledge ac-
+quisition while improving preservation outcomes.
+2 Related Work
+We summarize the most relevant work, with further
+discussion in Appendix A.
+Reliable Knowledge Distillation.Knowledge
+distillation transfers teacher knowledge through
+output imitation, while sequence-level KD uses
+teacher-generated sequences (Hinton et al., 2015;
+Kim and Rush, 2016). Recent work improves
+supervision reliability and compatibility through
+confidence-aware selection, capacity-aware super-
+vision, and student-generated signals (Agarwal
+et al., 2024; Ko et al., 2024; Li et al., 2025a; Zhang
+et al., 2025), or analyzes distillation failure through
+teacher-side traps (Zhan et al., 2026) and output
+provenance (Liu et al., 2026). However, its ef-
+fects on retained student knowledge remain under-
+explored.
+Knowledge Acquisition and Preservation.
+Facts beyond a model’s knowledge boundary
+are learned more slowly and can increase hallu-
+cination on prior knowledge during continued
+fine-tuning (Gekhman et al., 2024). Continual
+learning and knowledge editing address forgetting
+and unintended changes, but generalization
+and locality remain challenging under repeated
+updates (Kirkpatrick et al., 2017; Lopez-Paz and
+Ranzato, 2017; Mitchell et al., 2022; Meng et al.,
+2022; Gupta et al., 2024; Yang et al., 2025b).
+These findings motivate viewing factual distillation
+as a joint acquisition–preservation problem shaped
+by the student’s pre-distillation knowledge.
+3 Preliminaries
+Sequence-level Knowledge Distillation.Knowl-
+edge distillation transfers knowledge from a
+teacher to a smaller student by matching teacher
+outputs (Hinton et al., 2015), while sequence-
+level knowledge distillation (SeqKD) uses teacher-
+generated sequences as hard targets (Kim and
+Rush, 2016). Given an input xi and teacher tar-
+gety Ti = (yTi,1, . . . , yTi,Li), the student minimizes
+Lseq =− 1|D| Xi∈D LiXt=1 logp θ  yTi,t |x i, yTi,<t .
+(1)
+SeqKD requires no teacher token probabilities and
+is implemented as supervised fine-tuning on greed-
+ily decoded teacher responses, with loss applied
+only to response tokens.
+Hallucination in Knowledge Distillation.Reli-
+able factual knowledge distillation requires the stu-
+dent to acquire teacher-provided knowledge while
+preserving the knowledge it already holds. We
+characterize failures along these two dimensions as
+preservation and acquisition hallucination.
+• Preservation hallucination.We use this term
+[PDF page 3]
+K+ PK+ U+ K
+ U
+0
+25
+50Flip (%)
+Qwen3-14B  1.7B
+K+ PK+ U+ K
+ U
+0
+20
+Qwen3-8B  1.7B
+K+ PK+ U+ K
+ U
+0
+20
+40
+Gemma-3-12B  4B
+K+ PK+ U+ K
+ U
+0
+25
+50Flip (%)
+Qwen3-14B  0.6B
+K+ PK+ U+ K
+ U
+0
+25
+50
+Qwen3-8B  0.6B
+K+ PK+ U+ K
+ U
+0
+25
+50
+Gemma-3-12B  1B
+0
+50
+100
+0
+50
+100
+0
+50
+100
+Fit-EM (%)
+0
+50
+100
+0
+50
+100
+0
+50
+100
+Fit-EM (%)
+Teacher Correct Teacher Incorrect Fit-EM K+ Baseline
+Figure 1: Off-target interference across six teacher–
+student model pairs. Bars show Off-target Flip on the
+left axis, and the diamond-marked dashed line shows
+Fit-EM on the right axis. The horizontal dashed line
+marks theK + Off-target Flip baseline in each panel.
+0 2 4 6 8
+Epoch
+0
+25
+50
+75
+K− items (%)
+Retention Overwrite Drift
+Figure 2: On-target outcome trajectories for all K−
+training items. The y-axis reports the percentage of K−
+items assigned to each outcome at each checkpoint.
+as an analytical framing of distillation-induced
+loss of previously correct knowledge, rather
+than as a formal definition of hallucination. We
+distinguish two mechanisms:off-target inter-
+ference, where learning other examples dam-
+ages knowledge not included in the training set,
+andon-target overwrite, where an incorrect
+teacher target replaces the student’s existing
+correct answer.
+• Acquisition hallucination.Acquisition hallu-
+cination occurs when correct teacher-provided
+knowledge absent from the initial student is not
+sufficiently internalized through distillation, re-
+sulting in weak support for the target or poor
+generalization across semantically equivalent
+inputs.
+4 Pilot Study on Distillation Hallucination
+In this section, we conduct a SeqKD pilot study
+to examine associations between teacher correct-
+ness, the student’s pre-distillation knowledge state,
+and subsequent acquisition and interference. Since
+the conditions comprise different questions rather
+than interventions on the same facts, these compar-
+isons do not establish the causal effect of student
+knowledge state. Additional robustness checks are
+reported in Appendix C.3.
+0 5
+-2
+0
+Qwen3-14B → 1.7B
+0 5
+-2
+-1
+0
+Qwen3-8B → 1.7B
+0 5
+-2
+-1
+0
+Gemma-3-12B → 4B
+0 5
+-2
+0
+Qwen3-14B → 0.6B
+0 5
+-2
+-1
+0
+Qwen3-8B → 0.6B
+0 5
+-4
+-2
+0
+Gemma-3-12B → 1B
+Target log-likelihood
+Epoch
+K+ PK+ U+
+Figure 3: Teacher-target log-likelihood trajectories un-
+der correct supervision across six teacher–student model
+pairs. Each panel compares K+, PK+, and U+ through-
+out training.
+4.1 Experimental Setup
+Condition Definition.Inspired by prior work
+that estimates factual knowledge from sampled re-
+sponses (Gekhman et al., 2024), we extend this
+perspective to distillation by jointly considering
+teacher correctness and the initial student’s knowl-
+edge state. The five conditions in Table 1 are used
+to analyze the hallucination modes defined in Sec-
+tion 3: K+, PK+, and U+ characterize acquisition
+hallucination as a function of prior student support,
+while all five conditions characterize preservation
+hallucination, with K− and U− isolating knowl-
+edge conflict and K− further tracing on-target over-
+write.
+Data Construction.Using approximately
+20,000 questions from EntityQuestions (Sciavolino
+et al., 2021), we obtain one greedy teacher
+response and nine initial-student responses per
+question: one greedy response and eight responses
+sampled at temperature 0.5. Each example is then
+assigned to one of the five conditions in Table 1.
+Training Setup.We evaluate six teacher–student
+pairs from Qwen3 (Yang et al., 2025a) and Gemma-
+3 (Team et al., 2025): Qwen3-14B and Qwen3-8B
+teachers paired with Qwen3-1.7B and Qwen3-0.6B
+students, and Gemma-3-12B paired with Gemma-
+3-4B and Gemma-3-1B. For each condition, a
+separately initialized student is trained for eight
+epochs with standard SeqKD using greedy teacher
+responses. Within each teacher–student setting, all
+five conditions use the same number of training
+examples: 440 for Qwen3 and 249 for Gemma-3.
+Evaluation Metrics.For preservation hallucina-
+tion, Off-target Flip measures initially correct re-
+sponses on a common non-target probe set that be-
+come incorrect after distillation, while Fit-EM mea-
+[PDF page 4]
+Q : Which language was New Horizons written in?
+GT : English
+ Teacher Student
+Student’s
+ Initial 
+Answer
+Cond.
+I know the answer to this
+question is English.
+Teacher's answer: English
+Hmm... I'm not sure...
+maybe C+?
+Teacher's answer: C+
+What is he
+talking about?
+So do I.
+What is he
+talking about?
+The answer
+is English.
+Really?
+French
+ U+
+English
+ K+
+English
+ K−
+French
+ U−
+Joint response signals (gold-free; RT = RS = 8 samples of xi)
+Teacher T
+English
+English
+C+
+⋮
+English
+ȳT = English
+ci = 6/8
+≠
+di = 1
+ȳS0 = French
+ki = 3/8
+French
+English
+French
+⋮
+Latin
+ Initial S0
+Boundary-aware routing by (ci, ki, di) (τlo = 0.625, τk = 0.75)
+(i) Reliability-Weighted Acquisition
+di = 1, ki < τk, ci≥ τlo
+reliable, weakly supported
+ωi· ℓKD(xi, ȳT)
+weighted SeqKD
+ωi
+τlo τc ci
+(ii) Agreement-Guided Preservation
+di = 0, ki≥ τk
+shared, stable knowledge
+Replay: ℓKD(xi, ȳT)
+Locality: KL(p0‖ pθ) on ȳS0
+(iii) Abstain (otherwise)
+di = 1, ki≥ τk conflict
+di = 1, ci < τlo unreliable
+Excluded from training
+no gradient update
+ApaKD (ours)
+ℒ = ℒacq + λagrℒagr
++ λlocℒloc
+Frozen
+ Trainable
+Distillation
+Distillation
+Figure 4: Overview of ApaKD.Left:Illustrative teacher–student knowledge configurations motivating acquisi-
+tion, preservation, and abstention.Right:ApaKD estimates teacher consistency ( ci), student stability (ki), and
+disagreement (di) from sampled responses to route examples to reliability-weighted acquisition, agreement-guided
+preservation with replay and locality regularization, or abstention. Gold answers and correctness labels on the left
+are shown only for illustration and are not used for routing.
+sures teacher-target fitting. For K− items, we clas-
+sify on-target outcomes as Retention, Overwrite, or
+Drift depending on whether the response matches
+a gold answer, the incorrect teacher target, or nei-
+ther. For acquisition hallucination, we compare
+K+, PK+, and U+ using mean token-level teacher-
+target log-likelihood; full definitions are provided
+in Appendix B.
+4.2 Analysis of Hallucination Across
+Knowledge Conditions
+We first analyze preservation hallucination through
+off-target interference and on-target overwrite
+(Findings 1–3), followed by acquisition hallucina-
+tion through target-support dynamics (Finding 4).
+Finding 1:Correct supervision induces greater
+off-target interference when the target knowl-
+edge is unknown to the initial student.
+As shown by the bars in Figure 1, U+ consistently
+produces higher Off-target Flip than K+ and PK+
+across model pairs, although all three conditions
+use correct teacher targets. The Fit-EM line also
+decreases for U+ in several model pairs, indicat-
+ing that knowledge absent from the initial student
+can be both harder to fit and more damaging to
+unrelated knowledge.
+Finding 2:Incorrect supervision induces
+greater off-target interference when it conflicts
+with the initial student’s existing knowledge.
+Figure 1 shows that K− consistently yields sub-
+stantially higher Off-target Flip than U− across
+model pairs. Although both conditions use incor-
+rect teacher targets, the higher Off-target Flip in
+K− indicates an association between conflict with
+prior student knowledge and greater interference.
+Finding 3:Incorrect teacher targets progres-
+sively overwrite the student’s existing knowl-
+edge.
+As shown in Figure 2, Retention drops sharply for
+K− while Overwrite increases throughout training,
+whereas Drift peaks early and then declines. This
+pattern indicates that conflicting incorrect supervi-
+sion redirects prior knowledge toward the teacher’s
+erroneous target rather than merely destabilizing it.
+Finding 4:Correct targets unknown to the ini-
+tial student are fitted more slowly and remain
+less strongly supported.
+Across all six model pairs in Figure 3, U+ exhibits
+consistently lower target log-likelihood than K+
+and PK+ throughout training. While the latter
+conditions rapidly approach zero, U+ converges
+more slowly and remains lower at the final epoch,
+indicating weaker acquisition beyond the student’s
+prior knowledge.
+Summary.The pilot reveals systematic associ-
+ations between teacher correctness, the student’s
+prior knowledge, and acquisition and preservation
+outcomes: weakly supported correct targets are
+harder to acquire and more disruptive, whereas con-
+[PDF page 5]
+flicting incorrect targets induce both interference
+and overwrite. These findings motivate boundary-
+aware routing based on teacher reliability and
+student-side support; additional analyses are pro-
+vided in Appendix C.
+5 Methodology
+We propose ApaKD, a boundary-aware framework
+that routes each example to acquisition, preserva-
+tion, or abstention based on teacher reliability and
+student-side support. An overview of the frame-
+work is illustrated in Figure 4.
+5.1 Knowledge Boundary Modeling
+Joint Response Signals.For each input xi, the
+teacher T and the frozen initial student S0 gen-
+erate RT and RS stochastic responses, respec-
+tively, which are normalized into {aTi,r}RTr=1 and
+{aS0i,r}RSr=1. Their modal answers are given by ¯yTi =
+mode({aTi,r}RTr=1) and ¯yS0i = mode({a S0i,r}RSr=1).
+The resulting teacher consistency, initial-student
+stability, and disagreement signals are defined as
+ci = 1RT
+RTX
+r=1
+1
+
+aTi,r = ¯yTi  ,
+ki = 1RS
+RSX
+r=1
+1
+h
+aS0i,r = ¯yS0i
+i
+,
+di =1
+h
+¯yTi ̸= ¯yS0i
+i
+,
+(2)
+where ci and ki serve as proxies for teacher relia-
+bility and the initial student’s prior support, respec-
+tively, and di indicates teacher–student disagree-
+ment.
+Boundary-Aware Routing.We assign each
+training example to acquisition, preservation, or
+abstention by jointly considering teacher reliability
+and prior student support:
+Dacq ={i|d i = 1, ki < τk, ci ≥τ lo},
+Dpre ={i|d i = 0, ki ≥τ k},
+Dabs =D \(Dacq ∪ Dpre),
+(3)
+where τk and τlo denote the student-support and
+minimum teacher-reliability thresholds, respec-
+tively. We partition Dpre into disjoint training and
+held-out subsets, Dtrpre and Devalpre . Only the former
+is used for optimization, while the latter is reserved
+for collateral-damage evaluation.
+5.2 Selective Distillation Objectives
+Reliability-Weighted Acquisition.For each ex-
+ample in Dacq, we distill the teacher modal re-
+sponse ¯yTi . Although all selected targets satisfy
+the minimum reliability threshold τlo, those near
+the boundary remain less reliable than highly con-
+sistent teacher responses. We therefore assign a
+consistency-dependent weight
+ωi =w min + (1−w min) clip
+ ci −τ lo
+τc −τ lo
+,0,1
+
+,
+(4)
+where clip(z,0,1) = min{1,max{0, z}} , τc de-
+notes the threshold for full-weight supervision, and
+wmin specifies the minimum weight. For each
+acquisition mini-batch Bacq ⊆ Dacq, we apply
+weighted SeqKD:
+ℓKD(xi,¯yTi ) =− 1Li
+LiX
+t=1
+logp θ
+ 
+¯yTi,t |x i,¯yTi,<t ,
+Lacq =
+P
+i∈Bacq ωi ℓKD(xi,¯yTi )P
+i∈Bacq ωi
+.
+(5)
+This weighting assigns full supervision to targets
+with ci ≥τ c while attenuating those near the lower
+reliability boundary.
+Agreement-Guided Preservation.We use Dtrpre,
+which contains examples with teacher–student
+modal agreement and stable student support, as
+preservation anchors. We preserve the agreed re-
+sponse through agreement replay and constrain dis-
+tributional drift along the initial student’s response
+trajectory:
+Lagr = 1|Dtrpre| Xi∈Dtrpre ℓKD(xi,¯yTi ),(6)
+Lloc = 1|Dtrpre| Xi∈Dtrpre 1LS0i LS0iXt=1
+DKL
+
+p0(· |xi,¯yS0i,<t)  pθ(· |xi,¯yS0i,<t),
+(7)
+where p0 and pθ denote the predictive distributions
+of the frozen initial student and the updated student,
+respectively, and LS0i is the length of ¯yS0i . Lagr re-
+inforces the teacher target on agreement examples,
+and Lloc constrains predictive drift from the frozen
+initial student to retain prior knowledge.
+We optimize the following objective:
+L=L acq +λ agrLagr +λ locLloc,(8)
+[PDF page 6]
+Model Dataset Method EM F1 Acq-EM↑CollFlip↓LocFlip↓DefRet↑Ovr↓
+Qwen3
+QAEdit
+Student 3.58 9.93 0.58 0.00 0.00 94.69 0.00
+Teacher 8.35 19.98 93.45 0.00 28.38 0.88 89.38
+SeqKD4.96±0.23 12.17±0.20 46.31±0.8615.78±0.88 25.88±0.81 25.37±2.04 36.58±1.84
+LLKD 4.58±0.15 12.02±0.08 24.21±0.36 11.45±1.53 21.97±0.39 44.25±1.77 18.29±1.02
+LLKD_w 4.60±0.22 11.95±0.20 24.84±1.22 10.43±0.88 21.48±0.99 44.84±2.70 16.81±0.88
+ApaKD(ours) 4.90±0.11 11.89±0.05 29.52±0.36 9.67±1.17 18.78±0.12 52.51±2.70 15.93±2.34
+zsRE
+Student 11.10 16.67 0.81 0.16 0.00 97.02 0.60
+Teacher 17.20 25.05 92.67 1.45 29.82 9.52 78.57
+SeqKD16.22±0.39 22.79±0.41 68.59±0.705.96±0.90 32.23±0.29 30.85±1.50 45.63±1.13
+LLKD 14.35±0.35 20.47±0.28 40.01±1.39 7.25±1.16 27.90±1.69 54.86±1.13 18.65±1.20
+LLKD_w 14.67±0.48 20.66±0.28 40.47±1.87 7.68±1.55 27.79±1.77 53.57±0.60 19.74±0.96
+ApaKD(ours) 15.95±0.15 22.21±0.06 51.87±0.38 2.58±0.16 22.98±0.52 64.58±0.60 17.76±0.86
+EntityQ
+Student 6.53 15.10 0.29 0.32 - 94.92 0.56
+Teacher 12.03 23.33 92.08 0.95 - 3.39 71.75
+SeqKD 9.49±0.2819.61±0.22 57.23±0.704.44±0.32 - 34.27±2.28 32.20±1.13
+LLKD 10.30±0.57 18.48±0.92 46.90±2.23 4.87±0.18 - 55.56±2.79 12.62±0.65
+LLKD_w10.51±0.6118.22±0.88 48.21±1.00 4.66±0.18 - 54.24±2.5911.49±1.73
+ApaKD(ours) 9.77±0.39 19.18±0.40 47.51±0.67 2.43±0.37 - 58.95±1.42 16.20±0.33
+PopQA
+Student 10.08 14.66 0.63 0.00 - 96.67 0.95
+Teacher 15.06 21.28 89.17 1.17 - 6.19 73.33
+SeqKD 11.11±0.18 16.95±0.39 47.40±1.149.62±1.27 - 44.29±5.15 26.98±1.20
+LLKD12.65±0.53 17.10±0.2523.34±2.55 6.71±0.00 -67.62±3.339.21±1.20
+LLKD_w 12.35±0.91 16.75±0.47 24.06±1.97 7.48±1.21 - 65.87±3.88 8.73±1.80
+ApaKD(ours) 11.58±0.35 16.93±0.49 40.97±0.26 3.79±0.50 - 63.33±2.52 18.89±1.10
+Gemma-3
+QAEdit
+Student 3.17 9.22 0.54 0.00 0.00 96.04 0.00
+Teacher 11.83 25.92 97.38 0.00 25.69 0.99 94.06
+SeqKD 4.26±0.09 10.79±0.11 29.43±1.14 12.98±0.3926.06±0.92 38.94±3.75 27.39±1.14
+LLKD 4.19±0.18 10.54±0.16 18.20±0.28 16.55±1.03 28.13±0.51 49.17±2.06 10.89±0.00
+LLKD_w 4.22±0.08 10.57±0.17 17.99±0.47 17.45±2.68 27.79±1.33 50.83±1.14 11.22±0.57
+ApaKD(ours) 4.74±0.03 10.89±0.07 15.14±0.54 13.65±0.77 21.85±1.53 56.11±2.06 9.57±0.57
+zsRE
+Student 9.35 14.52 0.38 0.00 0.00 94.94 0.00
+Teacher 19.95 27.58 96.15 0.98 26.81 4.17 88.10
+SeqKD14.63±0.55 21.05±0.66 45.54±0.1610.63±2.07 39.81±0.55 39.68±4.61 28.08±1.69
+LLKD 12.13±0.16 17.91±0.17 26.79±1.40 10.56±0.99 37.47±1.46 49.40±1.57 14.09±1.69
+LLKD_w 11.10±1.26 16.24±1.53 17.29±8.57 12.86±0.41 34.46±3.10 50.60±2.73 10.22±3.79
+ApaKD(ours) 13.78±0.14 19.64±0.07 31.99±0.62 4.00±0.75 28.95±0.90 64.19±1.47 14.09±0.96
+EntityQ
+Student 9.15 15.97 0.13 0.31 - 95.41 2.00
+Teacher 15.06 26.61 95.44 0.31 - 0.80 91.62
+SeqKD 9.03±0.29 18.32±0.55 33.40±1.668.98±1.42 - 24.62±1.60 38.52±0.53
+LLKD 8.71±0.21 16.16±0.48 24.10±0.70 11.15±0.54 - 31.14±2.7919.29±0.94
+LLKD_w 8.67±0.31 15.98±0.53 24.23±1.19 11.66±1.25 - 32.67±1.97 19.29±2.60
+ApaKD(ours) 9.13±0.83 18.00±1.68 14.34±9.23 5.26±1.35 - 48.64±4.19 21.69±4.83
+PopQA
+Student 9.45 13.03 0.49 0.35 - 97.77 0.00
+Teacher 17.86 23.31 96.77 1.06 - 1.34 88.39
+SeqKD 11.32±0.65 15.75±0.54 30.32±0.435.16±0.54 - 41.22±3.17 22.17±1.86
+LLKD 11.53±0.25 15.53±0.17 16.17±0.66 5.52±0.81 - 76.49±2.69 2.38±0.52
+LLKD_w11.88±0.08 16.08±0.0816.25±0.58 5.75±0.54 - 74.85±0.93 2.53±0.93
+ApaKD(ours) 10.83±0.11 15.02±0.19 18.76±0.32 2.11±0.35 - 84.38±1.95 3.42±1.57
+Table 2: Performance across two teacher–student pairs and four factual QA benchmarks. Results are reported as
+mean±standard deviation over three seeds. The best result is shown inboldand the second best is underlined .
+where λagr and λloc control the respective contribu-
+tions of agreement replay and locality preservation.
+6 Experiments
+6.1 Experimental Setup
+Baselines and Datasets.We compare ApaKD
+with the initial student and teacher, standard Se-
+qKD (Kim and Rush, 2016), and LLKD (Li et al.,
+2025a), a learnability-aware method that selects
+supervision based on teacher confidence and stu-
+dent uncertainty, together with its weighted variant
+LLKD_w (see details in Appendix D.3).
+Implementation Details.We evaluate two
+teacher–student pairs, Qwen3-8B →Qwen3-
+[PDF page 7]
+Method EM F1 Acq-EM↑ CollFlip↓ LocFlip↓ DefRet↑ Ovr↓
+SeqKD 4.7212.0345.36 16.79 25.47 26.55 37.17
+ApaKD4.9311.82 30.2411.45 19.02 53.10 16.81
+w/o Locality KL 4.20 11.35 41.43 12.98 25.78 45.13 21.24
+w/o Replay 4.51 11.40 36.55 14.50 24.22 47.79 17.70
+w/o Preservation 3.84 10.5951.1929.01 43.87 30.09 23.89
+Table 3: Ablation results on QAEdit with Qwen3. w/o
+Locality KL removes Lloc, w/o Replay removes Lagr,
+and w/o Preservation removes both objectives. The best
+result in each column is shown inbold.
+1.7B (Yang et al., 2025a) and Gemma-3-
+12B→Gemma-3-1B (Team et al., 2025), hereafter
+referred to as Qwen3 and Gemma-3, respectively.
+We evaluate them on theknowledge-editing
+benchmarksQAEdit (Yang et al., 2025b) and
+zsRE (Levy et al., 2017), and thelong-tail factual
+QA benchmarksEntityQuestions (EntityQ) (Sci-
+avolino et al., 2021) and PopQA (Mallen et al.,
+2023). All methods use the same LoRA (Hu
+et al., 2022) protocol and are matched on an
+NVIDIA RTX 3090 to a three-epoch SeqKD
+training wall-clock budget1. We report mean and
+standard deviation over three seeds; additional
+data and implementation details are provided in
+Appendices D.1 and D.2.
+Evaluation Metrics.We report exact match
+(EM) and F1 Score (F1) for overall QA perfor-
+mance. Foracquisition hallucination, Acq-EM
+measures the transfer of knowledge initially absent
+from the student. Forpreservation hallucination,
+CollFlip measuresoff-target interference, while
+DefRet and Ovr measureon-target overwrite.
+CollFlip is evaluated on the held-out preservation-
+route population, restricted to examples initially
+answered correctly by both models. Its evaluation
+population therefore follows ApaKD’s agreement
+and stability criteria. LocFlip, reported for QAEdit
+and zsRE, evaluates unrelated locality queries in-
+dependently of routing. The acquisition and con-
+flict populations are also defined independently of
+routing; detailed definitions are provided in Ap-
+pendix D.4.
+6.2 Main Results
+Table 2 shows broadly comparable overall EM
+and F1, with the main differences concentrated
+1Matching by steps or epochs would allocate unequal total
+compute across methods due to differences in per-step cost.
+We therefore use wall-clock matching; the detailed procedure
+is provided in Appendix D.2.
+0.500 0.625 0.750 0.875 1.000
+τk
+40
+60Score (%)
+(a)
+0.250 0.500 1.000 2.000
+λloc
+20
+30Score (%)
+(b)
+Acq-EM ↑ DefRet ↑ LocFlip ↓ Adopted
+Figure 5: Hyperparameter sensitivity of ApaKD on
+QAEdit. We vary (a) the student-support threshold τk
+and (b) the locality-regularization weight λloc, reporting
+Acq-EM, DefRet, and LocFlip. Highlighted markers
+denote the values used in the main experiments.
+in hallucination-specific metrics.
+Acquisition Hallucination.ApaKD achieves
+lower Acq-EM than SeqKD in all eight settings,
+while outperforming both LLKD variants in five.
+These results reflect an acquisition–preservation
+trade-off: ApaKD prioritizes preserving existing
+knowledge while selectively acquiring teacher-
+provided knowledge. We further examine this
+trade-off through diagnostic controls and boundary-
+stratified analysis in Sections 7.2 and 7.3, respec-
+tively.
+Preservation Hallucination.We achieve the
+lowest CollFlip in seven of eight settings and the
+lowest LocFlip in all four applicable settings. Un-
+der conflicting supervision, we obtain the highest
+DefRet in seven settings and reduce Ovr relative
+to SeqKD in all eight. These results indicate that
+ApaKD mitigates preservation hallucination across
+both off-target interference and on-target overwrite.
+Further collateral-quality results are reported in
+Appendix E.1.
+7 Analysis
+We further examine the mechanisms underlying
+ApaKD’s acquisition–preservation behavior. All
+analyses in this section use seed 0 for diagnostic
+purposes.
+7.1 Ablation and Sensitivity Analysis
+Component Contributions.Table 3 shows that
+the two preservation objectives play complemen-
+tary roles. Thew/o Locality KLvariant serves as a
+replay-only preservation control using the same
+[PDF page 8]
+Method Acq-EM↑CollFlip↓DefRet↑
+Random abstention 25.97 9.91 34.13
+SeqKD+replay/KL
+λ= 120.75 3.72 –
+λ= 218.11 2.48 –
+ApaKD 24.98 3.72 43.91
+Table 4: Acquisition–preservation controls. Random
+abstention matches ApaKD’s number of selected exam-
+ples; – denotes unreported results.
+preservation examples as full ApaKD. Remov-
+ing locality KL most strongly increases LocFlip,
+whereas removing agreement replay causes a larger
+increase in CollFlip; both variants also reduce De-
+fRet. Removing preservation entirely recovers
+Acq-EM but sharply worsens CollFlip, LocFlip,
+and DefRet, confirming distinct contributions from
+agreement replay and locality regularization be-
+yond selective routing. We defer the corresponding
+EntityQ ablation to Appendix E.2.
+Hyperparameter Sensitivity.Figure 5 exhibits
+smooth acquisition–preservation trade-offs. In-
+creasing τk slightly improves Acq-EM but reduces
+DefRet, as more examples are assigned to acqui-
+sition and fewer remain as preservation anchors.
+Increasingλ loc lowers LocFlip while gradually re-
+ducing Acq-EM. Both hyperparameters therefore
+modulate the acquisition–preservation balance in
+consistent and interpretable ways. We keep τk and
+λloc fixed throughout training to focus on the stu-
+dent’s pre-distillation knowledge state. Adapting
+routing and preservation strength as the student
+evolves is left for future work.
+7.2 Acquisition–Preservation Controls
+We conduct two sets of diagnostic comparisons.
+The routing controls use evaluation subsets differ-
+ent from the main experiments, while the oracle
+comparison uses a separate fixed-step budget. Re-
+sults are compared within each table.
+Selective Routing.Random abstention matches
+ApaKD’s number of selected training examples.
+SeqKD+replay/KL applies standard SeqKD to the
+full optimization pool without acquisition routing,
+while retaining agreement replay and locality reg-
+ularization. Both preservation terms receive the
+same weight, λagr =λ loc =λ , with λ∈ {1,2}for
+the control andλ= 0.5for ApaKD.
+Table 4 shows that ApaKD achieves better
+preservation than random abstention at comparable
+Routing Acq-EM↑CollFlip↓LocFlip↓DefRet↑
+Gold-free 14.64 5.34 14.55 58.41
+Oracle 30.60 6.11 13.83 60.18
+Table 5: Gold-free ApaKD and oracle routing on
+QAEdit–Qwen3, with both variants trained for 458
+steps.
+Acq-EM. SeqKD+replay/KL matches ApaKD’s
+CollFlip at λ= 1 but achieves lower Acq-EM;
+increasingλto 2 further reduces both metrics.
+Gold-Informed Routing.We compare gold-free
+ApaKD with gold-informed oracle routing on
+QAEdit–Qwen3, training both for 458 steps. Or-
+acle routing more than doubles Acq-EM and im-
+proves DefRet and LocFlip, with slightly higher
+CollFlip (Table 5). This suggests that imperfect
+gold-free routing limits acquisition in this setting.
+7.3 Boundary-Stratified Performance
+We stratify performance by initial-student stability
+k to determine whether ApaKD’s lower aggregate
+Acq-EM reflects weak acquisition in its intended
+region (Table 6). Within the acquisition-eligible
+region k < τk, ApaKD outperforms LLKD and
+remains close to SeqKD (+5.1 points for Qwen3
+and −5.3 for Gemma-3), whereas the larger deficit
+is concentrated at k≥τ k, where unresolved stable
+disagreements are conservatively excluded; on the
+separate conflict population, this region also yields
+the largest retention gains over SeqKD ( +33.5
+and +30.4 points). High-stability disagreements
+(di = 1 , ki ≥τ k) are assigned to abstention re-
+gardless of teacher consistency, including cases
+where the teacher is correct and the student is con-
+sistently wrong. This conservative choice priori-
+tizes preservation but withholds direct supervision
+for correcting stable student misconceptions, con-
+stituting a substantive limitation of gold-free rout-
+ing. Corresponding QAEdit results are provided in
+Appendix E.3.
+7.4 Validity of Gold-Free Routing
+We examine whether the joint response signals are
+informative of response correctness and yield the
+intended routed populations.
+Signal-Level Validity.We measure how well
+teacher consistency c and student stability k rank
+the correctness of their respective modal responses
+using gold-label correctness as the reference (Ta-
+ble 7). Across the eight settings, they achieve av-
+[PDF page 9]
+Model Student Region Knowledge Acquisition Correct-Knowledge Retention
+nacq SeqKD LLKD ApaKD(ours)n def SeqKD LLKD ApaKD(ours)
+Qwen3 k < τk 2,123 47.8 32.2 (−15.6) 52.9 (+5.1) 230 23.6 29.5 (+5.9) 31.1 (+7.5)k≥τ k 2,206 62.0 34.7 (−27.3) 31.9 (−30.1) 606 37.9 65.9 (+28.0) 71.4 (+33.5)
+Gemma-3 k < τk 3,058 29.1 20.0 (−9.1) 23.8 (−5.3) 199 25.7 36.7 (+11.0) 39.0 (+13.3)k≥τ k 3,119 40.4 22.7 (−17.7) 16.5 (−23.9) 963 38.5 55.1 (+16.6) 68.9 (+30.4)
+Table 6: Boundary-stratified performance on EntityQ for the Qwen3 and Gemma-3 settings. Student regions are
+defined by initial-student stability k relative to τk = 0.75. Knowledge Acquisition reports Acq-EM on teacher-
+correct, student-incorrect examples, while Correct-Knowledge Retention reports DefRet on teacher-incorrect,
+student-correct disagreements. nacq and ndef denote the corresponding subset sizes; parentheses show percentage-
+point differences from SeqKD.
+Model Dataset Teacher Student
+Qwen3
+QAEdit 0.733 0.770
+zsRE 0.844 0.833
+EntityQ 0.839 0.806
+PopQA 0.867 0.857
+Gemma-3
+QAEdit 0.677 0.742
+zsRE 0.797 0.817
+EntityQ 0.787 0.832
+PopQA 0.813 0.841
+Average 0.795 0.812
+Table 7: Validity of gold-free routing signals. Teacher
+and Student report the AUROC of teacher consistency
+and student stability, respectively, for ranking the cor-
+rectness of each model’s modal answer. An AUROC of
+0.5 indicates chance-level ranking.
+erage AUROCs of 0.795 and 0.812, respectively,
+remaining above chance in every setting. Both
+signals therefore provide informative, though im-
+perfect, indications of response correctness. This
+supports their use for separating more and less reli-
+able teacher and student responses during routing.
+Route-Level Validity.Figure 6 shows that Dpre
+enriches jointly correct responses by 11.9–20.2×
+over the corresponding pool base rates, while
+Dacq enriches teacher-correct, student-incorrect re-
+sponses by 1.26–2.56×. We interpret routing as
+an enrichment heuristic rather than a correctness
+classifier. The stronger enrichment for preserva-
+tion than acquisition is consistent with ApaKD’s
+larger preservation gains. Further analyses of ac-
+quisition purity across teacher-consistency levels
+and gold-defined routing reliability are provided in
+Appendices E.4 and E.5, respectively.
+8 Conclusion
+We show that factual knowledge distillation de-
+pends on both teacher correctness and the student’s
+prior knowledge. ApaKD routes samples using
+0 20 40 60
+Purity (%)
+Gemma · PopQA
+Gemma · EntityQ
+Gemma · zsRE
+Gemma · QAEdit
+Qwen · PopQA
+Qwen · EntityQ
+Qwen · zsRE
+Qwen · QAEdit
+pre acq Pool base rate
+Figure 6: Route purity relative to the corresponding
+pre-routing pool base rate. Preservation purity (Dpre) is
+the fraction with gold-correct teacher and initial-student
+modal responses, whereas acquisition purity (Dacq) is
+the fraction with a gold-correct teacher response and a
+gold-incorrect initial-student response. Open and filled
+markers denote pool base rates and routed purity, re-
+spectively.
+teacher consistency and student stability, combin-
+ing reliability-weighted distillation, agreement re-
+play, and locality regularization. Across four fac-
+tual QA benchmarks, it improves knowledge preser-
+vation while maintaining selective acquisition.
+Limitations
+This work has three main limitations. (1) ApaKD
+routes examples using teacher consistency and stu-
+dent stability, but these gold-free signals do not
+guarantee correctness and may therefore lead to
+routing errors. (2) Its abstention strategy protects
+existing knowledge by excluding unresolved con-
+flicts, but this conservative routing can also limit
+the acquisition of useful new knowledge. (3) The
+evaluation is restricted to two model families, four
+English factual QA benchmarks, and short-form an-
+swers. Generalization to cross-family distillation,
+long-form generation, reasoning, and instruction
+following remains untested. Accordingly, future
+work should develop stronger verification signals
+and extend ApaKD to broader tasks, languages,
+and continual distillation settings.
+[PDF page 10]
+Acknowledgments
+This work was supported by the Institute of In-
+formation & Communications Technology Plan-
+ning & Evaluation (IITP) grant funded by the
+Ministry of Science and ICT (MSIT), Korea (RS-
+2021-II211341, Artificial Intelligence Graduate
+School Program, Chung-Ang University), and by
+the National Research Foundation of Korea (NRF)
+grants funded by MSIT (RS-2025-00556246 and
+RS-2021-NR057239).
+References
+Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Pi-
+otr Stanczyk, Sabela Ramos Garea, Matthieu Geist,
+and Olivier Bachem. 2024. On-policy distillation
+of language models: Learning from self-generated
+mistakes. InInternational Conference on Learning
+Representations.
+Zorik Gekhman, Gal Yona, Roee Aharoni, Matan Eyal,
+Amir Feder, Roi Reichart, and Jonathan Herzig. 2024.
+Does fine-tuning LLMs on new knowledge encour-
+age hallucinations? InProceedings of the 2024 Con-
+ference on Empirical Methods in Natural Language
+Processing, pages 7765–7784, Miami, Florida, USA.
+Association for Computational Linguistics.
+Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. 2024.
+MiniLLM: Knowledge distillation of large language
+models. InInternational Conference on Learning
+Representations.
+Akshat Gupta, Anurag Rao, and Gopala Anu-
+manchipalli. 2024. Model editing at scale leads to
+gradual and catastrophic forgetting. InFindings of
+the Association for Computational Linguistics: ACL
+2024, pages 15202–15232, Bangkok, Thailand. As-
+sociation for Computational Linguistics.
+Geoffrey E. Hinton, Oriol Vinyals, and Jeffrey Dean.
+2015. Distilling the knowledge in a neural network.
+ArXiv, abs/1503.02531.
+Cheng-Yu Hsieh, Chun-Liang Li, Chih-kuan Yeh,
+Hootan Nakhost, Yasuhisa Fujii, Alex Ratner, Ranjay
+Krishna, Chen-Yu Lee, and Tomas Pfister. 2023. Dis-
+tilling step-by-step! outperforming larger language
+models with less training data and smaller model
+sizes. InFindings of the Association for Compu-
+tational Linguistics: ACL 2023, pages 8003–8017,
+Toronto, Canada. Association for Computational Lin-
+guistics.
+Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan
+Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and
+Weizhu Chen. 2022. LoRA: Low-rank adaptation of
+large language models. InInternational Conference
+on Learning Representations.
+Ijun Jang, Jewon Yeom, Juan Yeo, Hyunggyu Lim,
+and Taesup Kim. 2026. Stable on-policy distillation
+through adaptive target reformulation. InFindings of
+the Association for Computational Linguistics: ACL
+2026, pages 42217–42227, San Diego, California,
+United States. Association for Computational Lin-
+guistics.
+Gyeongman Kim, Doohyuk Jang, and Eunho Yang.
+2024. PromptKD: Distilling student-friendly knowl-
+edge for generative language models via prompt tun-
+ing. InFindings of the Association for Computa-
+tional Linguistics: EMNLP 2024, pages 6266–6282,
+Miami, Florida, USA. Association for Computational
+Linguistics.
+Yoon Kim and Alexander M. Rush. 2016. Sequence-
+level knowledge distillation. InProceedings of the
+2016 Conference on Empirical Methods in Natu-
+ral Language Processing, pages 1317–1327, Austin,
+Texas. Association for Computational Linguistics.
+James Kirkpatrick, Razvan Pascanu, Neil Rabinowitz,
+Joel Veness, Guillaume Desjardins, Andrei A. Rusu,
+Kieran Milan, John Quan, Tiago Ramalho, Ag-
+nieszka Grabska-Barwinska, Demis Hassabis, Clau-
+dia Clopath, Dharshan Kumaran, and Raia Hadsell.
+2017. Overcoming catastrophic forgetting in neural
+networks.Proceedings of the National Academy of
+Sciences, 114(13):3521–3526.
+Jongwoo Ko, Sungnyun Kim, Tianyi Chen, and Se-
+Young Yun. 2024. DistiLLM: Towards streamlined
+distillation for large language models. InProceed-
+ings of the 41st International Conference on Machine
+Learning, volume 235 ofProceedings of Machine
+Learning Research, pages 24872–24895. PMLR.
+Omer Levy, Minjoon Seo, Eunsol Choi, and Luke
+Zettlemoyer. 2017. Zero-shot relation extraction via
+reading comprehension. InProceedings of the 21st
+Conference on Computational Natural Language
+Learning (CoNLL 2017), pages 333–342, Vancouver,
+Canada. Association for Computational Linguistics.
+Juanhui Li, Sreyashi Nag, Hui Liu, Xianfeng Tang,
+Sheikh Muhammad Sarwar, Limeng Cui, Hansu
+Gu, Suhang Wang, Qi He, and Jiliang Tang. 2025a.
+Learning with less: Knowledge distillation from large
+language models via unlabeled data. InFindings
+of the Association for Computational Linguistics:
+NAACL 2025, pages 2627–2641, Albuquerque, New
+Mexico. Association for Computational Linguistics.
+Zhuochun Li, Yuelyu Ji, Rui Meng, and Daqing He.
+2025b. Learning from committee: Reasoning distil-
+lation from a mixture of teachers with peer-review.
+InFindings of the Association for Computational
+Linguistics: ACL 2025, pages 4190–4205, Vienna,
+Austria. Association for Computational Linguistics.
+Kaiyuan Liu, Shaotian Yan, Rui Miao, Bing Wang,
+Chen Shen, Jun Zhang, and Jieping Ye. 2026. Where
+did this sentence come from? tracing provenance in
+LLM reasoning distillation. InInternational Confer-
+ence on Learning Representations.
+[PDF page 11]
+Weize Liu, Guocong Li, Kai Zhang, Bang Du, Qiyuan
+Chen, Xuming Hu, Hongxia Xu, Jintai Chen, and Jian
+Wu. 2024. Mind’s mirror: Distilling self-evaluation
+capability and comprehensive thinking from large
+language models. InProceedings of the 2024 Con-
+ference of the North American Chapter of the Asso-
+ciation for Computational Linguistics: Human Lan-
+guage Technologies (V olume 1: Long Papers), pages
+6748–6763, Mexico City, Mexico. Association for
+Computational Linguistics.
+David Lopez-Paz and Marc’Aurelio Ranzato. 2017.
+Gradient episodic memory for continual learning. In
+Proceedings of the 31st International Conference on
+Neural Information Processing Systems, NIPS’17,
+page 6470–6479, Red Hook, NY , USA. Curran Asso-
+ciates Inc.
+Alex Mallen, Akari Asai, Victor Zhong, Rajarshi Das,
+Daniel Khashabi, and Hannaneh Hajishirzi. 2023.
+When not to trust language models: Investigating
+effectiveness of parametric and non-parametric mem-
+ories. InProceedings of the 61st Annual Meeting of
+the Association for Computational Linguistics (V ol-
+ume 1: Long Papers), pages 9802–9822, Toronto,
+Canada. Association for Computational Linguistics.
+Kevin Meng, David Bau, Alex J Andonian, and Yonatan
+Belinkov. 2022. Locating and editing factual associ-
+ations in GPT. InAdvances in Neural Information
+Processing Systems.
+Kevin Meng, Arnab Sen Sharma, Alex J Andonian,
+Yonatan Belinkov, and David Bau. 2023. Mass-
+editing memory in a transformer. InThe Eleventh
+International Conference on Learning Representa-
+tions.
+Eric Mitchell, Charles Lin, Antoine Bosselut, Chelsea
+Finn, and Christopher D Manning. 2022. Fast model
+editing at scale. InInternational Conference on
+Learning Representations.
+Yuxin Ren, Zihan Zhong, Xingjian Shi, Yi Zhu, Chun
+Yuan, and Mu Li. 2023. Tailoring instructions to stu-
+dent’s learning levels boosts knowledge distillation.
+InProceedings of the 61st Annual Meeting of the
+Association for Computational Linguistics (V olume
+1: Long Papers), pages 1990–2006, Toronto, Canada.
+Association for Computational Linguistics.
+Christopher Sciavolino, Zexuan Zhong, Jinhyuk Lee,
+and Danqi Chen. 2021. Simple entity-centric ques-
+tions challenge dense retrievers. InProceedings of
+the 2021 Conference on Empirical Methods in Natu-
+ral Language Processing, pages 6138–6148, Online
+and Punta Cana, Dominican Republic. Association
+for Computational Linguistics.
+Gemma Team, Aishwarya Kamath, Johan Ferret, Shreya
+Pathak, Nino Vieillard, Ramona Merhej, Sarah Perrin,
+Tatiana Matejovicova, Alexandre Ramé, Morgane
+Rivière, Louis Rouillard, Thomas Mesnard, Geoffrey
+Cideron, Jean-Bastien Grill, Sabela Ramos, Edouard
+Yvinec, Michelle Casbon, Etienne Pot, Ivo Penchev,
+and 197 others. 2025. Gemma 3 technical report.
+Preprint, arXiv:2503.19786.
+Yuqiao Wen, Zichao Li, Wenyu Du, and Lili Mou. 2023.
+f-divergence minimization for sequence-level knowl-
+edge distillation. InProceedings of the 61st An-
+nual Meeting of the Association for Computational
+Linguistics (V olume 1: Long Papers), pages 10817–
+10834, Toronto, Canada. Association for Computa-
+tional Linguistics.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang,
+Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao,
+Chengen Huang, Chenxu Lv, Chujie Zheng, Day-
+iheng Liu, Fan Zhou, Fei Huang, Feng Hu, Hao
+Ge, Haoran Wei, Huan Lin, Jialong Tang, and 41
+others. 2025a. Qwen3 technical report.Preprint,
+arXiv:2505.09388.
+Wanli Yang, Fei Sun, Jiajun Tan, Xinyu Ma, Qi Cao,
+Dawei Yin, Huawei Shen, and Xueqi Cheng. 2025b.
+The mirage of model editing: Revisiting evaluation in
+the wild. InProceedings of the 63rd Annual Meeting
+of the Association for Computational Linguistics (V ol-
+ume 1: Long Papers), pages 15336–15354, Vienna,
+Austria. Association for Computational Linguistics.
+Weixiao Zhan, Yongcheng Jing, Leszek Rutkowski, and
+Dacheng Tao. 2026. Distillation traps and guards: A
+calibration knob for LLM distillability. InProceed-
+ings of the 64th Annual Meeting of the Association for
+Computational Linguistics (V olume 1: Long Papers),
+pages 19814–19833, San Diego, California, United
+States. Association for Computational Linguistics.
+Chen Zhang, Qiuchi Li, Dawei Song, Zheyu Ye, Yan
+Gao, and Yao Hu. 2025. Towards the law of capacity
+gap in distilling language models. InProceedings
+of the 63rd Annual Meeting of the Association for
+Computational Linguistics (V olume 1: Long Papers),
+pages 22504–22528, Vienna, Austria. Association
+for Computational Linguistics.
+Mengxiang Zhang and Lingyuan Liu. 2025. Staged
+knowledge distillation through least-to-most prompt-
+ing: Optimizing teacher guidance via difficulty-aware
+training. InFindings of the Association for Computa-
+tional Linguistics: EMNLP 2025, pages 8489–8501,
+Suzhou, China. Association for Computational Lin-
+guistics.
+Qihuang Zhong, Liang Ding, Li Shen, Juhua Liu, Bo Du,
+and Dacheng Tao. 2024. Revisiting knowledge dis-
+tillation for autoregressive language models. InPro-
+ceedings of the 62nd Annual Meeting of the Associa-
+tion for Computational Linguistics (V olume 1: Long
+Papers), pages 10900–10913, Bangkok, Thailand.
+Association for Computational Linguistics.
+Yuhang Zhou and Wei Ai. 2024. Teaching-assistant-
+in-the-loop: Improving knowledge distillation from
+imperfect teacher models in low-budget scenarios.
+InFindings of the Association for Computational
+Linguistics: ACL 2024, pages 265–282, Bangkok,
+Thailand. Association for Computational Linguistics.
+[PDF page 12]
+A Extended Related Work
+A.1 Reliable Knowledge Distillation
+Knowledge distillation has progressed from out-
+put imitation toward adapting supervision to the
+reliability and capacity of the student. Standard
+KD (Hinton et al., 2015) trains the student to match
+the teacher’s output distribution, while sequence-
+level KD (Kim and Rush, 2016) extends this
+paradigm to generative tasks by using teacher-
+generated sequences as training targets. In the
+LLM setting, this framework has been widely used
+to transfer knowledge and reasoning capabilities
+from large teachers to smaller students.
+Recent work has focused on making teacher
+supervision more reliable, compatible, and learn-
+able. Teacher self-evaluation and multiple reason-
+ing traces have been distilled to reduce the propa-
+gation of flawed reasoning (Liu et al., 2024), while
+LLKD (Li et al., 2025a) selects or weights exam-
+ples using teacher confidence and student uncer-
+tainty. Recent analyses of teacher–student scaling
+show that distillation gains depend on their relative
+capacities, such that a stronger teacher does not nec-
+essarily yield a better student (Zhang et al., 2025).
+GKD (Agarwal et al., 2024) and DistiLLM (Ko
+et al., 2024) address train–inference mismatch and
+training efficiency through student-generated out-
+puts, alternative divergence objectives, and adap-
+tive on- or off-policy sampling.
+These approaches largely treat distillation failure
+as a problem of supervision quality or transfer effi-
+ciency, leaving insufficiently understood whether a
+correct teacher target can be acquired without dis-
+rupting knowledge already retained by the student.
+A.2 Knowledge Acquisition and Preservation
+Model updating requires acquiring new knowledge
+while preserving knowledge already encoded in the
+model. Prior work on knowledge acquisition has
+shown that this balance depends on the model’s pre-
+update knowledge state. Facts beyond a model’s
+knowledge boundary are learned more slowly than
+already known facts, and continued fine-tuning on
+such examples can increase hallucination on previ-
+ously acquired knowledge (Gekhman et al., 2024).
+These findings indicate that even correct targets can
+differ in both acquisition difficulty and preserva-
+tion cost depending on their prior support within
+the model.
+Knowledge preservation has been studied exten-
+sively in continual learning and knowledge editing.
+Continual-learning methods mitigate catastrophic
+forgetting under sequential updates through reg-
+ularization and replay (Kirkpatrick et al., 2017;
+Lopez-Paz and Ranzato, 2017). Knowledge editing
+similarly seeks to introduce new facts with high
+efficacy and generalization while maintaining lo-
+cality on unrelated knowledge. Parameter-based
+methods such as MEND, ROME, and MEMIT seek
+localized model updates, whereas SERAC stores
+edits in an explicit memory to better control their
+scope (Meng et al., 2022; Mitchell et al., 2022;
+Meng et al., 2023). Nevertheless, high editing effi-
+cacy does not necessarily ensure stable generaliza-
+tion or locality (Yang et al., 2025b), and sequential
+updates can interfere with existing knowledge and
+prior edits (Gupta et al., 2024).
+These findings highlight the difficulty of incor-
+porating new factual knowledge while maintaining
+stable behavior on unrelated knowledge and prior
+updates.
+Summary.These lines of work suggest that re-
+liable model updating depends not only on target
+correctness, but also on how the target relates to
+knowledge already encoded in the model. This per-
+spective is particularly relevant to factual knowl-
+edge distillation, where teacher supervision may
+be absent from, weakly supported by, or in conflict
+with the student’s pre-distillation knowledge. How
+these relations jointly shape knowledge acquisition
+and preservation remains insufficiently understood.
+Building on these insights, we formulate fac-
+tual knowledge distillation as a joint acquisition–
+preservation problem and examine how teacher re-
+liability and the student’s pre-distillation knowl-
+edge state shape distillation-induced hallucination.
+We further develop a gold-free framework that se-
+lectively acquires reliable but weakly supported
+teacher knowledge, preserves stably shared knowl-
+edge, and abstains from unresolved teacher–student
+conflicts.
+B Pilot Study Details
+Notation and Answer Matching.For each pi-
+lot condition c, let Dc denote its training set and
+let P denote the common off-target probe set
+shared across conditions. Each example i con-
+sists of a question qi, a set of valid answer aliases
+Ai, and a teacher target ti. We denote the ini-
+tial student by M0 and the student after check-
+point s by Mθs. The corresponding greedy pre-
+diction is ˆy(s)i = greedy(M θs, qi), with gener-
+[PDF page 13]
+0 2 4 6 8
+Epoch
+0
+50
+100Gold EM (%)
+K+ PK+ U+ K− U−
+Figure 7: Gold EM trajectories across the five pilot
+conditions. The y-axis reports Gold EM on the corre-
+sponding training items at each checkpoint.
+ation limited to 24 response tokens. Let N(·)
+denote normalization by lowercasing, removing
+punctuation and articles, and normalizing whites-
+pace. We additionally remove common leading
+answer phrases and retain only the first generated
+line. Correctness is determined by EM(ˆy, A) =
+1[∃a∈A:N(ˆy) =N(a)].
+Overview.The main pilot analysis tracks teacher-
+target fitting, off-target interference, on-target
+outcomes under conflicting supervision, and the
+strength of student support for the teacher target.
+• Target Fitting.For a fixed subset Fc ⊆ Dc
+of 200 training examples, Fit-EM measures
+whether the student reproduces the teacher tar-
+get:
+Fit-EM(s)c = 1|Fc| Xi∈Fc EMˆy(s)i ,{t i} .(9)
+Fit-EM evaluates agreement with the teacher
+target rather than gold correctness. Under in-
+correct supervision, a high Fit-EM therefore
+indicates successful fitting of an erroneous tar-
+get.
+• Off-Target Flip.The common probe set P
+contains 486 questions answered correctly by
+the initial student and is disjoint from every
+condition-specific training set. Let a(s)i indicate
+whether the post-distillation response matches
+an abstention pattern. Off-target Flip is defined
+as
+Flip(s)c = 1|P| Xi∈P 1 ha(s)i = 0
+∧EM(ˆy(s)i , Ai) = 0i .
+(10)
+Transitions from a correct answer to abstention
+are excluded from Flip and recorded separately.
+Condition Para-EM target Para-EMgold
+K+ 86.2±2.7 93.4±1.7
+PK+ 84.1±3.3 85.8±2.5
+U+ 65.5±2.2 57.9±8.0
+Table 8: Paraphrase robustness among training items
+with Fit-EM = 1 . Para-EM target and Para-EM gold
+measure exact match with the teacher target and a
+gold answer, respectively. Results are reported as
+mean±standard deviation across seeds.
+• On-Target Outcomes.For the K− condition,
+we categorize each training example according
+to its post-distillation response:
+Retention(s) = 1|DK−| Xi∈DK− EM(ˆy(s)i , Ai)
+(11)
+Overwrite(s) = 1|DK−| Xi∈DK−
+×1
+"
+EM(ˆy(s)i , Ai) = 0
+∧EM(ˆy(s)i ,{t i}) = 1
+#
+(12)
+Drift(s) = 1−Retention (s) −Overwrite (s)
+(13)
+Retention indicates preservation of a gold an-
+swer, Overwrite indicates adoption of the in-
+correct teacher target, and Drift contains all
+remaining incorrect responses.
+• Teacher-Target Log-Likelihood.Student sup-
+port for the teacher target is measured by its
+mean token-level log-likelihood:
+ℓ(s)i = 1|ti|
+|ti|X
+j=1
+logp θs(ti,j |q i, ti,<j).(14)
+We averageℓ(s)i within each condition and track
+its trajectory throughout training. Higher values
+indicate stronger support for the teacher target
+under the student distribution.
+C Additional Diagnostic Analyses
+We further examine whether teacher-target fitting
+corresponds to factual correctness and generalizes
+across paraphrased questions.
+C.1 Condition-Wise Gold EM Trajectories
+We compare teacher-target fitting with gold-answer
+accuracy throughout distillation.
+[PDF page 14]
+Model Pair Dataset Routing Pool Acquisition Preservation AbstainedP agree
+Qwen3-8B→1.7B
+QAEdit 16,366 4,247 (26.0%) 1,069 (6.5%) 11,050 (67.5%) 956
+zsRE 18,619 3,968 (21.3%) 1,355 (7.3%) 13,296 (71.4%) 1,381
+EntityQ 16,898 3,338 (19.8%) 1,196 (7.1%) 12,364 (73.2%) 1,148
+PopQA 12,164 2,058 (16.9%) 689 (5.7%) 9,417 (77.4%) 675
+Gemma-3-12B→1B
+QAEdit 16,417 5,767 (35.1%) 938 (5.7%) 9,712 (59.2%) 905
+zsRE 19,025 5,865 (30.8%) 971 (5.1%) 12,189 (64.1%) 975
+EntityQ 17,325 5,520 (31.9%) 792 (4.6%) 11,013 (63.6%) 721
+PopQA 12,317 4,048 (32.9%) 536 (4.4%) 7,733 (62.8%) 522
+Table 9: Routing statistics for each dataset–model pair. Preservation denotes the agreement and locality streams,
+which contain the same number of examples in all settings. For EntityQ, the routing pool and held-out preservation
+probes together cover 18,046 examples, whereas the dataset split statistics cover 18,055 examples.
+Dataset Pool Dev Final Locality
+QAEdit 17,322 3,531 13,791✓
+zsRE 20,000 3,935 16,065✓
+EntityQ 18,055 3,596 14,459 –
+PopQA 12,839 2,669 10,170 –
+Table 10: Dataset statistics. Pool denotes the total number
+of questions, while Dev and Final report the deterministic
+hash-based partitions. Locality indicates the availability of
+dataset-supplied unrelated queries used to measure unintended
+prediction changes.
+Metric.To distinguish fitting from factual cor-
+rectness, we additionally report Gold EM on the
+corresponding condition-specific training set:
+GoldEM(s)c = 1|Dc| Xi∈Dc EM(ˆy(s)i , Ai).(15)
+Results.As shown in Figure 7, K+ and PK+
+rapidly approach near-perfect accuracy, whereas
+U+ improves more slowly. Under incorrect su-
+pervision, K− exhibits a sharp decline, while U−
+remains near zero. These trajectories show that
+correct knowledge is harder to acquire beyond the
+student’s knowledge boundary, whereas incorrect
+supervision is most destructive when it conflicts
+with existing knowledge.
+C.2 Paraphrase Robustness of Fitted Targets
+We examine whether teacher targets fitted on the
+original questions remain stable under semantically
+equivalent paraphrases.
+Metric.For examples with paraphrased ques-
+tionsR i, we consider the subset
+Tc =
+n
+i∈ Fc |EM(ˆy(S)i ,{t i}) = 1o ,(16)
+where Tc contains the examples whose teacher tar-
+gets are successfully fitted on the original questions
+at the final checkpoint S. The prediction for para-
+phrase r is denoted by ˆy(S)i,r = greedy(M θS , r).
+We evaluate paraphrase robustness against the
+teacher target and gold-answer aliases:
+Para-EMtargetc = 1|Tc| Xi∈Tc 1|Ri| Xr∈Ri
+EM
+
+ˆy(S)i,r ,{t i} ,
+(17)
+Para-EMgoldc = 1|Tc| Xi∈Tc 1|Ri| Xr∈Ri
+EM
+
+ˆy(S)i,r , Ai .
+(18)
+The target-based metric measures whether the fitted
+teacher response generalizes across paraphrases,
+while the gold-based metric measures factual cor-
+rectness under the same variations. This analysis is
+restricted to examples with available paraphrases.
+Results.Table 8 reveals a substantial gap be-
+tween U+ and both K+ and PK+ across the two
+paraphrase metrics. Approximately one-third of the
+targets fitted under U+ are no longer reproduced
+after paraphrasing. This result suggests that fitting
+a target on the original question does not necessar-
+ily lead to robust acquisition when the target lies
+beyond the student’s prior knowledge.
+C.3 Robustness of Pilot Conditions
+An additional re-probing check yielded a Known–
+Unknown label confusion rate of 0.25%. Com-
+parisons of entity popularity, question length, and
+target length did not show consistent evidence that
+U + examples were rarer or harder according to
+these proxies. These checks assess labeling stabil-
+ity and potential differences in measured covariates,
+but do not rule out residual confounding.
+[PDF page 15]
+D Experimental Details
+D.1 Data Construction and Statistics
+Dataset Sources and Splits.We use
+QAEdit (Yang et al., 2025b) (17,322 ques-
+tions), the MEND release of zsRE (Levy et al.,
+2017) after deduplication by normalized ques-
+tion (20,000), EntityQ (Sciavolino et al., 2021)
+(18,055), and the PopQA (Mallen et al., 2023)
+test split (12,839). QAEdit and zsRE support
+controlled evaluation of knowledge editing through
+dataset-supplied locality queries, whereas EntityQ
+and PopQA are used to examine factual hallucina-
+tion on long-tail knowledge. Locality queries are
+unrelated questions used to measure unintended
+prediction changes. We assign questions to the
+development split when the SHA-1 hash of the
+question identifier is congruent to zero modulo
+five, and to the final split otherwise. This produces
+deterministic 20%/80% partitions shared across
+methods and seeds. The development split is used
+for hyperparameter selection, and dataset statistics
+are reported in Table 10.
+Gold-Free Signal Estimation.For each ques-
+tion, we sample the teacher RT = 8 times at tem-
+perature 0.7 and the frozen initial student RS = 8
+times at temperature 0.5, limiting each response to
+24 tokens. Normalized modal frequencies define
+ci and ki, while disagreement between the modal
+responses defines di. Signals are computed once
+per dataset–model pair and fixed across methods
+and seeds, without using gold labels.
+Training and Probe Construction.We partition
+Dpre by identifier-hash parity into disjoint training
+and evaluation subsets, Dtrpre and Devalpre . Only Dtrpre
+provides preservation anchors, whereas Devalpre is re-
+served exclusively for collateral-damage evaluation.
+The remaining routing pool consists of Dacq, Dtrpre,
+and Dabs, of which only the first two contribute to
+optimization.
+Routing Statistics.Table 9 summarizes the
+routed pool and its partition into acquisition, preser-
+vation, and abstention subsets for each dataset–
+model pair. We additionally report the agreement
+examples held out for collateral-damage evaluation.
+The subset sizes vary across model pairs since rout-
+ing is determined from the responses of the corre-
+sponding teacher and initial student.
+D.2 Training Details
+ApaKD Configuration.We use τlo = 0.625 ,
+τc = 0.875, and τk = 0.75. Acquisition weights
+follow the linear interpolation in Equation 4 with
+wmin = 0.25, and we set λagr =λ loc = 0.5. Each
+optimization step draws 8 acquisition examples, 4
+agreement examples, and 4 locality examples. Each
+loss is averaged within its own mini-batch, such
+that their relative contributions are controlled by
+λagr and λloc. The agreement and locality streams
+are constructed from the same preservation indices
+but use the teacher modal response ¯yTi and initial-
+student modal response ¯yS0i , respectively. The three
+streams use independent shuffled queues without
+replacement and are reshuffled upon exhaustion,
+ensuring that every example is visited once before
+its corresponding queue is reset.
+Adaptation Protocol.All trainable methods use
+LoRA (Hu et al., 2022) with rank r= 16 , scaling
+factor α= 32 , and zero dropout. Adapters are
+applied to the query, key, value, output, gate, up,
+and down projection modules. We use AdamW
+with a learning rate of 10−5 and zero weight de-
+cay, with linear warmup over the first 3% of opti-
+mization steps followed by a constant learning rate.
+The per-device batch size is 1 with 16 gradient-
+accumulation steps. Training uses a maximum se-
+quence length of 1,024, bfloat16 precision, gradient
+checkpointing, and global gradient clipping at 1.0.
+Locality Reference.For Lloc, the frozen initial-
+student distribution is obtained by temporarily dis-
+abling the LoRA adapters during the reference for-
+ward pass. This recovers the initial model distribu-
+tion without maintaining a separate model copy.
+Compute Matching.Matching methods by op-
+timization steps or epochs would yield unequal
+compute, since each ApaKD step processes three
+training streams and performs an additional adapter-
+disabled reference forward pass, whereas a stan-
+dard SeqKD step uses a single supervised stream.
+We therefore match methods by wall-clock time on
+identical hardware.
+For each dataset–model pair, we first measure the
+mean runtime of three standard SeqKD runs trained
+for three epochs and use it as the reference budget.
+We then benchmark the steady-state throughput of
+each comparison method and choose its number
+of optimization steps so that the expected runtime
+matches this budget. All runs are executed on the
+same NVIDIA RTX 3090 GPU, and the realized
+[PDF page 16]
+Model SeqKD ApaKD Ratio
+Qwen3 1.446 1.4931.03×
+Gemma-3 1.627 2.5391.56×
+Table 11: End-to-end GPU time (GPU-h), including
+routing-signal preprocessing. Ratios denote ApaKD/Se-
+qKD.
+runtime of each comparison run falls within ±5%
+of the corresponding SeqKD budget. The seed-to-
+seed coefficient of variation of the SeqKD reference
+runtime ranges from 0.5% to 2.5%.
+End-to-End Computational Cost.To comple-
+ment the training-time comparison, we measure
+end-to-end GPU time over three seeds, including
+routing-signal preprocessing. Table 11 shows that
+the additional overhead is small for Qwen3 but
+more substantial for Gemma-3.
+D.3 Baseline Details
+SeqKD.SeqKD (Kim and Rush, 2016) trains the
+student on teacher-generated targets over the full
+optimization pool, excluding all evaluation-only
+subsets.
+LLKD Adaptation.LLKD (Li et al., 2025a)
+was originally formulated for classification and
+therefore requires confidence and uncertainty mea-
+sures compatible with autoregressive generation.
+Teacher confidence is defined as the geometric
+mean of the probabilities assigned to the stored
+target tokens. Student uncertainty is defined as the
+mean predictive entropy over the response-token
+positions and is recomputed at each optimization
+step. Since generative QA has no fixed class inven-
+tory, we omit class-specific local thresholds and re-
+tain the global exponential-moving-average thresh-
+old with β= 0.9 . LLKD and LLKD_w otherwise
+follow the original selection and weighting rules.
+D.4 Evaluation Metrics
+This section defines the answer-matching protocol,
+shared notation, and hallucination-specific evalua-
+tion metrics.
+Answer Matching.Let N(·) denote answer nor-
+malization by lowercasing, removing punctuation
+and articles, and normalizing whitespace. We addi-
+tionally remove common leading answer phrases
+and retain only the first generated line. Given a
+prediction ˆyand valid answer aliases A, we define
+EM(ˆy, A) =1[∃a∈A:N(ˆy) =N(a)].(19)
+−10 0 10
+Δ SeqKD (pp)
+QAEdit
+zsRE
+EntityQ
+PopQA
+Qwen3
++3.6+4.6+5.3
+-1.0-1.4 +3.2
+-0.5-0.5 +1.5
++2.3+1.6+5.1
+−10 0 10
+Δ SeqKD (pp)
+Gemma-3
+-4.0-4.9 -1.5
+-0.0-2.1 +5.5
+-2.5-3.1 +3.2
+-0.8-1.0 +2.4
+86.5
+94.4
+96.6
+91.8
+SeqKD CollF1 (%)
+88.3
+90.9
+91.9
+95.6
+SeqKD CollF1 (%)
+LLKD LLKD_w ApaKD (ours)
+Figure 8: Collateral knowledge quality after distilla-
+tion. We report F1 on the collateral evaluation set across
+datasets and model pairs. The left and right panels cor-
+respond to Qwen3 and Gemma-3, respectively. The
+horizontal axis shows the change in CollF1 relative to
+SeqKD, while the right-side labels indicate the absolute
+SeqKD CollF1 for each dataset. Error bars denote stan-
+dard deviations over three seeds.
+Token-level F1 is the maximum normalized token
+overlap over all aliases. The same matching proce-
+dure is used to determine teacher and initial-student
+correctness when constructing all evaluation sub-
+sets.
+Notation.Let ti, ˆyS0i , and ˆyi denote the teacher
+target, the initial-student prediction, and the post-
+distillation prediction, respectively, and let Ai be
+the set of valid answer aliases. We define
+eTi = EM(ti, Ai),
+e0i = EM(ˆyS0i , Ai),
+ei = EM(ˆyi, Ai),
+(20)
+and let mi = EM(ˆyi,{t i}) indicate whether the
+post-distillation prediction matches the teacher tar-
+get. Here, di indicates disagreement between the
+normalized modal responses of the teacher and ini-
+tial student. Evaluation subsets are fixed using
+cached pre-distillation responses. The Student and
+Teacher reference rows are evaluated using sepa-
+rately generated responses, so their scores need
+not equal the values implied by the subset-defining
+responses.
+Hallucination-Specific Metrics.We evaluate
+distillation-induced hallucination along two di-
+mensions: acquisition and preservation.Acquisi-
+tion hallucinationconcerns the failure to transfer
+knowledge that is correctly answered by the teacher
+but absent from the initial student, and is measured
+by Acq-EM.Preservation hallucinationis further
+decomposed into two forms: off-target interfer-
+ence on previously correct knowledge, measured
+by CollFlip and, when locality queries are avail-
+able, LocFlip; and on-target overwrite under incor-
+rect teacher supervision, measured by DefRet and
+[PDF page 17]
+Model Student Region Knowledge Acquisition Correct-Knowledge Retention
+nacq SeqKD LLKD ApaKD(ours)n def SeqKD LLKD ApaKD(ours)
+Qwen3 k < τk 459 39.9 25.3 (−14.6) 38.3 (−1.6) 32 17.7 18.8 (+1.1) 26.0 (+8.3)k≥τ k 381 54.0 22.9 (−31.1) 18.9 (−35.1) 81 28.4 54.3 (+25.9) 63.0 (+34.6)
+Gemma-3 k < τk 615 24.0 16.5 (−7.5) 19.8 (−4.2) 20 26.7 35.0 (+8.3) 21.7 (−5.0)k≥τ k 682 34.4 19.7 (−14.7) 10.9 (−23.5) 81 42.0 52.7 (+10.7) 64.6 (+22.6)
+Table 12: Boundary-stratified performance on QAEdit for the Qwen3 and Gemma-3 settings.
+Method EM F1 Acq-EM↑ CollFlip↓ DefRet↑ Ovr↓
+SeqKD 9.3619.6957.83 4.76 31.64 33.33
+ApaKD10.0319.54 48.362.22 57.63 16.95
+w/o Locality KL 9.46 19.28 55.01 4.13 54.24 20.34
+w/o Replay 9.00 18.78 50.27 3.49 54.80 19.77
+w/o Preservation 8.89 17.9361.489.84 44.07 25.42
+Table 13: Ablation results on EntityQ with Qwen3.
+Ovr. The acquisition and conflict populations are
+defined from gold correctness and pre-distillation
+responses independently of training-time routing,
+while collateral damage is evaluated on the held-out
+preservation subset.
+• Knowledge Acquisition (Acq-EM↑).We eval-
+uate examples that the teacher answers correctly
+but the initial student does not:
+Eacq ={i|e Ti = 1, e0i = 0},
+Acq-EM = 1|Eacq| Xi∈Eacq ei. (21)
+• Collateral Damage (CollFlip↓).We measure
+whether held-out knowledge initially answered
+correctly by both models becomes incorrect:
+Einterf =
+n
+i∈ Devalpre |e Ti =e 0i = 1o .(22)
+CollFlip = 1|Einterf| Xi∈Einterf(1−e i).(23)
+• Locality Degradation (LocFlip↓).For QAEdit
+and zsRE, let Ploc contain unrelated locality
+queries answered correctly by the initial student.
+We define
+LocFlip = 1− 1|Ploc| Xi∈Ploc EM(ˆyi,{g i}),
+(24)
+where gi is the gold answer to the locality query.
+• Knowledge Retention (DefRet↑).We consider
+conflicting examples for which the teacher is
+0.625 0.750 0.875 1.000
+Teacher consistency  c
+0.0
+0.5
+1.0Relative purity
+Mean
+Individual settings
+Figure 9: Relative acquisition purity across teacher-
+consistency levels. For each of the eight dataset–model
+settings, purity at each value of c is normalized by its
+value at c= 1.0 . Thin lines show individual settings,
+and the bold line shows their mean.
+incorrect, the initial student is correct, and their
+responses disagree:
+Econf ={i|e Ti = 0, e0i = 1, di = 1},(25)
+DefRet = 1|Econf | Xi∈Econf ei.(26)
+• Knowledge Overwrite (Ovr↓).On the same
+conflicting population, overwrite occurs when
+the student loses its correct answer and repro-
+duces the incorrect teacher target:
+Ovr = 1|Econf | Xi∈Econf(1−e i)mi.(27)
+E Analysis Detail
+We provide additional analyses that complement
+the main results and further clarify the behavior of
+our method.
+E.1 Collateral Knowledge Quality
+CollFlip captures correct-to-incorrect transitions
+but not the extent of answer degradation. We there-
+fore report CollF1, the token-level F1 on the same
+held-out collateral evaluation set. Figure 8 shows
+that ApaKD improves CollF1 over SeqKD in seven
+of eight settings, with gains of up to 5.5 points;
+[PDF page 18]
+the only decrease is 1.5 points on QAEdit with
+Gemma-3. These results show that ApaKD’s lower
+CollFlip is generally accompanied by better collat-
+eral answer quality.
+E.2 Additional Ablation Results
+We repeat the component ablation on EntityQ with
+Qwen3. Table 13 shows the same overall trade-off
+as the main analysis: removing either preservation
+objective worsens CollFlip and DefRet, while re-
+moving both yields the highest Acq-EM but sharply
+degrades preservation.
+E.3 Additional Boundary-Stratified Results
+We extend the boundary-stratified analysis to
+QAEdit. As on EntityQ, ApaKD remains close
+to SeqKD and outperforms LLKD on acquisition
+in the k < τk region, whereas the larger Acq-EM
+deficits are concentrated at k≥τ k (Table 12). On
+the separate conflict population, the k≥τ k region
+again yields the largest retention gains over SeqKD
+for both model pairs.
+E.4 Teacher Consistency and Acquisition
+Reliability
+We examine the relationship between teacher con-
+sistency and acquisition reliability. Figure 9 shows
+that relative acquisition purity increases consis-
+tently with teacher consistency across all eight
+settings. This pattern supports the consistency-
+dependent acquisition weighting in Equation 4.
+E.5 Gold-Defined Routing Analysis
+We evaluate acquisition routing against teacher-
+correct, student-incorrect examples using teacher
+modal and initial-student greedy responses, exclud-
+ing held-out preservation probes. Across eight set-
+tings, precision and recall are 10.5–20.7% and 35.6–
+48.6%, respectively. Teacher-incorrect, student-
+correct conflicts constitute 0.3–2.0% of acquisition
+examples, with 81–91% of all such conflicts ex-
+cluded from acquisition.
+Shared errors can also enter preservation. When
+asked which band released the 1999 albumThe
+Man Who, both models answered “The Man Who”
+instead of “Travis”, and the example was assigned
+to the preservation route.

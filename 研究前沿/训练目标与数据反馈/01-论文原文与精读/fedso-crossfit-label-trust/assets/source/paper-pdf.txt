@@ -1,0 +1,2314 @@
+[PDF page 1]
+A Second Opinion for Every Label:
+Federated Learning under Client-Specific Label Noise
+Jiankang Peng1∗ Bixiao Zeng1∗† Yiqiang Chen1† Xiaoke Deng1
+Hanlin Gu2 Xu Guo3 Yingwei Zhang1 Yang Gu1
+1Institute of Computing Technology, Chinese Academy of Sciences
+2The Hong Kong University of Science and Technology
+3LILY Research Centre, Nanyang Technological University, Singapore
+Abstract
+In federated learning with noisy labels, clients differ in
+class composition and labeling errors, so the same predic-
+tion and observed label can warrant different trust across
+clients. Existing methods typically assess label reliability
+using models trained on the labels they judge, but these in-
+sample signals can reflect memorization rather than cor-
+rectness. We proposeF ederatedSecondOpinion (FedSO),
+which combines out-of-fold predictions with each client’s
+labeling signature to estimate the posterior probability that
+an observed label is correct. The signature pairs the client’s
+class prior and noise transition matrix to infer trust from
+a prediction by Bayes’ rule. Because the signature scales
+the predictive odds, the prediction source decides what
+this inference does, restoring trust in ambiguous but clean
+labels on out-of-fold predictions while reinforcing mem-
+orized errors on in-sample ones. Cross-fitted federated
+teachers provide these second opinions without training
+on the labels they score. Each client infers frozen trust
+weights through its fitted signature, and a federated stu-
+dent trains on all original labels with these weights. On
+a synthetic noise spectrum from concentrated to dispersed
+flips (CIFAR-10/100, intracranial hemorrhage CT) and on
+real-world noise (CIFAR-10N/100N), FedSO outperforms
+the strongest of fifteen baselines by 2.8 to 6.2 points and
+stays ahead from 10 to 100 clients.
+1. Introduction
+Federated learning (FL) trains a shared model while images
+and labels stay on the clients [23]. Each site annotates its
+own data with nobody to cross-check it, so clients differ not
+only in which classes they hold but also in how they err. One
+∗Equal contribution. †Corresponding authors.
+{pengjiankang26z, zengbixiao, yqchen}@ict.ac.cn
+Both labeled cat
+cat*
+cat
+In-sample teacher
+trained on these labels
+memorizes over-trust
+Out-of-fold teacher
+never trained on 
+these labels
+under-trust
+Infer trust
+label: cat
+FedSO trust
+separated
+Wrong label (cat*)
+Correct label (cat)
+In-sample 36.31%
+Out-of-fold 4.86%
+0 10 20 30 40
+(a) Teacher predicts wrong labels (%)
+Out-of-fold 0.548
+FedSO trust 0.881
+0.0 0.5 1.0
+(b) Mean trust on correct labels
+labelingsignature(πk,Tk)
+Figure 1.Three verdicts on the same labels.Two images that a
+client labeled “cat”, one wrongly (cat*); bar lengths are illustrative
+trust scores in[0,1].Top:a teacher trained on these labels memo-
+rizes them and trusts both (over-trust).Middle, left:used alone, the
+score of a teacher that never trained on them doubts both (under-
+trust).Middle, right:FedSO infers trust from this score through
+the client’s labeling signature, its class prior and transition ma-
+trix, which separates the two.Bottom:(a) share of wrong labels
+the teacher predicts and (b) mean trust on correctly labeled sam-
+ples, over the CIFAR-10 training labels scored by both teachers;
+on CIFAR-100 they are 59.2%vs. 0.6% and 0.32vs. 0.85.
+client keeps confusing a particular pair of classes, while an-
+other slips across many. Under suchclient-specific label
+noise, a model’s confidence does not measure how reliable
+a label is, and the same prediction and observed label can
+deserve very different trust at different clients. An ambigu-
+ous image labeled “cat” is far less convincing from a client
+that often writes dogs as cats than from one that rarely does.
+Turning a prediction into trust thus needs the client’slabel-
+ing signature, its class prior together with its noise transition
+matrix.
+Existing methods for federated noisy-label learning act
+at different levels. Client-level methods reweight or adjust
+1
+arXiv:2611.40390v1  [cs.LG]  30 Nov 2026
+[PDF page 2]
+noisy clients [22, 35, 36], sample-level methods filter or re-
+label examples by their losses and predictions [12, 14, 17],
+and others model client noise with transition matrices [31,
+37] or representation geometry [34]. Their signals all come
+from a model that is trained on the very labels it judges.
+Deep networks eventually memorize wrong labels [1, 39],
+so a confident prediction for the observed class may reflect
+memorization rather than the image (Fig. 1, top). A label-
+ing signature cannot repair such a prediction. Bayes’ rule
+turns a prediction into trust by multiplying its odds with a
+client factor built from the signature, and this factor does not
+know where the odds came from. Wherever it exceeds one,
+it makes memorized wrong labels look even more reliable.
+Scoring each sample with a model trained on other data,
+an out-of-fold model, removes this path, because a model
+never trained on a label cannot have memorized it. Yet its
+score alone is not enough. An out-of-fold prediction is ev-
+idence about the image, not yet a verdict on the client’s la-
+bel. Used directly as trust, it only says how much the im-
+age looks like each class, and it under-trusts hard or am-
+biguous images even when their labels are right (Fig. 1,
+middle). Both failures break the same rule. Bayes’ rule
+turns evidence about the image into trust through the client’s
+signature, and only an out-of-fold prediction is evidence
+about the image alone. Skipping the signature under-trusts
+clean labels, and feeding it in-sample predictions over-
+trusts memorized ones. On CIFAR-100, inferring trust
+through the signature raises student accuracy from 61.41%
+to 68.03% on out-of-fold scores but lowers it from 64.96%
+to 63.30% on in-sample scores (Tab. 2). Whether modeling
+client-specific noise helps thus depends on where the pre-
+diction comes from.
+We proposeFederatedSecondOpinion (FedSO), which
+follows this rule within standard federated training (Fig. 3).
+Each client splits its data into two folds, and two teachers
+are trained with FedAvg, each on one fold of every client,
+so that each scores the other fold. Aggregation lets the
+teachers learn what clients share, the appearance of each
+class, while clients that err in other directions dilute the
+flipping rule of any single one. Each client then fits its la-
+beling signature using these out-of-fold predictions and its
+observed labels, and infers a frozen trust for every sample,
+the posterior probability that its observed label is correct.
+A global student finally trains with FedAvg on all original
+labels weighted by this trust. FedSO keeps every label and
+changes only its weight. Trust judges whether the observed
+label is right without naming a replacement, so it stays use-
+ful under dispersed noise, where the transition matrix gives
+no hint about which other class is true.
+To test this across error patterns, we construct the noise
+spectrum, a synthetic benchmark family in which clients
+range from concentrated pair flips to dispersed symmet-
+ric flips (Fig. 2). On three synthetic benchmarks (CIFAR-
+10/100 and intracranial hemorrhage CT) and two real-
+world ones (CIFAR-10N/100N), FedSO ranks first on every
+dataset and metric, ahead of the strongest of fifteen base-
+lines by 2.8 to 6.2 points and from 10 to 100 clients.
+Contributions.
+•Federated label trust.We estimate for every sample the
+posterior probability that its label is correct, inferred from
+the out-of-fold predictions of cross-fitted federated teach-
+ers through private client labeling signatures, and train the
+student on all original labels without pruning or relabel-
+ing.
+•The prediction source decides what trust inference
+does.We prove that exact trust weighting recovers the
+risk on correctly labeled samples, and show through an
+odds decomposition and controlled ablations why the
+same inference rescues hard clean labels on out-of-fold
+predictions and reinforces memorized errors on in-sample
+ones.
+•The noise spectrum.We design a synthetic benchmark
+from concentrated to dispersed client-specific flips and
+evaluate FedSO on five synthetic and real-world bench-
+marks, with diagnostics that trace label trust to student
+memorization.
+2. Related work
+Learning with noisy labels.Robust losses bound the influ-
+ence of any single label [32, 40, 42]. Sample selection keeps
+small-loss examples, often with two networks [8, 11, 16].
+Loss correction models the noise with a transition ma-
+trix [24, 26]. Reweighting assigns each sample an impor-
+tance, either from a density ratio [21] or by meta-learning
+with clean validation supervision [28, 30]. Memoriza-
+tion of wrong labels sets in after an early phase of fitting
+clean ones [1, 20]. Cross-validation methods for central-
+ized training score each label with held-out predictions, es-
+timate noise statistics, and prune or relabel the samples they
+flag [2, 25]. Self-supervised pretraining further makes train-
+ing under label noise more robust [6, 41].
+Federated learning with noisy labels.Client-level meth-
+ods identify noisy clients and treat them differently [22,
+35, 36]. Sample-level methods select or relabel examples
+from the losses and predictions of local and global mod-
+els [12, 14, 17]. Correction-based methods estimate transi-
+tion matrices [31, 37], and FedRG [34] detects noisy labels
+from the geometry of a self-supervised representation that
+keeps training on the labels, with a personalized transition
+matrix per client. Two-stage pipelines first pretrain without
+labels and then fine-tune robustly [34, 38]. Benchmarks for
+the area vary noise rates across clients and generate each
+client’s noise within its local classes [19]. Our noise spec-
+trum additionally varies the flip map and its spread between
+clients that share classes. In each of these methods the evi-
+2
+[PDF page 3]
+Flip targets (% of flipped cat labels)
+dog
+ horse
+ bird
+ deer
+ car
+ ship
+True class
+cat
+Pooled37.5 29.2 12.5 12.5 4.2 4.2
+Client 1
+Client 2
+Client 3
+Client 4
+Concentrated
+Dispersed
+Local rule Pooled reference
+ℓk=1
+ℓk=1
+ℓk=3
+ℓk=6
+Figure 2.The noise spectrum.Images of one true class (here
+“cat”) at four clients. Each client sends its flipped labels to its own
+targets: Client 1 to a single class, Client 4 to all others. Pooled over
+clients (top row), the flips spread over many classes and hide each
+client’s rule. Filled: the client’s rule; dashed: pooled reference.
+In our CIFAR-10 instance, 9 of 20 clients have a single target per
+class, yet pooled, the largest target of a class receives on average
+only 33% of its flipped labels (8% on CIFAR-100).
+dence about a label comes from a model that trains on that
+label. FedSO takes it from models that never trained on the
+label, and uses each client’s labeling signature to infer trust
+rather than to correct the loss.
+Annotator-specific noise.Modeling each annotator by a
+confusion matrix goes back to Dawid and Skene [4] and
+underlies learning from crowds [27]. Later work estimates
+annotator confusion matrices jointly with a classifier [13].
+In FedSO, out-of-fold federated predictions provide a refer-
+ence beyond each client’s labeling habits. Each client uses
+this reference and its observed labels to fit its own class prior
+and transition matrix and infer trust.
+3. Problem setting
+Federated learning.Clientsk= 1, . . . , Mhold data
+Dk ={(x i,˜yi)}ofn k images with observed labels in
+{1, . . . , C}, whose true labelsyi are never observed. We
+write(X, Y, ˜Y , K)for the image, true label, observed la-
+bel, and client of a random training sample. The clients
+train a shared modelθwith FedAvg [23]. In roundrthe
+server sendsθ r to all clients, each clientktrains it for a few
+local epochs onD k to obtainθ rk, and the server sets
+θr+1 =
+MX
+k=1
+nk
+n θrk, n=
+MX
+k=1
+nk.(1)
+Images and labels never leave a client, and only models and,
+in FedSO, a few aggregates are exchanged (Sec. 4.5).
+Federated label noise.We writeπ k(c) =P(Y=c|K=
+k)for the class prior of clientkandT k(j|c) =P( ˜Y=
+j|Y=c, K=k)for its class-conditional noise transition
+matrix [24, 26]. Federated learning with noisy labels seeks
+a global model that predicts the true labelYof a test im-
+age, learned by FL from the observed labels alone, with no
+clean labels at any client or at the server. Existing bench-
+marks let clients differ in how many labels are wrong, or
+flip each client’s labels only within its local classes [19, 36].
+We study the general case ofclient-specific label noise, in
+whichT k itself varies across clients, in where labels flip
+as well as in how often. Clients also differ inπ k, and we
+call the pair(π k, Tk)the client’slabeling signature. Our
+synthetic benchmark, thenoise spectrum, makes the transi-
+tion matrices differ in where the flips go. Clientkdraws a
+sparsitys k ∼Beta(0.5,0.5)and sends the flipped labels of
+each class toℓ k = max{1,round((1−s k)(C−1))}tar-
+gets, drawn independently for every client and class, and a
+flipped label picks one of them uniformly.ℓ k = 1is a pair
+flip andℓ k =C−1is symmetric noise. The Beta(0.5,0.5)
+draw puts most clients near the two ends and the rest in be-
+tween (Fig. 2). Two clients with the same classes can thus
+have different transition matrices, which no single shared
+matrix describes. A global transition matrix sees only the
+pooled flips, which are diffuse even when most clients are
+concentrated.
+4. Method
+FedSO estimates and uses label trust in three steps (Fig. 3),
+after Sec. 4.1 defines the target. First, two cross-fitted global
+teachers are trained with FedAvg, each on one fold of every
+client (Sec. 4.2). A label’sin-sample scoreis the calibrated
+probability from the teacher trained on its fold, and itsout-
+of-fold scorecomes from the other teacher. Second, each
+client infers a frozen trust from the out-of-fold prediction
+through its labeling signature (Sec. 4.3). Finally, a federated
+student trains with FedAvg on all original labels weighted
+by this trust (Sec. 4.4).
+4.1. Label trust
+For a sample of clientkwith imagexand observed labelj,
+define itstrust
+w⋆(x, j, k) =P Y=j|X=x, ˜Y=j, K=k .(2)
+It answers only whether the label is right, not what it should
+be otherwise. That turns out to be enough for training.
+Proposition 1(Trust identity).For any predictorfand any
+lossℓ≥0, withP( ˜Y=Y)>0,
+E
+
+w⋆ ℓ(f(X), ˜Y)  =E 1{ ˜Y=Y}ℓ(f(X), Y) .(3)
+Hence the trust-weighted risk equals the risk on cor-
+rectly labeled samples,R w⋆ =R cor, whereR w⋆ (f) =
+E[w⋆ℓ(f(X), ˜Y)]/E[w ⋆]andR cor(f) =E[ℓ(f(X), Y)|˜Y=Y].
+3
+[PDF page 4]
+Global teacher A
+local training on A folds (across clients)
+FedAvg
+client 1
+freeze
+Global teacher B
+local training on B folds (across clients)
+FedAvg
+client 1
+freeze
+cat dog cat dog cat cat*
+disjoint split on every client
+trains teacher B, scored by A trains teacher A, scored by B
+cat dog cat dog cat cat*
+A scores B B scores A
+one out-of-fold prediction per sample
+cat*
+evidence
+0.15
+cat
+2.82
+dog
+0.03
+bird
+class prior
+catdogbird
+0.600.4
+0.40.60
+00.40.6
+cat
+cat
+dog
+dog
+bird
+bird
+posterior
+0.074
+cat
+0.926
+dog
+0
+bird
+trust cat dog cat dog cat cat*
+0.07
+original labels retained same label,
+lower weight
+Global student
+client 1
+FedAvg
+Local computation Frozen scoring Model exchange *Noisy label
+Dk=Ak∪Bk
+Ak∩Bk=∅
+L=q/m ̂πk
+transitionmatrix̂Tk
+j=cat ̂pk(c∣x,j=cat)
+x,j=cat
+Allsamples:Dk=Ak∪Bk
+w⋅ℓSCE
+frozenw
+w=0.07
+multiply→normalize→takec=j
+observedlabelj
+Clientk:originaldataDk
+FoldBk FoldAk
+trueclassc
+Localstudentk
+clientk clientkclientM clientM
+clientM
+w w w w w
+1
+3
+1
+3
+1
+3
+× ×
+Figure 3.FedSO.Cross-fitted teachers:each clientksplitsD k into foldsA k andB k; teacher A is trained with FedAvg on the A folds
+of allMclients and scores the B folds, and vice versa, so no label is scored by a teacher that trained on it.Trust inference:for imagex
+with observed labelj, the client turns the calibrated predictionqinto evidenceL=q/m(m: reference prior), multiplies it by its labeling
+signature, the estimated class priorˆπk and transition matrix ˆTk, and takes the posterior atc=jas the trustw. Shown: the wrong label cat*
+at a client that often writes dogs as cats (black frame: columnj; red: dog→cat), as a three-class toy computed from Eq. (4) with uniform
+priors.Trust-weighted student:the student keeps every original label and trains withw·ℓ SCE under FedAvg. Photos are illustrative.
+The proof takes two lines (Appendix B). On the event
+{ ˜Y=Y}the two losses coincide, and conditioning on
+(X, ˜Y , K)turns the indicator intow ⋆. No noise model is
+involved.R cor equals the clean risk when every label is
+kept with the same probability, as in our synthetic bench-
+mark, and Appendix B bounds the gap otherwise.
+4.2. Cross-fitted teachers
+Each client splits its data into two folds, keeping dupli-
+cate images and all slices of each patient in the same fold.
+Teacher A is trained with FedAvg on the A folds of all
+clients, teacher B on the B folds, for 60 rounds each. A
+sample’sout-of-fold predictionq(· |x), its second opin-
+ion, comes from the teacher of the other fold. Teachers
+and student start from the same encoder, which contrastive
+learning [3] trains on the clients’ images without labels and
+which helps learning with noisy labels [41]. The encoder
+has thus seen every image, but no teacher has been trained
+on the label of a sample it scores.
+Cross-client aggregation provides a second opinion be-
+yond a single client’s labeling behavior. A teacher trained
+only on one client’s complementary fold sees fewer exam-
+ples and remains exposed to that client’s systematic confu-
+sions. Across clients whose errors point to different classes,
+federated training learns shared visual representations while
+diluting individual flipping rules (Fig. 2). Before trust in-
+ference, we calibrate each teacher’s predictions on held-out
+noisy labels using a scalar temperatureτand a fixed ref-
+erence transition matrix. Dividing the calibrated prediction
+q(c|x)by its meanm(c)over calibration samples gives
+the evidenceL(c, x) =q(c|x)/m(c)[29], which esti-
+mates the class likelihood ratio used in Prop. 2. Herem
+serves as the reference prior, and calibration details are in
+Appendix C.
+4.3. Labeling signatures and trust inference
+Proposition 2(Posterior form).Assume (A1) ˜Y⊥X|
+(Y, K),i.e. within a client the noise depends only on the
+class [24, 26], and (A2)X⊥K|Y,i.e. clients share
+the appearance of each class. For any full-support prior
+m, letq m(c|x)∝p(x|c)m(c). Then, whenever the
+denominator is positive,
+P(Y=c|x, j, k) =
+qm(c|x)
+m(c) πk(c)T k(j|c)P
+c′
+qm(c′|x)
+m(c′) πk(c′)T k(j|c ′) ,(4)
+and the trustw ⋆ is its value atc=j.
+FedSO plugs the out-of-fold evidence and the client’s
+estimated signature(ˆπ k, ˆTk)into Eq. (4), which gives
+ˆpk(c|x, j)∝L(c, x) ˆπ k(c) ˆTk(j|c). FedSO’strust
+isw= ˆp k(j|x, j), an estimate ofw ⋆. Each client fits
+4
+[PDF page 5]
+its signature from out-of-fold evidence and observed la-
+bels by maximum-a-posteriori EM with Dirichlet smooth-
+ing [4, 29]. Inner cross-validation selects the matrix-prior
+strengthβ, and each sample is scored using signature pa-
+rameters fitted on the other inner folds (Appendix C).
+To see how the signature shapes trust and why the score
+alone fails, writeq c =q(c|x)andα c =q c/(1−q j)for
+the teacher’s distribution over the alternativesc̸=j.
+Corollary 1(Odds decomposition).Forq j <1and a pos-
+itive denominator, FedSO’s trust satisfies
+w
+1−w = qj1−q j| {z }
+teacher odds
+×
+ˆπk(j)
+m(j)
+ˆTk(j|j)
+P
+c̸=j αc ˆπk(c)m(c) ˆTk(j|c)| {z }
+client factorλ k(x,j)
+.(5)
+The identity holds for any input prediction and any fit-
+ted signature. The client factor compares how likely client
+kis to keep a truejwith how likely it is to turn the
+teacher’s plausible alternatives intoj. Trust inference raises
+the teacher’s score whereλ k >1and lowers it where
+λk <1. With the true signature,π k =m, and the noise
+spectrum with flip rateρ, it becomesλ k = (1−ρ)ℓ k/(ρ ηk),
+whereη k = Pc̸=j αc 1{clientkflipscintoj} ∈[0,1]
+(Appendix B). Three consequences follow.
+(i)The score alone under-trusts.Usingq j directly as
+the trust setsλ k = 1. At a dispersed client each al-
+ternative flips intojat rate onlyρ/ℓ k, soλ k is large.
+WithC= 100,ρ= 0.4, andℓ k = 99,λ k ≈148, and
+a label given only0.05by the teacher still has trust
+≈0.89.
+(ii)Trust inference is client-specific.Suppose the
+teacher gives a label0.05. At a concentrated client
+(ℓk = 1),λ k = 1.5/η k. If the teacher’s alternatives
+are classes that this client flips intoj, thenλ k ≈1.5
+cannot lift the low odds, the trust stays near0.07, and
+the doubt stands. If they are other classes,η k ≈0,λ k
+is huge, and the label is trusted. The same prediction
+thus leads to opposite conclusions at two clients.
+(iii)Judging does not require naming.Trust is the pos-
+terior mass on the observed label alone. Naming the
+true class would also require rankingα c πk(c)T k(j|
+c)/m(c)overc̸=j, on which a symmetric transi-
+tion matrix gives no hint beyond the teacher. FedSO
+estimates only the trust that training needs.
+Trust inference does not discount memorized predic-
+tions.Prop. 2 treats the prediction as evidence about
+the image alone, and a prediction from a teacher that has
+trained on(x i,˜yi)is not. The client factor multiplies the
+teacher odds whatever their origin. Asq(˜y i |x i)→1
+the label getsw→1for any fixedˆπ k, ˆTk, andmwith
+ˆπk(˜yi) ˆTk(˜yi |˜yi)>0, and whereverλ k >1the infer-
+ence magnifies the memorized odds of wrong labels. Cross-
+fitting removes this path, which is why the prediction must
+come from a teacher that never trained on the label.
+4.4. Trust-weighted training
+The student trains with FedAvg on every original label.
+Clientkminimizes
+1
+|B|
+X
+i∈B
+wi
+¯wℓSCE
+ 
+pθ(xi),˜yi
+
+(6)
+on each minibatchB, where¯w= Pk Pi∈Dk wi/nisthe mean trust over all samples andℓ SCE is the symmet-
+ric cross-entropy with weights0.1(CE) and1(reverse
+CE) [32]. The trust is computed once and frozen. No label
+is changed, no sample is removed, and the server aggregates
+by Eq. (1). With the federation-wide¯w, thenk/n-weighted
+sum of the client losses is the trust-weighted risk of the
+whole federation, the sample form of the trust-weighted risk
+in Prop. 1, withwin place ofw ⋆. Global normalization
+preserves differences in clients’ mean inferred trust in this
+objective, without a separate client-selection step. Trust and
+the robust loss act on different things, since trust is a fixed
+coefficient from outside the student, whereas the SCE gradi-
+ent scales with the student’s own prediction (Appendix C).
+Appendix B relates errors in the estimated trust to devia-
+tions from the risk on correctly labeled samples.
+4.5. Communication and cost
+Besides model parameters, clients send three small aggre-
+gates. They are the values of the temperature objective
+at the temperatures queried by a scalar optimizer, aC-
+dimensional mean prediction for the reference prior, and
+the sum of their trust values for¯w. Labels, signatures, and
+per-sample trust stay on the client. The teachers add about
+54 full-data rounds of computation (two 60-round runs on
+about 45% of the data) and 120 communication rounds.
+5. Experiments
+5.1. Setup
+Benchmarks and protocol.Synthetic client-specific noise
+follows the noise spectrum of Sec. 3, with 40% of each
+client’s labels flipped, on CIFAR-10/100 [15] and on the
+five-class intracranial hemorrhage CT benchmark (ICH) of
+FedNoRo [35], built from the RSNA challenge data [5],
+which we split so that no patient appears on both sides.
+Real-world noise comes from the human annotations of
+CIFAR-10N/100N [33], whose errors follow human con-
+fusions that recur across clients. Twenty clients receive a
+Dirichlet(0.5) class split [10], all take part in every round,
+and models are ResNet-18 [9]. We report the mean over
+the last 10 rounds, averaged over three training seeds for
+5
+[PDF page 6]
+Table 1.Main results.Last-10-round means over three training seeds, in % (standard deviations in Appendix F). Acc: accuracy; Rec:
+macro recall (class-imbalanced ICH); Prec and F1: macro.Bold: best; underline : second best. Baselines use their original initialization.
+Synthetic client-specific noise (noise spectrum, 40% flips) Real-world label noise
+CIFAR-10 CIFAR-100 ICH CIFAR-10N CIFAR-100N
+Method Acc Prec F1 Acc Prec F1 Rec Prec F1 Acc Prec F1 Acc Prec F1
+FedAvg [23] 72.77 73.27 72.64 40.67 40.44 40.18 26.68 27.39 24.51 69.11 69.82 68.92 50.91 51.79 49.94
+FedProx [18] 71.84 72.06 71.69 40.23 39.70 39.71 27.08 27.61 25.71 67.32 67.60 67.10 50.08 50.35 49.10
+SCE [32] 81.80 82.28 81.63 54.61 54.74 54.26 29.52 29.61 28.45 79.50 79.95 79.34 53.95 54.49 52.80
+Co-teaching [8] 75.58 76.10 75.39 48.62 48.29 48.02 27.30 27.96 25.84 75.31 75.85 75.16 54.82 53.38 52.97
+INCV [2] 72.86 76.28 72.50 42.35 41.18 39.91 31.87 40.12 31.61 75.91 77.11 75.49 44.30 43.59 41.49
+CL [25] 78.88 79.78 78.87 22.21 32.80 21.76 28.87 29.38 28.08 77.15 77.87 76.96 34.21 42.65 32.78
+FedCorr [36] 75.95 79.72 74.98 51.79 52.30 50.73 23.43 25.65 18.92 72.76 74.86 72.41 54.67 57.69 53.35
+FedNoRo [35] 66.92 68.92 66.51 42.52 49.30 43.41 29.35 34.00 28.99 65.53 65.95 65.24 51.54 51.81 50.54
+FedRN [14] 77.71 78.28 77.51 46.35 46.25 45.87 28.31 28.81 27.30 74.37 75.33 74.24 53.46 54.68 52.52
+FedELC [12] 76.54 76.76 76.35 39.52 39.53 38.51 29.29 29.64 27.77 70.16 70.48 69.97 48.81 48.40 47.76
+FedBeat [31] 76.69 79.50 77.25 48.64 46.03 45.96 21.50 9.55 6.91 66.60 68.87 67.15 52.55 52.72 50.78
+FedNed [22] 72.76 73.27 72.61 40.70 40.51 40.22 27.34 27.99 25.42 69.10 69.78 68.96 50.83 51.63 49.80
+FedEFC [37] 66.07 66.28 65.94 35.75 35.26 35.29 29.65 29.30 28.16 61.97 62.44 61.86 46.82 46.57 45.90
+FedLTF [38] 47.53 57.74 45.18 21.79 44.31 18.88 30.46 37.29 30.56 60.87 66.40 60.47 23.43 46.87 21.05
+FedRG [34] 83.70 84.14 83.61 64.55 65.05 64.17 43.14 42.50 42.00 78.06 78.52 77.97 58.55 58.61 57.40
+FedSO (ours) 87.84 87.91 87.74 68.03 68.45 67.67 49.31 48.66 48.54 83.54 83.97 83.36 61.39 62.54 60.04
+vs. Best +4.14 +3.77 +4.13 +3.48 +3.40 +3.50 +6.17 +6.16 +6.54 +4.04 +4.02 +4.02 +2.84 +3.93 +2.64
+each data split and noise draw. All training details are in
+Appendix D. Code will be made publicly available.
+Baselines.We compare with fifteen baselines in two
+groups, general FL and noise-robust learning run in FL
+(FedAvg [23], FedProx [18], SCE [32], Co-teaching [8],
+INCV [2], Confident Learning (CL) [25]), and federated
+noisy-label learning (FedCorr [36], FedNoRo [35], Fe-
+dRN [14], FedELC [12], FedBeat [31], FedNed [22],
+FedEFC [37], FedLTF [38], FedRG [34]). We federate
+INCV and CL with FedAvg, so every model they train is
+trained across all clients and every label is screened on the
+client that holds it. Each baseline follows the initialization
+of its original method and gets the same student budget as
+FedSO (Appendix E).
+5.2. Main results
+FedSO is best on all five benchmarks and all three metrics
+(Tab. 1). Under synthetic client-specific noise it exceeds
+the strongest baseline by 4.14 points on CIFAR-10, 3.48 on
+CIFAR-100, and 6.17 points of macro recall on ICH, and
+under real-world noise by 4.04 on CIFAR-10N and 2.84 on
+CIFAR-100N. FedSO’s standard deviation on the primary
+metric is at most 0.51 points, and its worst seed beats the
+best seed of every baseline on all five benchmarks. FedSO’s
+final accuracy also exceeds the best 10-round window of ev-
+ery baseline on all four CIFAR benchmarks (Appendix F).
+With identical self-supervised initialization, FedSO still ex-
+ceeds the strongest compared baseline by 1.60 and 3.48
+points on CIFAR-10/100, respectively (Appendix E).
+0.94  0.03  0.09
+Wrong label,
+trusted in-sample
+horse / truck
+0.96  0.03  0.00
+car / ship
+0.92  0.00  0.08
+deer / plane
+0.99  0.05  0.03
+dog / car
+0.96  0.00  0.00
+deer / frog
+0.55  0.08  0.93
+Correct label,
+rejected out-of-fold
+cat / cat
+0.91  0.05  0.98
+plane / plane
+0.92  0.03  0.98
+car / car
+0.78  0.03  0.92
+ship / ship
+0.90  0.05  0.92
+ship / ship
+Figure 4.The two failures, on real images(CIFAR-10). Above
+each image: observed label / true class. Below: in-sample and
+out-of-fold scores used alone, and FedSO trust.Top:wrong labels
+trusted (≥0.9) by the teacher trained on them, while the out-of-
+fold score and FedSO reject them (<0.1).Bottom:correct labels
+that the out-of-fold score alone rejects (<0.1) and FedSO trusts
+(≥0.9). Random draws among the qualifying labels; more in
+Appendix J.
+5.3. Ablation study
+Table 2 keeps the teachers and the student training fixed and
+replaces one design at a time.
+Prediction source and trust inference.The top of Tab. 2
+crosses where the prediction comes from with how trust is
+obtained. From in-sample scores used alone (86.23% and
+64.96%), changing either choice by itself hurts. Out-of-fold
+scores used alone drop accuracy to 85.78% (−0.45) and
+61.41% (−3.55) because they under-trust hard clean labels.
+Inferring trust from in-sample scores drops it to 85.49%
+(−0.74) and 63.30% (−1.66) because the inference rein-
+forces memorized errors (Sec. 4.3). Changing both reaches
+6
+[PDF page 7]
+Table 2.Prediction source×trust inference(top) and other re-
+placements (bottom); accuracy, %. Gray values show changes rel-
+ative to FedSO.In-sample:scored by the teacher that trained on
+the label.Score only:the calibrated score is the trust.Signature:
+trust is inferred through the client’s labeling signature (Eq. (4)).
+Shared signature:one signature for all clients, the reference prior
+mand a jointly fitted transition matrix, replaces the client’s own.
+No trust:weight 1.Relabel:labels with trust below 0.5 take the
+posterior’s most likely class. Standard deviations are at most 0.37
+(Appendix I).
+CIFAR-10 CIFAR-100
+Prediction Score only Signature Score only Signature
+In-sample 86.23 85.49 64.96 63.30
+Out-of-fold 85.78 87.8461.41 68.03
+No trust (w≡1) 82.14−5.7062.41−5.62
+Shared signature 86.62−1.2266.97−1.06
+Relabel 86.32−1.5264.22−3.81
+CE instead of SCE 84.92−2.9263.81−4.22
+Table 3.Scoring the same labels five ways.Labels scored by
+both teachers, threshold 0.5; terms as in Tab. 2. Acc w: share of
+wrong labels accepted; Rej c: share of correct labels rejected (%);
+AUROC: separation of correct from wrong labels. Calibration is
+in Fig. 5 and weight shares are in Appendix J.
+CIFAR-10 CIFAR-100
+Score Acc w ↓Rej c ↓AUROC↑Acc w ↓Rej c ↓AUROC↑
+In-sample, score only 26.2 14.5 .883 25.2 19.4 .864
+In-sample, signature 62.7 0.2 .951 96.7 0.0 .920
+Out-of-fold, score only 2.8 44.3 .917 0.1 70.9 .934
+Out-of-fold, shared 14.8 15.9 .924 12.3 17.9 .924
+FedSO 7.3 8.8 .977 8.4 11.7 .965
+87.84% and 68.03%, which is+1.61and+3.07over in-
+sample scores used alone and+2.06and+6.62over out-of-
+fold scores used alone. The gain is largest on CIFAR-100,
+where dispersed flips makeλ k largest (Cor. 1).
+How it is used.Using the trust to relabel costs 1.52
+and 3.81 points. Relabeling must also name a replacement,
+which the trust never needs (consequence (iii) of Cor. 1).
+A hard mask at 0.5, which keeps the original labels, comes
+closer (−0.52and−0.99). Training the student with CE in-
+stead of SCE costs 2.92 and 4.22 points. Trust adds 13.28
+and 13.17 points to a CE student and 5.70 and 5.62 to an
+SCE student (Appendix I), so each helps on top of the other.
+5.4. Analysis
+Trust quality.Table 3 scores the same labels in five ways.
+FedSO ranks labels best, with AUROC .977 and .965, and
+is calibrated, with expected calibration error (ECE, lower
+is better) [7] of .031 and .040 (Fig. 5). The out-of-fold
+score alone rejects 44.3% and 70.9% of the correct labels
+and is badly calibrated (ECE .248 and .407). It even gives
+wrong labels less weight than FedSO (1.5%vs. 9.1% on
+0 0.5 1
+Trust
+0
+0.25
+0.5
+0.75
+1
+Fraction of correct labels
+CIFAR-10
+0 0.5 1
+Trust
+CIFAR-100
+In-sample, score only
+In-sample, signature
+Out-of-fold, score only
+FedSO
+Figure 5.From prediction scores to label trust.Scores are
+grouped into ten equal-width bins. Each point shows the mean
+score and fraction of correct labels, averaged over three seeds.
+The diagonal indicates perfect calibration. Out-of-fold scores used
+alone lie above it (under-trust), while trust inferred from in-sample
+scores lies below it (over-trust). FedSO stays close to the diagonal
+on both datasets.
+50 150 250
+Round
+0
+20
+40
+Wrong labels memorized (%)
+(a) Training set
+0 100 200
+Round
+40
+50
+60
+70
+Test accuracy (%)
+(b) Test set
+FedSO
+No trust
+In-sample, signature
+Out-of-fold, score only
+Figure 6.What the student ends up believing(CIFAR-100).
+(a) Share of wrong training labels that the student memorizes,
+measured every 50 rounds. (b) Test accuracy (10-round mean).
+With trust inferred from in-sample scores, the student memorizes
+almost as many wrong labels as without trust, and its test accuracy
+declines after round 100. With the out-of-fold score alone, mem-
+orization stays near zero but accuracy stays low. FedSO avoids
+both.
+CIFAR-100), yet its student is 6.62 points worse, because it
+starves the hard correct labels. Trust inference on in-sample
+scores fails the other way. It accepts 62.7% and 96.7%
+of the wrong labels, up from 26.2% and 25.2% for the in-
+sample score alone, as Sec. 4.3 predicts. The same inference
+thus gives the best trust from out-of-fold predictions and the
+worst from in-sample ones. Figure 4 shows both failures on
+real images. A fire truck labeled “horse” gets 0.94 from the
+in-sample teacher, a cat labeled “cat” gets 0.08 from the out-
+of-fold score, and FedSO gets both right. Whereas uniform
+weights give wrong labels 40% of the supervision, FedSO
+gives them 7.1% and 9.1% on CIFAR-10/100.
+7
+[PDF page 8]
+1 2 5 10 20 50 99
+Flip targets per class at the client, ℓk
+0
+5
+10
+Extra wrong-label
+weight (pts)
+CIFAR-10 CIFAR-100
+Figure 7.Where the client’s own signature matters.Each
+marker is one client (20 per dataset). Horizontal: number of flip
+targets per class at that client,ℓ k (log scale). Vertical: how many
+more points of the total weight fall on wrong labels when the
+client’s own signature is replaced by a shared one.
+Training dynamics.Figure 6 follows the student through
+training on CIFAR-100. A student that trusts every label
+memorizes 41.1% of the wrong labels by round 250. Trust
+inferred from in-sample scores lowers this only to 36.3%,
+and test accuracy falls from 66.38 at round 100 to 63.30.
+With the out-of-fold score alone the student memorizes al-
+most no wrong labels (1.2%) but learns only 73.3% of the
+correctly labeled samples. The FedSO student memorizes
+5.5%, learns 94.7%, and its test accuracy rises from 66.09
+to 68.03. The two failures of Fig. 1 thus reappear in training
+and explain the accuracy gaps of Tab. 2. CIFAR-10 shows
+the same two failures with smaller gaps (Appendix J).
+Locality.Replacing the client’s signature by a shared one
+costs 1.22 and 1.06 points (Tab. 2), accepts more wrong la-
+bels, rejects more correct ones, and ranks labels worse (AU-
+ROC .924 on both datasets, Tab. 3). Client by client (Fig. 7),
+the client’s own signature lowers the share of weight on
+wrong labels for all 20 clients of both datasets, by 3.8 to
+11.4 points on CIFAR-10 and 4.0 to 9.6 on CIFAR-100.
+The reduction is largest where noise is concentrated, 8.71
+vs. 5.62 points on CIFAR-10 and 9.59vs. 4.97 on CIFAR-
+100 for clients withℓ k = 1against the rest. Separat-
+ing the signature’s two components shows that they act on
+different errors (Appendix I). Sharing the matrix mainly
+increases wrong-label weight at clients with concentrated
+flips (ℓk = 1), matching consequence (ii) of Cor. 1. Shar-
+ing the prior instead increases rejection of correct labels in
+locally frequent classes and acceptance of wrong labels in
+locally rare classes (Appendix I).
+Shared flip targets.A controlled test keeps the client par-
+tition, corrupted samples, and eachℓ k fixed, but draws tar-
+gets from one shared ranking per class (Appendix H). On
+CIFAR-10, the out-of-fold teacher’s agreement with wrong
+labels rises from 4.7% to 11.2%, yet FedSO loses only
+0.54 accuracy points, against 2.05 for the unweighted SCE
+student. Trust retains AUROC .960 and .961 on CIFAR-
+10/100, and FedSO’s CIFAR-100 accuracy changes by less
+10 20 50 100
+Number of clients, M
+70
+80
+90
+Test accuracy (%)
+CIFAR-10
+10 20 50 100
+Number of clients, M
+40
+60
+CIFAR-100
+FedSO FedRG SCE FedCorr
+Figure 8.Number of clients.Test accuracy (mean and stan-
+dard deviation over three seeds) with the CIFAR training set split
+amongMclients, eachMwith its own class split and noise draw.
+than 0.01 points.
+Real-world noise.Human annotations likewise contain
+confusions that recur across clients. On CIFAR-10N and
+CIFAR-100N the in-sample teacher memorizes 64.2% and
+68.1% of the wrong labels it trained on, while the out-of-
+fold teacher predicts 13.0% and 12.4% of them. This rate
+is higher than under synthetic noise (4.9% and 0.6%). Plau-
+sible human confusions shared across clients are harder to
+dilute through aggregation. Accordingly, FedSO’s trust is
+less sharp on real-world noise (AUROC .944 and .889), yet
+it still leads by 4.04 and 2.84 points (Tab. 1).
+5.5. Number of clients and cost
+Number of clients.Figure 8 splits the CIFAR training
+images among 10, 50, or 100 clients instead of 20. FedSO
+leads FedRG, SCE, and FedCorr at every size, by 2.01 to
+6.00 points, and its worst seed beats the best seed of every
+baseline. AtM= 100, where the smallest CIFAR-10 client
+holds 116 images, the trust keeps AUROC .959 and .953
+on CIFAR-10/100 and puts 10.1% and 10.7% of the total
+weight on wrong labels (Appendix G).
+Teachers.Students trained with teacher checkpoints at 20,
+40, and 60 rounds differ by at most 0.12 points, so 20 rounds
+suffice. This cuts the teacher overhead to about 18 full-data
+rounds and 40 communication rounds (Appendix I and K).
+Client side.The local EM works on aC×Ctransition
+matrix and aC-dimensional prior per client and adds no
+communication beyond the aggregates of Sec. 4.5. The tem-
+peratureτ, strengthβ, and client signatures are all fitted on
+held-out noisy labels, never on test labels.
+6. Conclusion
+Whether a label deserves trust depends on both the predic-
+tion of a model never trained on it and the labeling behavior
+of the client that wrote it. FedSO turns this principle into
+a federated procedure. Cross-fitted global teachers give ev-
+ery sample an out-of-fold second opinion, each client infers
+trust from it through its private labeling signature, and a
+8
+[PDF page 9]
+student trains on all original labels weighted by this trust.
+Clients exchange only models and three small aggregates.
+Because weighting judges a label without naming its re-
+placement, FedSO stays effective across the noise spectrum,
+from concentrated confusions to dispersed flips. It outper-
+forms fifteen baselines on five benchmarks, keeps its lead
+with 10 to 100 clients on CIFAR, and on CIFAR-100 cuts
+student memorization from 36.3% with trust inferred from
+in-sample scores to 5.5%. Beyond FL, the same recipe
+applies wherever labels come from sources that cannot be
+cross-checked, and the second opinion can come from any
+model not trained on the labels.
+References
+[1] Devansh Arpit, Stanisław Jastrz˛ ebski, Nicolas Ballas, David
+Krueger, Emmanuel Bengio, Maxinder S. Kanwal, Tegan
+Maharaj, Asja Fischer, Aaron Courville, Yoshua Bengio, and
+Simon Lacoste-Julien. A closer look at memorization in deep
+networks. InProceedings of the International Conference on
+Machine Learning (ICML), pages 233–242, 2017. 2
+[2] Pengfei Chen, Ben Ben Liao, Guangyong Chen, and
+Shengyu Zhang. Understanding and utilizing deep neural
+networks trained with noisy labels. InProceedings of the In-
+ternational Conference on Machine Learning (ICML), pages
+1062–1070, 2019. 2, 6, 16
+[3] Ting Chen, Simon Kornblith, Mohammad Norouzi, and Ge-
+offrey Hinton. A simple framework for contrastive learn-
+ing of visual representations. InProceedings of the Inter-
+national Conference on Machine Learning (ICML), pages
+1597–1607, 2020. 4, 15
+[4] A. P. Dawid and A. M. Skene. Maximum likelihood estima-
+tion of observer error-rates using the EM algorithm.Journal
+of the Royal Statistical Society: Series C (Applied Statistics),
+28(1):20–28, 1979. 3, 5
+[5] Adam E. Flanders, Luciano M. Prevedello, George Shih,
+Safwan S. Halabi, Jayashree Kalpathy-Cramer, Robyn
+Ball, John T. Mongan, Anouk Stein, Felipe C. Kitamura,
+Matthew P. Lungren, Gagandeep Choudhary, Lesley Cala,
+Luiz Coelho, Monique Mogensen, Fanny Morón, Elka
+Miller, Ichiro Ikuta, Vahe Zohrabian, Olivia McDonnell,
+Christie Lincoln, Lubdha Shah, David Joyner, Amit Agar-
+wal, Ryan K. Lee, Jaya Nath, and RSNA-ASNR 2019 Brain
+Hemorrhage CT Annotators. Construction of a machine
+learning dataset through collaboration: The RSNA 2019
+brain CT hemorrhage challenge.Radiology: Artificial In-
+telligence, 2(3):e190211, 2020. 5, 15
+[6] Aritra Ghosh and Andrew Lan. Contrastive learning im-
+proves model robustness under label noise. InProceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition Workshops (CVPRW), pages 2703–2708, 2021.
+2
+[7] Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q. Weinberger.
+On calibration of modern neural networks. InProceedings of
+the International Conference on Machine Learning (ICML),
+pages 1321–1330, 2017. 7, 11
+[8] Bo Han, Quanming Yao, Xingrui Yu, Gang Niu, Miao
+Xu, Weihua Hu, Ivor Tsang, and Masashi Sugiyama. Co-
+teaching: Robust training of deep neural networks with ex-
+tremely noisy labels. InAdvances in Neural Information
+Processing Systems (NeurIPS), 2018. 2, 6
+[9] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition. InProceed-
+ings of the IEEE Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 770–778, 2016. 5
+[10] Tzu-Ming Harry Hsu, Hang Qi, and Matthew Brown. Mea-
+suring the effects of non-identical data distribution for feder-
+ated visual classification.arXiv preprint arXiv:1909.06335,
+2019. 5, 11
+[11] Lu Jiang, Zhengyuan Zhou, Thomas Leung, Li-Jia Li, and
+Li Fei-Fei. MentorNet: Learning data-driven curriculum for
+very deep neural networks on corrupted labels. InProceed-
+ings of the International Conference on Machine Learning
+(ICML), pages 2304–2313, 2018. 2
+[12] Xuefeng Jiang, Sheng Sun, Jia Li, Jingjing Xue, Runhan Li,
+Zhiyuan Wu, Gang Xu, Yuwei Wang, and Min Liu. Tack-
+ling noisy clients in federated learning with end-to-end label
+correction. InProceedings of the ACM International Confer-
+ence on Information and Knowledge Management (CIKM),
+pages 1015–1026, 2024. 2, 6, 11
+[13] Ashish Khetan, Zachary C. Lipton, and Anima Anandkumar.
+Learning from noisy singly-labeled data. InInternational
+Conference on Learning Representations, 2018. 3
+[14] SangMook Kim, Wonyoung Shin, Soohyuk Jang, Hwanjun
+Song, and Se-Young Yun. FedRN: Exploiting k-reliable
+neighbors towards robust federated learning. InProceed-
+ings of the ACM International Conference on Information
+and Knowledge Management (CIKM), pages 972–981, 2022.
+2, 6, 11
+[15] Alex Krizhevsky. Learning multiple layers of features from
+tiny images. Technical report, University of Toronto, 2009.
+5
+[16] Junnan Li, Richard Socher, and Steven C. H. Hoi. Di-
+videMix: Learning with noisy labels as semi-supervised
+learning. InInternational Conference on Learning Repre-
+sentations (ICLR), 2020. 2
+[17] Jichang Li, Guanbin Li, Hui Cheng, Zicheng Liao, and
+Yizhou Yu. FedDiv: Collaborative noise filtering for fed-
+erated learning with noisy labels. InProceedings of the
+AAAI Conference on Artificial Intelligence, pages 3118–
+3126, 2024. 2, 11
+[18] Tian Li, Anit Kumar Sahu, Manzil Zaheer, Maziar Sanjabi,
+Ameet Talwalkar, and Virginia Smith. Federated optimiza-
+tion in heterogeneous networks. InProceedings of Machine
+Learning and Systems (MLSys), pages 429–450, 2020. 6
+[19] Siqi Liang, Jintao Huang, Junyuan Hong, Dun Zeng, Ji-
+ayu Zhou, and Zenglin Xu. FedNoisy: Federated noisy la-
+bel learning benchmark.arXiv preprint arXiv:2306.11650,
+2023. 2, 3
+[20] Sheng Liu, Jonathan Niles-Weed, Narges Razavian, and Car-
+los Fernandez-Granda. Early-learning regularization pre-
+vents memorization of noisy labels. InAdvances in Neural
+Information Processing Systems (NeurIPS), pages 20331–
+20342, 2020. 2
+9
+[PDF page 10]
+[21] Tongliang Liu and Dacheng Tao. Classification with noisy
+labels by importance reweighting.IEEE Transactions on
+Pattern Analysis and Machine Intelligence, 38(3):447–461,
+2016. 2
+[22] Yang Lu, Lin Chen, Yonggang Zhang, Yiliang Zhang, Bo
+Han, Yiu-ming Cheung, and Hanzi Wang. Federated learning
+with extremely noisy clients via negative distillation. InPro-
+ceedings of the AAAI Conference on Artificial Intelligence,
+pages 14184–14192, 2024. 2, 6, 11
+[23] H. Brendan McMahan, Eider Moore, Daniel Ramage, Seth
+Hampson, and Blaise Agüera y Arcas. Communication-
+efficient learning of deep networks from decentralized data.
+InProceedings of the International Conference on Artifi-
+cial Intelligence and Statistics (AISTATS), pages 1273–1282,
+2017. 1, 3, 6, 11
+[24] Nagarajan Natarajan, Inderjit S. Dhillon, Pradeep Raviku-
+mar, and Ambuj Tewari. Learning with noisy labels. InAd-
+vances in Neural Information Processing Systems (NeurIPS),
+2013. 2, 3, 4, 11, 12
+[25] Curtis G. Northcutt, Lu Jiang, and Isaac L. Chuang. Confi-
+dent learning: Estimating uncertainty in dataset labels.Jour-
+nal of Artificial Intelligence Research, 70:1373–1411, 2021.
+2, 6, 16
+[26] Giorgio Patrini, Alessandro Rozza, Aditya Krishna Menon,
+Richard Nock, and Lizhen Qu. Making deep neural networks
+robust to label noise: A loss correction approach. InPro-
+ceedings of the IEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), pages 1944–1952, 2017. 2, 3,
+4, 11, 12, 13
+[27] Vikas C. Raykar, Shipeng Yu, Linda H. Zhao, Gerardo Her-
+mosillo Valadez, Charles Florin, Luca Bogoni, and Linda
+Moy. Learning from crowds.Journal of Machine Learning
+Research, 11:1297–1322, 2010. 3
+[28] Mengye Ren, Wenyuan Zeng, Bin Yang, and Raquel Urta-
+sun. Learning to reweight examples for robust deep learning.
+InProceedings of the International Conference on Machine
+Learning (ICML), pages 4334–4343, 2018. 2
+[29] Marco Saerens, Patrice Latinne, and Christine Decaestecker.
+Adjusting the outputs of a classifier to new a priori probabili-
+ties: A simple procedure.Neural Computation, 14(1):21–41,
+2002. 4, 5, 12
+[30] Jun Shu, Qi Xie, Lixuan Yi, Qian Zhao, Sanping Zhou,
+Zongben Xu, and Deyu Meng. Meta-Weight-Net: Learn-
+ing an explicit mapping for sample weighting. InAdvances
+in Neural Information Processing Systems (NeurIPS), 2019.
+2
+[31] Lei Wang, Jieming Bian, and Jie Xu. Federated learning with
+instance-dependent noisy label. InProceedings of the IEEE
+International Conference on Acoustics, Speech and Signal
+Processing (ICASSP), pages 8916–8920, 2024. 2, 6, 11
+[32] Yisen Wang, Xingjun Ma, Zaiyi Chen, Yuan Luo, Jinfeng
+Yi, and James Bailey. Symmetric cross entropy for robust
+learning with noisy labels. InProceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+322–330, 2019. 2, 5, 6
+[33] Jiaheng Wei, Zhaowei Zhu, Hao Cheng, Tongliang Liu,
+Gang Niu, and Yang Liu. Learning with noisy labels re-
+visited: A study using real-world human annotations. InIn-
+ternational Conference on Learning Representations (ICLR),
+2022. 5
+[34] Tian Wen, Zhiqin Yang, Yonggang Zhang, Xuefeng Jiang,
+Hao Peng, Yuwei Wang, and Bo Han. FedRG: Unleash-
+ing the representation geometry for federated learning with
+noisy clients. InProceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+24545–24556, 2026. 2, 6, 11
+[35] Nannan Wu, Li Yu, Xuefeng Jiang, Kwang-Ting Cheng, and
+Zengqiang Yan. FedNoRo: Towards noise-robust federated
+learning by addressing class imbalance and label noise het-
+erogeneity. InProceedings of the International Joint Con-
+ference on Artificial Intelligence (IJCAI), pages 4424–4432,
+2023. 2, 5, 6, 11, 15
+[36] Jingyi Xu, Zihan Chen, Tony Q. S. Quek, and Kai
+Fong Ernest Chong. FedCorr: Multi-stage federated learning
+for label noise correction. InProceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 10184–10193, 2022. 2, 3, 6, 11
+[37] Seunghun Yu, Jin-Hyun Ahn, and Joonhyuk Kang. FedEFC:
+Federated learning using enhanced forward correction
+against noisy labels. InProceedings of the IEEE/CVF Win-
+ter Conference on Applications of Computer Vision (WACV),
+pages 8094–8102, 2026. 2, 6, 11
+[38] Shaojie Zhan, Lixing Yu, Hanqi Chen, and Tianxi Ji.
+FedLTF: Linear probing teaches fine-tuning to mitigate noisy
+labels in federated learning. InProceedings of the Asian
+Conference on Machine Learning (ACML), pages 1048–
+1063, 2025. 2, 6, 11
+[39] Chiyuan Zhang, Samy Bengio, Moritz Hardt, Benjamin
+Recht, and Oriol Vinyals. Understanding deep learning re-
+quires rethinking generalization. InInternational Confer-
+ence on Learning Representations (ICLR), 2017. 2
+[40] Zhilu Zhang and Mert R. Sabuncu. Generalized cross en-
+tropy loss for training deep neural networks with noisy la-
+bels. InAdvances in Neural Information Processing Systems
+(NeurIPS), 2018. 2
+[41] Evgenii Zheltonozhskii, Chaim Baskin, Avi Mendelson,
+Alex M. Bronstein, and Or Litany. Contrast to divide: Self-
+supervised pre-training for learning with noisy labels. In
+Proceedings of the IEEE/CVF Winter Conference on Appli-
+cations of Computer Vision (WACV), pages 387–397, 2022.
+2, 4
+[42] Xiong Zhou, Xianming Liu, Junjun Jiang, Xin Gao, and Xi-
+angyang Ji. Asymmetric loss functions for learning with
+noisy labels. InProceedings of the International Conference
+on Machine Learning (ICML), pages 12846–12856, 2021. 2
+10
+[PDF page 11]
+A Second Opinion for Every Label:
+Federated Learning under Client-Specific Label Noise
+Appendix
+A. Background, setting, and notation
+Federated learning in brief.Mclients hold private data
+and train a shared modelθwith FedAvg [23]. In roundrthe
+server sendsθ r to all clients, each clientktrains it for a few
+local epochs on its own dataD k ofn k samples to obtainθ rk,
+and the server sets
+θr+1 =
+MX
+k=1
+nk
+n θrk, n=
+MX
+k=1
+nk.(7)
+Images and labels never leave a client; only models and,
+in FedSO, a few aggregates are exchanged (Appendix C).
+Client data are not identically distributed; we simulate this
+with a Dirichlet split of each class over the clients, where a
+smaller concentration gives more skewed clients [10].
+Label noise in brief.Label noise is commonly described
+by a transition matrixT(j|c), the probability that an image
+of classcis labeledj. Symmetric noise spreads flips evenly
+over all other classes, pair-flip noise sends every class to
+one fixed class, and instance-dependent noise lets the flip
+depend on the image [24, 26, 31]. Federated noisy-label
+methods fall into four groups (Sec. 2). Client-level methods
+detect noisy clients and treat them differently [22, 35, 36],
+sample-level methods select, relabel, or down-weight sam-
+ples [12, 14, 17], correction methods estimate transition ma-
+trices [31, 37], and two-stage methods pretrain without la-
+bels and then fine-tune robustly [34, 38].
+Setting.ClientkholdsD k ={(x i,˜yi)}with observed
+labels in{1, . . . , C}; the true labelsyi are never observed.
+(X, Y,˜Y , K)denote the image, true label, observed label,
+and client of a random training sample. The class prior
+of clientkisπ k(c) =P(Y=c|K=k), and its
+class-conditional noise transition matrix isT k(j|c) =
+P( ˜Y=j|Y=c, K=k); together they form the
+client’slabeling signature. Label noise isclient-specific
+whenT k varies across clients; our syntheticnoise spectrum
+lets clients differ in how many classes each class flips into
+(Appendix D). Thetrustof a sample with imagexand ob-
+served labeljat clientkis the probability that its label is
+correct,w ⋆(x, j, k) =P(Y=j|X=x, ˜Y=j, K=k).
+FedSO in brief.Each client splitsD k into two foldsA k
+andB k. Teacher A is trained with FedAvg on the A folds
+of all clients and teacher B on the B folds, so each sample
+has anin-sampleprediction from the teacher that trained on
+it and anout-of-foldpredictionq(· |x), itssecond opinion,
+from the other teacher. Each teacher’s temperature is fitted
+on held-out noisy labels through a fixed reference matrixT0
+(diagonal0.5, off-diagonal0.5/(C−1)), and the reference
+priormis its mean calibrated prediction. Clientkturns
+the second opinion into evidenceL(c, x) =q(c|x)/m(c),
+estimates its labeling signature(ˆπk, ˆTk)from its own data
+by MAP-EM, and infers the posterior
+ˆpk(c|x, j) = L(c, x) ˆπk(c) ˆTk(j|c)P
+c′ L(c′, x) ˆπk(c′) ˆTk(j|c ′) ,(8)
+whose value at the observed label,w= ˆp k(j|x, j), is
+FedSO’s trust. The student trains with FedAvg on all orig-
+inal labels with the loss(w/¯w)ℓ SCE, where¯wis the mean
+trust over allnsamples.
+Scores compared in the diagnostics.Thein-sample score
+and theout-of-fold scoreof a label are the calibrated proba-
+bilities that the in-sample and out-of-fold predictions assign
+to the observed label. A score used alone (score only) is
+the trust itself. Trust inference through the client’ssigna-
+turepasses the prediction through Eq. (8) with that client’s
+estimates, and FedSO applies it to out-of-fold predictions.
+Ashared signatureis one signature for all clients instead,
+the reference priormand a jointly fitted transition matrix.
+At a threshold of 0.5, Accw is the share of wrong labels ac-
+cepted and Rejc the share of correct labels rejected; AUROC
+measures how well the trust separates correct from wrong
+labels;wrong shareis the fraction of the total trust carried
+by wrong labels;clean meanis the mean trust of correct
+labels; and ECE is the expected calibration error over 10
+equal-width bins [7].
+Roadmap.Table 4 lists the notation. Appendix B proves
+the statements of Sec. 4 and bounds how trust estimation
+errors affect the student’s risk. Appendix C gives the al-
+gorithm and every implementation detail, and Appendix D
+the experimental setup and benchmarks. Appendix E de-
+scribes the baselines, their adaptations, and unified initial-
+ization. Appendix F reports the full results, Appendices G
+and H vary the number of clients and how errors are shared,
+and Appendix I covers design variants. Appendix J collects
+score calibration, the estimated transition matrices, qualita-
+tive examples, locality, and real-world noise. Appendices K
+and L cover cost and limitations.
+11
+[PDF page 12]
+Table 4.Notation.
+Symbol Meaning
+M,Cnumber of clients, number of classes
+Dk,n k,ndata of clientk, its size,n= Pk nk
+θr,θ rk global model in roundr, local model of clientk
+(X, Y,˜Y , K)image, true label, observed label, client
+x,j,can image, its observed label, a candidate class
+πk(c)class prior of clientk,P(Y=c|K=k)
+Tk(j|c)transition matrix of clientk,P( ˜Y=j|Y=
+c, K=k)
+T0 reference matrix, diagonal0.5
+q(c|x)calibrated out-of-fold prediction (second opinion)
+qm(c|x)Bayes posterior under priorm,∝p(x|c)m(c)
+m(c)reference prior, mean calibrated prediction
+L(c, x)evidence,q(c|x)/m(c)
+ˆπk, ˆTk clientk’s estimated signature (prior and matrix)
+w⋆(x, j, k)trust,P(Y=j|X=x, ˜Y=j, K=k)
+w,ˆwFedSO’s trust; any estimate ofw ⋆
+¯wmean trust over allnsamples
+ℓ,Bloss, its upper bound
+Rw(f)weighted risk,E[w ℓ(f(X), ˜Y)]/E[w]
+Rcor(f)risk on correct labels,E[ℓ(f(X), Y)| ˜Y=Y]
+Rclean(f)clean risk,E[ℓ(f(X), Y)]
+ν,¯νprobability that a label is kept, its mean
+qc,α c q(c|x)(q m(c|x)in the ideal case); teacher’s
+distribution overc̸=j,q c/(1−q j )
+λk client factor in the odds decomposition
+ˆU,U ⋆ actual and ideal unnormalized posteriors of a sample
+rc(x)likelihood ratiop(x|c)/p g(x)
+vk(j)trust from client statistics alone,P(Y=j| ˜Y=
+j, K=k)
+ηk teacher mass on classes that clientkflips intoj
+ρshare of each client’s labels that are flipped (0.4)
+sk,ℓ k sparsity of clientk, its flip targets per class
+τ,βtemperature, matrix pseudo-count strength
+B. Proofs
+Proposition 1 (trust identity).For any predictorfand
+lossℓ≥0, withP( ˜Y=Y)>0,
+E[w⋆ ℓ(f(X), ˜Y)] =E[1{ ˜Y=Y}ℓ(f(X), Y)],(9)
+andR w⋆ (f) =R cor(f).
+Proof.On{ ˜Y=Y}we haveℓ(f(X), Y) =ℓ(f(X), ˜Y),
+so the right-hand side equalsE[1{ ˜Y=Y}ℓ(f(X), ˜Y)] =
+E
+
+ℓ(f(X), ˜Y)E[1{Y= ˜Y} |X, ˜Y , K], and the inner
+expectation isw ⋆(X, ˜Y , K). Takingℓ≡1givesE[w ⋆] =
+P( ˜Y=Y), henceR w⋆ (f) =E[ℓ(f(X), Y)| ˜Y=Y].□
+Retention.Letν(x, y, k) =P( ˜Y=y|X=x, Y=
+y, K=k)be the probability that a label is kept and¯ν=
+E[ν]. ThenR cor(f) =E[ν ℓ(f(X), Y)]/¯ν, and for a loss
+with values in[0, B]
+|Rcor(f)−R clean(f)| ≤B2 · E|ν−¯ν|¯ν .(10)
+Proof.R cor −R clean =E[(ν/¯ν−1)ℓ]andE[ν/¯ν−1] = 0,
+soℓmay be replaced byℓ−B/2, whose absolute value is
+at mostB/2.□The two risks coincide whenνis constant.
+Our synthetic generator flips 40% of each client’s labels,
+drawn uniformly at random within the client and indepen-
+dently of the image and the class, so the retention probabil-
+ity is the same for all samples. Real-world noise carries no
+such guarantee.
+Proposition 2 (posterior form).Under (A1) ˜Y⊥X|
+(Y, K), the class-conditional noise of [24, 26], and (A2)
+X⊥K|Y, for any full-supportmandq m(c|x)∝
+p(x|c)m(c), the posteriorP(Y=c|x, j, k), whenever
+its normalizer is positive, is proportional to
+qm(c|x)
+m(c) πk(c)T k(j|c).(11)
+Proof.By Bayes’ ruleP(Y=c|x, j, k)∝p(x|
+c, k)πk(c)P( ˜Y=j|x, c, k). By (A2) the first factor is
+p(x|c), by (A1) the third isT k(j|c), andp(x|c)∝
+qm(c|x)/m(c)as a function ofc, the identity behind prior-
+shift correction [29].□
+Corollary 1 (odds decomposition) and the spectrum
+case.Dividing thec=jterm of Eq. (8) by the sum of
+the others, withL(c, x) =q(c|x)/m(c),q c =q(c|x),
+andα c =q c/(1−q j), gives for FedSO’s trust
+w
+1−w = qj1−q j λk,(12)
+where
+λk = ˆπk(j) ˆTk(j|j)/m(j)P
+c̸=j αc ˆπk(c) ˆTk(j|c)/m(c) .(13)
+This identity holds for the actual teacher and the estimated
+signature. The same algebra applied to Eq. (11), with
+q=q m and the true signature, givesw ⋆/(1−w ⋆) =
+λk qj/(1−q j). The spectrum case below uses the true sig-
+nature. Under the noise spectrum,T k(j|j) = 1−ρand
+Tk(j|c) =ρ/ℓ k if clientkflips classcintojand0oth-
+erwise. Withπ k =mthe denominator is(ρ/ℓ k)η k with
+ηk = Pc̸=j αc1{c→jat clientk}, so forq j <1and
+ηk >0,λ k = (1−ρ)ℓ k/(ρ ηk). For a dispersed client ev-
+ery class flips intoj,η k = 1, and withC= 100,ρ= 0.4,
+ℓk = 99we getλ k = 148.5, so a teacher probability of
+0.05(odds0.0526) becomes posterior odds7.82and a trust
+of0.887. Forℓ k = 1,λ k = 1.5/ηk.
+Lemma 1 (trust is monotone in the teacher’s score).For
+fixedπ k,T k, andmwithπ k(j)T k(j|j)>0, and fixed
+alternativesα, the trust is increasing inq j, andw→1
+asq j →1.This follows from the decomposition, since
+λk does not depend onq j and is positive under this condi-
+tion. FedSO’s estimates satisfy it, through the prior pseudo-
+counts and the diagonal constraint on the transition matrix
+12
+[PDF page 13]
+(Appendix C). If the teacher has trained on(x i,˜yi), mem-
+orization drivesq j up for exactly the labels it has fit, and
+trust inference multiplies the inflated odds byλ k; out-of-
+fold scoring removes this dependence path.
+Proposition 3(Plug-in error).Forˆw∈[0,1]withb=
+E[ ˆw]>0,d=E[w ⋆]>0, andℓ∈[0, B], define
+R ˆw(f) =E[ ˆwℓ(f(X), ˜Y)]/b. Then|R ˆw(f)−R cor(f)| ≤
+BTV( ˆw/b, w⋆/d)≤BE|ˆw−w ⋆|/bfor allf, where
+TV(u, v) =12 E|u−v|.
+Proof.By Prop. 1,R ˆw −R cor =E[( ˆw/b−
+w⋆/d)ℓ(f(X), ˜Y)]. The weight difference has mean zero,
+soℓmay be replaced byℓ−B/2, giving the first inequality.
+For the second, 12 E|ˆw/b−w⋆/d| ≤12  E|ˆw−w⋆|/b+|d−
+b|/b
+
+≤E|ˆw−w ⋆|/b.□
+Lemma 2 (stability of trust inference).For nonnegative
+ˆU , U⋆ ∈R C with positive sums and anyj,
+ ˆUjP
+c ˆUc
+− U ⋆jP
+c U ⋆c
+ ≤min n1, ∥ ˆU−U ⋆∥1P
+c U ⋆c
+o
+.(14)
+Proof.Lets= ˆUj/ Pc ˆUc ∈[0,1]. The difference equals
+(1−s)( ˆUj −U ⋆j )−s Pc̸=j( ˆUc −U ⋆c )/ Pc U ⋆c , whose
+absolute value is at most∥ ˆU−U ⋆∥1/ Pc U ⋆c . Both ratios
+lie in[0,1].□
+With ˆUc =L(c, x) ˆπk(c) ˆTk(j|c)andU ⋆c =
+qm(c|x)
+m(c) πk(c)T k(j|c), the two ratios are the estimated
+trustw(Eq. (8)) and the ideal trustw ⋆ (Prop. 2). Ap-
+plying Eq. (14) to these quantities bounds|w−w ⋆|by
+min{1,∥ ˆU−U ⋆∥1/ Pc U ⋆c }. It allows zeros inT k. Be-
+causeq m(c|x)/m(c)∝p(x|c)for every full-supportm,
+U ⋆ may use the samemas FedSO, and then
+ˆUc −U ⋆c = q(c|x)−q m(c|x)m(c) ˆπk(c) ˆTk(j|c)
++ qm(c|x)m(c)  ˆπk(c) ˆTk(j|c)−π k(c)Tk(j|c) ,(15)
+so the teacher’s error and the signature’s error enter
+separately. Since|w−w ⋆| ≤1always, Prop. 3
+givessup f |Rw(f)−R cor(f)| ≤BE
+
+min{1,∥ ˆU−
+U ⋆∥1/ Pc U ⋆c }/E[w]. The bound describes how given er-
+rors reach the trust. It does not measure how far a trained
+teacher is fromq m.
+A reference teacher fitted to the noisy labels.Under (A1)
+and (A2), the population minimizer of the cross-entropy on
+the pooled noisy labels is¯q(u|x) =P( ˜Y=u|X=
+x) = Pc pg(c|x) ¯T(u|c), wherep g is the clean posterior
+of the pooled data, with class priorπ g, and ¯T(u|c) =P
+k P(K=k|Y=c)T k(u|c)is the pooled transition
+matrix. Its mean prediction is¯m(u) =P( ˜Y=u), and with
+rc(x) =p(x|c)/p g(x), Bayes’ rule gives
+¯q(u|x)
+¯m(u) =
+X
+c
+P(Y=c| ˜Y=u)r c(x).(16)
+The evidence of such a teacher for classumixes the likeli-
+hood ratios of the classes from which pooled labelsucome.
+Letw noisy be the trust inferred from this evidence through
+the true signature. Then|w−w ⋆| ≤ |w−wnoisy|+|w noisy −
+w⋆|, where Lemma 2, with the reference’s unnormalized
+posterior in place ofU ⋆, bounds the first term and the sec-
+ond is the bias of the reference itself. For balanced classes
+and a symmetric pooled transition matrix with flip rateρ,
+P(Y=c| ˜Y=u) =κ1{c=u}+ (1−κ)/Cwithκ=
+1−ρC/(C−1), so the evidence becomesκ r u(x) + 1−κ.
+Writeµ c =π k(c)Tk(j|c),Z 1 = Pc rc(x)µ c,Z 0 =P
+c µc, andv k(j) =µ j/Z0 =P(Y=j| ˜Y=j, K=k)
+for the trust that uses the client’s statistics alone. Forκ >0,
+wnoisy =ω w⋆ + (1−ω)v k(j),(17)
+whereω=κZ 1/
+ 
+κZ1 + (1−κ)Z 0
+
+, and therefore
+|wnoisy −w ⋆|= (1−ω)|v k(j)−w ⋆|. Through the client’s
+signature, even a teacher fitted to symmetric noise moves
+the client-only trust towardw ⋆, andωgrows withZ 1/Z0,
+the likelihood ratio of the image averaged over the classes
+from which this client writesj. The pooled transition ma-
+trices of our benchmarks are not exactly symmetric (Ap-
+pendix D), and shared targets (Appendix H) concentrate
+P(Y=c| ˜Y=u)on fewer classes.
+Trust from the student’s own predictions.Fix a tran-
+sition matrixTand compute the posterior from the stu-
+dent,u c ∝p θ,c T(j|c), held fixed for one step. The
+soft cross-entropy− Pc uc logp θ,c then has logit gradi-
+entp θ −u, exactly the gradient of the forward-corrected
+loss−log Pc pθ,c T(j|c)[26]. Training on this soft tar-
+get is therefore forward correction with the student as the
+predictor, and it inherits whatever the student memorizes.
+FedSO’s trust instead comes from teachers never trained on
+the label and is frozen before the student starts.
+C. Algorithm and protocol
+Cross-fitting.Duplicate images, identified by fingerprint,
+are kept in one fold. On ICH every slice of a patient stays
+in one fold of one client, one inner fold, and one calibration
+set. Each teacher trains for 60 rounds with standard cross-
+entropy and the federation settings of the student. Calibra-
+tion samples are scored by the teacher of the other fold, like
+all other samples. For the in-sample control, the same two
+teachers score the fold they trained on. Calibration sam-
+ples, on which neither teacher trained, keep their out-of-fold
+scores.
+13
+[PDF page 14]
+Algorithm 1: FedSO.
+Input:clientsk= 1..MwithD k; roundsR T (teachers),R S
+(student).
+1. Each client splitsD k into foldsA k, Bk, with duplicate im-
+ages and every patient they belong to in one fold, and holds
+out about 10% of each fold for calibration.
+2. Train teacher A with FedAvg on{A k}and teacher B on
+{Bk}forR T rounds (calibration samples excluded).
+3. For each teacher: fitτfrom per-client sums ofP log Pc qτ (c|x)T 0(˜y|c)on its calibration samples;
+computemfrom per-client mean calibrated predictions.
+4. Each client scores every sample with the teacher of the other
+fold:L(c, x) =q(c|x)/m(c).
+5. Each client, within each outer fold and for each of three inner
+folds: fitˆπk, ˆTk by MAP-EM on the other two inner folds,
+selectingβby held-out noisy-label likelihood; computew=
+ˆpk(˜y|x,˜y)for the held-out inner fold.
+6. Clients send Pi wi andn k; the server returns¯w.
+7. Train the student with FedAvg forR S rounds on all original
+labels with loss(w/¯w)ℓSCE.
+Calibration.logτis fitted on[−2,3]by a bounded scalar
+optimizer, each evaluation summing one value per client;
+the objective usesT 0 with diagonal0.5and off-diagonal
+0.5/(C−1). The reference prior averages each client’s
+mean calibrated prediction, weighted by the number of sam-
+ples the teacher trained on at that client. The diagonal0.5
+ofT 0 is a fixed reference value, not an estimate of the noise
+rate.
+Local estimation.Clientkfits its signature on a setSof
+its own samples, using only the evidenceL(c, x i) =q(c|
+xi)/m(c)and the observed labels˜y i. EM starts from the
+uniform prior and ˆTk =T 0 and alternates two steps. The
+E-step evaluates Eq. (8) at the current estimates for every
+i∈S,
+γi(c) = L(c, xi) ˆπk(c) ˆTk(˜yi |c)P
+c′ L(c′, xi) ˆπk(c′) ˆTk(˜yi |c ′) .(18)
+The M-step counts with these soft assignments and adds
+pseudo-counts. The prior receives 25 pseudo-counts in to-
+tal, spread uniformly over the classes,
+ˆπk(c) =
+P
+i∈S γi(c) + 25/C
+|S|+ 25 .(19)
+Each row of the transition matrix receivesβpseudo-counts
+ofT 0,
+N(c, j) =β T0(j|c) +
+X
+i∈S: ˜yi=j
+γi(c),(20)
+˜Tk(j|c) = N(c, j)P
+j′ N(c, j′) .(21)
+If a row has ˜Tk(c|c)<0.5, its diagonal is set to0.5and its
+off-diagonal entries are rescaled in proportion to sum to0.5;
+otherwise ˆTk = ˜Tk. This keeps every label more likely right
+than wrong at each client and rules out solutions that swap
+classes. On CIFAR-100N, 25 of the 100 classes are labeled
+correctly less than half the time, below this floor, and FedSO
+still leads there by 2.84 points (Tab. 1). Forβ=∞the
+matrix stays atT 0 and only the prior is fitted. EM stops
+when the largest change inˆπk and ˆTk falls below10 −8, with
+up to 1,500 iterations, extended to 6,000 if needed, and all
+fits converged.
+Choosingβand scoring.Let¯p i(c)∝L(c, x i) ˆπk(c)be
+the class posterior of sampleibefore its label is seen. A can-
+didate fit is judged by the log-likelihood of held-out noisy
+labels,
+J(β) =
+X
+i∈V
+log
+X
+c
+¯pi(c) ˆTk(˜yi |c),(22)
+the probability that the fitted signature assigns to the la-
+bel the client actually wrote on a validation setV. Each
+client splits its out-of-fold samples into three inner folds.
+To score inner foldh, the other two foldsaandbselect
+β∈ {5,25,100,400,∞}by fitting onaand validating on
+b, and vice versa, and summing the two scores. The selected
+βis then refitted ona∪b, and the trust of every sample inh
+is computed from Eq. (8) with these estimates. No sample’s
+own label enters the statistics that score it.
+Student.ℓ SCE(p, j) = 0.1 (−logpj)− Pc pc log ˜ej,c with
+˜ej,c = max(e j,c,10 −4), wheree j is the one-hot label, and
+probabilities are clipped at10 −7 in the reverse term. Away
+from the clipping boundaries, withA=−log 10 −4, the
+gradient with respect to the logits is(w/¯w)(0.1 +A pj)(p−
+ej). Trust is a fixed coefficient from outside the student,
+while the SCE factor grows with the student’s own con-
+fidence in the observed label. Local SGD momentum is
+reset every round, and the server aggregates by Eq. (7).
+Global normalization preserves differences in clients’ mean
+inferred trust in the federated objective; the explicit FedAvg
+weights are unchanged.
+Communication.Besides model parameters, each client
+sends the value of the temperature objective at every tem-
+perature the scalar optimizer queries (per teacher), its mean
+calibrated prediction (Cnumbers), and Pi wi. No per-
+sample quantity, prior, or transition matrix is sent.
+D. Experimental setup
+Federation and training.All benchmarks use 20 clients,
+a Dirichlet(0.5) class split, and full participation (10 to 100
+clients in Appendix G). Each round runs 5 local epochs
+of SGD with momentum 0.9 and weight decay5×10 −4.
+Teachers and student reset local momentum every round,
+while during pretraining each client keeps its momentum
+across rounds. CIFAR models are ResNet-18 trained with
+14
+[PDF page 15]
+batch 64 and learning rate 0.01, and ICH uses ResNet-
+18 at224×224with batch 32 and learning rate 0.001.
+The student trains for 200 (CIFAR-10), 250 (CIFAR-100),
+300 (CIFAR-10N/100N), and 100 (ICH) rounds, and every
+baseline gets the same number of downstream rounds. We
+report the mean of the last 10 rounds of this budget; accu-
+racy on the balanced CIFAR test sets equals macro recall,
+and on ICH we report macro recall. Every number in the
+tables is the mean over training seeds 1, 2, and 3 of the last-
+10-round mean, with sample standard deviations across the
+seeds. The clients, folds, observed labels, and pretrained en-
+coder are fixed, so the seeds measure training randomness.
+New class splits and noise draws appear in Appendix G, one
+for each number of clients, and new error structures in Ap-
+pendix H. All diagnostics use the same three seeds, except
+the single-seed study of Appendix H. Only the examples of
+single images and clients (Fig. 4, Figs. 12 and 14) come
+from one training seed, seed 1.
+Initialization.Teachers and student of FedSO start from
+the same encoder, trained with FedAvg on the clients’ im-
+ages by contrastive learning [3] without labels, for 100
+rounds from random weights on CIFAR and 60 rounds from
+ImageNet weights on ICH. The two contrastive views are a
+weak (random crop and flip) and a strong (RandAugment)
+augmentation on CIFAR, and two random flips with bright-
+ness and contrast jitter on ICH. The InfoNCE temperature
+is 0.07. The supervised stages use random crops and flips
+on CIFAR and random flips on ICH. Baselines follow the
+initialization of their original methods; Tab. 6 reruns five of
+them from FedSO’s encoder.
+Noise spectrum.For clientk,ℓ k = max{1,round((1−
+sk)(C−1))}withs k ∼Beta(0.5,0.5); for every class
+c,ℓ k targets are drawn without replacement from the other
+classes, independently across clients and classes. A fixed
+corruption mask, drawn uniformly at random within each
+client, selects 40% of its labels; a selected label of classc
+takes one of clientk’s targets forcuniformly at random.
+CIFAR-10 instance:ℓ k for clients 0–19 is 1, 1, 1, 5, 8, 8, 4,
+1, 2, 1, 3, 1, 1, 1, 1, 9, 4, 3, 2, 2; 19,992 labels are flipped
+(39.98%).CIFAR-100 instance:ℓ k is 95, 1, 58, 32, 99, 5,
+47, 66, 84, 89, 19, 26, 78, 20, 6, 99, 28, 2, 76, 99; 20,001
+labels are flipped (40.00%). Pooled over clients, every class
+has flip targets in all other classes, and the largest target
+receives 33% (CIFAR-10) and 8% (CIFAR-100) of a class’s
+flipped labels on average.ICH:the same generator on five
+classes.
+CIFAR-N.We use the original CIFAR images with the of-
+ficialworse_label(CIFAR-10N) andnoisy_label
+(CIFAR-100N fine) annotations; 40.2% of the training la-
+bels differ from the clean labels in both. The clients split
+the images with the same Dirichlet(0.5) protocol; the noise
+therefore follows the annotators, not the clients.
+ICH.We use the preprocessed five-class benchmark re-
+leased with FedNoRo [35], built from the RSNA brain CT
+hemorrhage challenge data [5], with its training and test lists
+of 47,578 and 20,391 CT slices. The released lists name
+each slice by an image ID, without patient identifiers, so
+we rebuild the split at the patient level. Patient identifiers
+and pixel-identical slices are merged into groups, and the
+groups are divided 7:3 at random once. The result is 47,672
+training slices from 4,863 patients and 20,297 test slices
+from 2,080 patients, with no patient, study, series, or image
+shared between the two sets. Training classes range from
+1,139 (epidural) to 20,069 (subdural) slices, the 20 clients
+hold 389 to 10,813 slices each, inputs are 224×224, and
+we report macro recall. Every method uses the same split,
+clients, folds, and observed labels. The RSNA data are pub-
+lic and de-identified, and no new data were collected from
+human subjects. On the original slice-level lists of Fed-
+NoRo, FedSO is also best, with 48.01 / 49.07 / 48.05 in
+macro recall, precision, and F1 against 42.57 / 42.69 / 42.23
+for the strongest baseline.
+E. Baselines
+Every baseline keeps the stages and hyperparameters of its
+original method, adapted only to the common federation
+(20 clients, Dirichlet(0.5), 5 local epochs) and to the down-
+stream budget; label-free pretraining stages (FedLTF: 100
+rounds; FedRG: 100 rounds on CIFAR, 60 on ICH) are not
+counted in that budget. FedBeat’s second stage estimates a
+transition model with the classifier frozen, which shows as
+a flat segment in its accuracy curves. Table 5 lists the stage
+lengths of the multi-stage baselines, read from the logs of
+the reported runs. Stage lengths are the same in all seeds
+except for FedEFC.
+FedBeat on ICH.With its default confidence threshold
+(0.65), FedBeat selects 553, 969, and 603 of the 47,672
+slices after warm-up, 1.2%, 2.0%, and 1.3%. Its pre-
+registered fallback for an empty selection is therefore never
+used, and its 10/57/33 stages are kept. Training on this
+small share of the data, the runs collapse onto different sin-
+gle classes: the mean per-class recall is 80.5 / 19.4 / 14.6 /
+0.0 / 0.0 in seed 1, 89.2 / 0.0 / 18.3 / 0.1 / 0.0 in seed 2, and
+0.0 / 0.0 / 59.5 / 40.8 / 0.0 in seed 3.
+FedNed.We run the official code with execution fixes only.
+FedNed needs unlabeled images on the server; we give
+it 128 (CIFAR-100 images for CIFAR-10/10N, CIFAR-10
+images for CIFAR-100/100N, images removed from the
+training pool for ICH), data that no other method receives.
+With its original threshold (relative entropy 0.12), its detec-
+tor flags no extremely noisy client in any round, seed, or
+benchmark (the largest value is 0.09), so FedNed runs its
+FedAvg branch throughout and its mean stays within 0.1
+points of FedAvg on the four CIFAR benchmarks. In our
+15
+[PDF page 16]
+0 100 200
+Round
+60
+70
+80
+90
+Test accuracy (%)
+CIFAR-10
+0 100 200
+Round
+30
+40
+50
+60
+70 CIFAR-100
+0 100 200 300
+Round
+60
+70
+80
+CIFAR-10N
+0 100 200 300
+Round
+40
+50
+60
+CIFAR-100N
+FedSO
+FedAvg
+FedProx
+SCE
+Co-teaching
+INCV
+CL
+FedCorr
+FedRN
+FedNoRo
+FedELC
+FedBeat
+FedEFC
+FedLTF
+FedRG
+FedNed
+Figure 9.Test accuracy during training(10-round means averaged over three seeds). FedSO is the thick blue line. FedBeat’s flat segment
+is its transition-estimation stage, during which the classifier is frozen.
+Table 5.Stage lengths of the multi-stage baselines(downstream
+rounds). Stages in order: FedCorr preprocessing, clean-client fine-
+tuning, all clients; FedNoRo and FedRN warm-up, then their main
+stage; FedELC warm-up, label correction; FedBeat warm-up, tran-
+sition estimation, forward training; FedEFC pre-stopping (range
+over seeds; forward correction fills the rest of the budget); FedLTF
+linear probe, guided fine-tuning. FedAvg, FedProx, SCE, Co-
+teaching, and FedNed train in one stage, and INCV and CL screen
+labels before a full downstream run (see text). FedLTF and FedRG
+are preceded by label-free pretraining that is not counted (Tab. 16).
+FedEFC ends pre-stopping adaptively, and on ICH it reaches for-
+ward correction in two of the three seeds, for 2 and 4 rounds.
+Method C10 C100 ICH C10N C100N
+FedCorr 5/103/92 10/120/120 4/48/48 5/155/140 10/145/145
+FedNoRo 10/190 10/240 10/90 10/290 10/290
+FedRN 100/100 100/150 20/80 100/200 100/200
+FedELC 20/180 20/230 20/80 20/280 20/280
+FedBeat 15/85/100 15/85/150 10/57/33 15/85/200 15/85/200
+FedEFC 150–197 135–167 96–100 141–191 132–169
+FedLTF 20/180 20/230 20/80 20/280 20/280
+FedRG 200 250 100 300 300
+benchmarks every client is noisy to a similar degree; what
+differs is the shape of the noise, which a client-level detector
+does not see.
+INCV and CL.Both methods were proposed for central-
+ized data. We federate them with FedAvg, so every model
+they train is trained across all clients and every per-sample
+decision is made on the client that holds the sample. All
+other components follow the original methods, which start
+from random weights. For CL, each client splits its data into
+four folds by image fingerprint. Four cross-validation mod-
+els are trained with FedAvg for 70 rounds, each on three
+folds of every client, and each client scores its fourth fold
+with the model that did not train on it. Each client then ap-
+plies the official cleanlab filter [25] (pruning by both class
+and noise rate) to its own out-of-fold predictions, with a
+confident joint estimated from its own labels, and removes
+the flagged labels. A fresh model is then trained with Fe-
+dAvg on the kept labels, with the class weighting and loss
+of the original method. INCV [2] keeps its four screening
+iterations. In each, every client splits its remaining candi-
+dates into two halves, a fresh model is trained with FedAvg
+for 10 rounds on the selected samples and one half of every
+client, and each client judges its other half with this model
+before the halves swap. Each client estimates its own noise
+rate and keeps its own selection. The downstream stage
+keeps INCV’s two networks with small-loss cross-updates,
+trained with FedAvg, and we report the first network, fixed
+in advance. Neither screening stage is counted in the down-
+stream budget. CL keeps 53%, 30%, 36%, 54%, and 46% of
+the training labels on CIFAR-10, CIFAR-100, ICH, CIFAR-
+10N, and CIFAR-100N, where about 60% are correct, so on
+CIFAR-100 its model trains on less than a third of the data.
+On the 100-class benchmarks the accuracy of CL oscillates
+strongly from round to round, which accounts for its large
+standard deviations. On ICH, INCV concentrates on the
+majority class (mean per-class recall 0.0 / 20.1 / 25.0 / 26.5
+/ 87.9).
+Unified initialization.In Tab. 6 every method starts from
+the same self-supervised encoder as FedSO. FedSO stays
+ahead of every baseline, and the SCE student without trust
+(the no-trust row of Tab. 2) shows that the trust adds 5.70
+points on CIFAR-10 and 5.62 on CIFAR-100 with the en-
+coder held fixed.
+Table 6.Unified initialization(accuracy, %): every method starts
+from the same self-supervised encoder. Mean and standard devia-
+tion over three seeds.
+Method CIFAR-10 CIFAR-100
+INCV 86.24±0.16 62.19±0.19
+CL 80.64±0.59 24.04±20.63
+FedCorr 75.02±1.26 56.10±0.48
+FedNoRo 73.17±0.49 46.04±3.86
+FedELC 74.68±1.21 48.98±0.76
+SCE (no trust) 82.14±0.16 62.41±0.15
+FedRG 83.70±0.25 64.55±0.08
+FedSO 87.84±0.04 68.03±0.19
+16
+[PDF page 17]
+F. Full results
+Tables 7 and 8 give every entry of Tab. 1 with its seed vari-
+ation, and Tab. 10 lists every metric of FedSO.
+Best windows.For each seed we take the best 10-round
+window within the budget, average it over the seeds, and
+compare it to the final window. FedSO reaches 88.00vs.
+87.84 (CIFAR-10), 68.13vs. 68.03 (CIFAR-100), 83.80vs.
+83.54 (CIFAR-10N), and 61.77vs. 61.39 (CIFAR-100N).
+FedRG has the highest best window among the baselines on
+all four, 85.81vs. 83.70, 65.10vs. 64.55, 81.76vs. 78.06,
+and 59.66vs. 58.55, ending between rounds 55 and 154.
+Many baselines peak within the first 50 rounds and decay
+(Fig. 9),e.g. FedAvg 80.31vs. 72.77 and FedEFC 78.05
+vs. 66.07 on CIFAR-10. On ICH the accuracy of FedSO
+peaks in the first 20 rounds (69.79vs. 60.81) and that of the
+strongest baseline in the first 15 (64.66vs. 52.08). The best
+macro-recall windows are 53.62 for FedSO and 49.86 for
+the strongest baseline.
+G. Number of clients
+The main benchmarks fix 20 clients. Here the same 50,000
+CIFAR training images go toM∈ {10,50,100}clients.
+For eachMa new Dirichlet(0.5) class split and a new noise
+spectrum are drawn before any training, with the rule and
+the rate (ρ= 0.4) of the main benchmarks. At a givenM
+every method sees the same clients, labels, and folds, and
+M= 20is the main benchmark itself. A change ofM
+thus also changes the partition and the noise draw, so the
+comparison that matters is between methods at eachM.
+The baselines are FedRG and SCE, the two strongest
+baselines of Tab. 1 on both datasets, and FedCorr, a client-
+level method, all fixed before the runs. As in the main
+experiments, FedSO starts from a self-supervised encoder,
+here trained on each new partition, and each baseline keeps
+the initialization of its original method. FedSO keeps all its
+settings. The only adaptation concerns a teacher’s training
+half at a client that is smaller than one batch, which keeps
+its single partial batch. This affects three CIFAR-10 clients
+atM= 100, whose smallest half has 40 images.
+FedSO leads at everyM(Tab. 11 and Fig. 8), by 2.07 to
+4.14 points on CIFAR-10 and 2.01 to 6.00 on CIFAR-100,
+and its worst seed exceeds the best seed of every baseline at
+everyM. The lead is largest atM= 100on CIFAR-100,
+the setting with the smallest clients. The trust holds up on
+small clients. AtM= 100the smallest CIFAR-10 client
+has 116 images, and the trust still reaches AUROC .959 and
+.953 and puts 10.1% and 10.7% of the total weight on wrong
+labels, against 7.1% and 9.1% atM= 20and 40% without
+trust.
+H. Shared errors across clients
+In the noise spectrum every client draws its own flip targets,
+so the errors of different clients rarely coincide, and aggre-
+gation dilutes them in the teachers (Sec. 4.2). Here each
+class has one random ranking of the other classes, shared
+by all clients, and clientksends the flipped labels of that
+class to the firstℓ k classes of this ranking. Clients with the
+sameℓ k thus share their targets, and the targets of a con-
+centrated client lie among those of a more dispersed one.
+Each corrupted label keeps its slot, moving from a target of
+its client’s original set (in class order) to the target of the
+same rank in the new set, and a client withℓ k =C−1
+keeps its labels. The split, which labels are corrupted, how
+many flip from each class at each client, and everyℓk there-
+fore stay as in the noise spectrum, and only where the flips
+go changes. The teachers are retrained, calibration and sig-
+natures are refitted, and FedSO and the unweighted SCE
+student are trained with seed 1 (Tab. 12).
+Shared targets make the out-of-fold teacher agree with
+more wrong labels, as the dilution argument predicts. On
+CIFAR-10 it predicts 11.2% of them in seed 1, against 4.7%
+under the noise spectrum, and the trust AUROC falls from
+.977 to .960. Most CIFAR-100 clients are dispersed, so
+shared targets change their transition matrices little, and the
+teacher and the trust barely move. Against the true classes
+the teacher stays calibrated (ECE .055 and .035). The trust
+keeps its value for the student. FedSO stays within 0.54
+points of its noise-spectrum accuracy, while the unweighted
+student loses 2.05 and 0.38 points, so the gain grows to 7.29
+and 6.27 points.
+I. Variants
+Table 13 collects the variants of the teachers and of the trust,
+and Tab. 14 crosses the student loss with the trust. Each
+row reuses FedSO’s teachers and retrains the student under
+the same protocol, changing only what its name indicates.
+The subscript names what differs from FedSO. FedSOshared
+takes the signature from the whole federation instead of the
+client. Every client infers trust from its evidence with the
+reference priormand one transition matrix per teacher, fit-
+ted by the same EM on the sums of all clients’ expected
+counts, with the same inner folds andβgrid. The other two
+variants change how the trust is used. FedSO mask keeps
+the original labels with weight1{w≥0.5}, and FedSO
+relabel replaces labels withw <0.5by the posterior’s most
+likely class and trains with unit weights. On the training
+set, the student memorizes 7.9% and 16.1% of the wrong
+labels with in-sample scores used alone, against 9.6% and
+36.3% with trust inferred from in-sample scores, and 6.3%
+and 9.2% with FedSO shared (FedSO: 3.9% and 5.5%). With
+a CE student these become 41.3% and 88.0% with trust in-
+ferred from in-sample scores and 11.8% and 22.4% with
+17
+[PDF page 18]
+Table 7.Main results with seed variation.Mean and sample standard deviation over training seeds 1, 2, and 3: accuracy, or macro recall
+on ICH (%). Underline: best baseline.vs. Best: gain of FedSO over the best baseline.
+Method CIFAR-10 CIFAR-100 ICH CIFAR-10N CIFAR-100N
+FedAvg 72.77±0.5340.67±0.6626.68±0.4069.11±0.6750.91±0.05
+FedProx 71.84±0.3140.23±0.6327.08±0.4067.32±0.4950.08±0.41
+SCE 81.80±0.3154.61±0.8629.52±0.9279.50 ±0.1253.95±0.63
+Co-teaching 75.58±0.2548.62±0.7027.30±0.6675.31±0.4054.82±0.11
+INCV 72.86±1.1542.35±0.6731.87±1.6975.91±0.6044.30±0.51
+CL 78.88±0.4622.21±7.0728.87±0.4677.15±0.8134.21±5.15
+FedCorr 75.95±6.5851.79±0.6323.43±1.1872.76±2.1954.67±0.68
+FedNoRo 66.92±2.6842.52±1.8029.35±0.4565.53±0.4051.54±0.37
+FedRN 77.71±0.6046.35±0.2828.31±0.4474.37±0.5153.46±0.41
+FedELC 76.54±1.8339.52±0.6929.29±0.6670.16±0.5648.81±1.03
+FedBeat 76.69±0.9048.64±0.3521.50±1.4366.60±0.6052.55±0.21
+FedNed 72.76±0.1640.70±0.6027.34±1.2669.10±0.1450.83±0.07
+FedEFC 66.07±1.1435.75±0.5029.65±1.1861.97±0.0246.82±0.38
+FedLTF 47.53±1.3021.79±0.9230.46±0.1860.87±2.0223.43±1.64
+FedRG 83.70 ±0.2564.55 ±0.0843.14 ±0.6678.06±0.0658.55 ±0.43
+FedSO 87.84±0.04 68.03±0.19 49.31±0.51 83.54±0.09 61.39±0.36
+vs. Best +4.14 +3.48 +6.17 +4.04 +2.84
+Table 8.Macro precision and macro F1 with seed variation(mean and sample standard deviation over three training seeds, %). Marks
+as in Tab. 7.
+CIFAR-10 CIFAR-100 ICH CIFAR-10N CIFAR-100N
+Method Prec F1 Prec F1 Prec F1 Prec F1 Prec F1
+FedAvg 73.27±0.6872.64±0.5240.44±0.7640.18±0.7127.39±0.1824.51±0.2069.82±0.5168.92±0.7251.79±0.2249.94±0.05
+FedProx 72.06±0.2571.69±0.3039.70±0.6739.71±0.6427.61±0.1725.71±0.2167.60±0.4567.10±0.4550.35±0.2949.10±0.40
+SCE 82.28±0.2681.63±0.3354.74±0.9254.26±0.8929.61±0.7828.45±0.6079.95 ±0.1079.34 ±0.1254.49±0.6052.80±0.65
+Co-teaching 76.10±0.2675.39±0.3148.29±1.2048.02±0.9627.96±0.3225.84±0.9975.85±0.3475.16±0.4053.38±0.3852.97±0.16
+INCV 76.28±0.9572.50±1.3741.18±1.1539.91±0.7340.12±1.1631.61±1.5977.11±0.3175.49±0.5843.59±0.5941.49±0.42
+CL 79.78±0.4378.87±0.4832.80±3.5421.76±6.6729.38±0.6428.08±1.1177.87±0.8176.96±0.8142.65±5.2732.78±5.19
+FedCorr 79.72±2.9174.98±7.7652.30±0.8350.73±0.6525.65±0.2218.92±3.1874.86±1.5672.41±2.1957.69±0.7553.35±0.74
+FedNoRo 68.92±1.8166.51±3.0649.30±8.4743.41±0.1834.00±0.6128.99±0.5765.95±0.4465.24±0.4051.81±0.3450.54±0.39
+FedRN 78.28±0.5377.51±0.5746.25±0.1345.87±0.2228.81±0.0927.30±0.3875.33±0.6674.24±0.5254.68±0.3452.52±0.40
+FedELC 76.76±1.7876.35±1.8139.53±1.0638.51±0.4129.64±0.4227.77±0.7570.48±0.6269.97±0.6148.40±0.8347.76±1.05
+FedBeat 79.50±0.6477.25±0.8146.03±0.2845.96±0.539.55±5.716.91±2.5468.87±0.7767.15±0.7352.72±0.4250.78±0.13
+FedNed 73.27±0.2572.61±0.1040.51±0.6840.22±0.6327.99±0.8525.42±0.9669.78±0.1168.96±0.1551.63±0.1449.80±0.04
+FedEFC 66.28±1.1865.94±1.1335.26±0.6235.29±0.5829.30±0.7828.16±0.7662.44±0.0961.86±0.0746.57±0.5245.90±0.41
+FedLTF 57.74±6.2745.18±4.3644.31±1.0918.88±0.8637.29±0.4630.56±0.1166.40±0.7860.47±1.9846.87±1.8821.05±1.36
+FedRG 84.14 ±0.2983.61 ±0.2665.05 ±0.1864.17 ±0.0842.50 ±0.8642.00 ±0.8478.52±0.0377.97±0.0558.61 ±0.3557.40 ±0.48
+FedSO 87.91±0.08 87.74±0.05 68.45±0.20 67.67±0.19 48.66±0.76 48.54±0.82 83.97±0.16 83.36±0.09 62.54±0.33 60.04±0.38
+vs. Best +3.77 +4.13 +3.40 +3.50 +6.16 +6.54 +4.02 +4.02 +3.93 +2.64
+FedSO, and test accuracy is 75.47 and 51.92 against 84.92
+and 63.81.
+Class prior and transition matrix.Table 15 separates the
+two parts of the signature on the synthetic CIFAR bench-
+marks. Every cell reuses FedSO’s teachers, temperatures,
+and reference priors, and retrains the student under the same
+protocol. A shared prior setsˆπ k =mat every client. A
+shared transition matrix is one matrix per teacher, fitted on
+the sums of all clients’ expected counts. With a shared ma-
+trix and a local prior, each client keeps its ownˆπ k. With a
+shared prior and a local matrix, each client refits its own ˆTk
+with the prior held atm.
+FedSO has the highest accuracy and the best ranking of
+labels in the table. Against either single replacement it wins
+in all three seeds on both datasets. Sharing the prior costs
+0.78 and 1.06 points, and sharing the matrix costs 0.44 and
+0.16. On CIFAR-10 the two costs add up, and each stays
+the same whether the other part is local or shared. On
+CIFAR-100 the accuracy gain of the local matrix is small
+(0.29, 0.18, and 0.02 points by seed) and it is absent under
+a shared prior (0.00). The local matrix acts on the trust at
+every client. With a local prior, it lowers the share of weight
+on wrong labels from 9.4 to 7.1 and from 10.3 to 9.1, and
+18
+[PDF page 19]
+Table 9.All score diagnosticson the labels scored by both teachers (three-seed means). Terms as defined in Appendix A. Wrong share:
+fraction of the total weight carried by wrong labels (40% without trust). Clean mean: mean trust of correct labels. ECE: expected calibration
+error, 10 bins. The in-sample score alone is calibrated on average but ranks labels poorly, and inferring trust from it through the signature
+makes it confidently wrong.
+CIFAR-10 CIFAR-100
+Score Acc w ↓Rej c ↓AUROC↑wrong share↓clean mean↑ECE↓Acc w ↓Rej c ↓AUROC↑wrong share↓clean mean↑ECE↓
+In-sample, score only 26.2 14.5 .883 20.7 .796 .034 25.2 19.4 .864 23.0 .745 .020
+In-sample, signature 62.7 0.2 .951 29.1 .992 .240 96.7 0.0 .920 38.5 .998 .374
+Out-of-fold, score only 2.8 44.3 .917 6.7 .548 .248 0.1 70.9 .934 1.5 .317 .407
+Out-of-fold, shared signature 14.8 15.9 .924 14.2 .804 .043 12.3 17.9 .924 14.3 .787 .049
+FedSO 7.3 8.8 .977 7.1 .881 .031 8.4 11.7 .965 9.1 .848 .040
+0 0.25 0.5 0.75 1
+Trust
+0
+0.25
+0.5
+0.75
+1
+Fraction of correct labels
+CIFAR-10
+0 0.25 0.5 0.75 1
+Trust
+0
+0.25
+0.5
+0.75
+1
+ CIFAR-100
+0 0.25 0.5 0.75 1
+Trust
+0
+0.25
+0.5
+0.75
+1
+ FedSO under real-world noise
+CIFAR-10N
+CIFAR-100N
+In-sample, score only In-sample, signature Out-of-fold, score only Out-of-fold, shared FedSO
+Figure 10.Reliability of the scores(three-seed means). Fraction of correct labels per trust bin; the diagonal is perfect calibration. Out-of-
+fold scores used alone lie above it (under-trust), and trust inferred from in-sample scores lies far below it (over-trust). On real-world noise
+(right), FedSO is calibrated on CIFAR-10N and over-trusts on CIFAR-100N.
+Table 10.FedSO on every metric(mean and standard deviation
+over three seeds). Precision, recall, and F1 are macro averages.
+FedSO Acc Precision Recall F1
+CIFAR-10 87.84±0.04 87.91±0.08 87.84±0.04 87.74±0.05
+CIFAR-100 68.03±0.19 68.45±0.20 68.03±0.19 67.67±0.19
+CIFAR-10N 83.54±0.09 83.97±0.16 83.54±0.09 83.36±0.09
+CIFAR-100N 61.39±0.36 62.54±0.33 61.39±0.36 60.04±0.38
+ICH 60.81±1.25 48.66±0.76 49.31±0.51 48.54±0.82
+after averaging over seeds it does so at all 20 clients of both
+datasets. A shared matrix is also more permissive. It accepts
+more wrong labels and rejects slightly fewer correct ones.
+Under a shared prior, the local matrix does not improve the
+ranking (AUROC .922 against .924 and .924 against .924).
+The two parts correct different errors. Sharing the matrix
+alone costs the most where noise is concentrated (Fig. 11),
+3.36 points of wrong-label weight at clients withℓ k = 1
+against 1.80 at the rest on CIFAR-10, and 4.64 against
+0.98 on CIFAR-100. CIFAR-10 has nine such clients and
+CIFAR-100 has one, in line with the smaller gain of the
+local matrix on CIFAR-100. Sharing the prior alone does
+not followℓ k (4.38 against 4.70, and 3.11 against 4.69).
+The prior instead moves trust toward the classes a client
+holds. Take the labels that a client writes at less than half
+the pooled share of their class, 7.8% and 10.0% of all la-
+bels, of which 52.6% and 81.0% are wrong. A shared prior
+accepts 18.9% and 13.4% of those wrong labels, and the lo-
+cal prior 6.0% and 2.1%. Take the labels written at more
+than twice the pooled share, 50.4% and 32.5% of all labels.
+A shared prior rejects 26.6% and 21.9% of the correct ones,
+and the local prior 7.7% and 6.3%. This shift has a cost. The
+local prior rejects more correct rare labels (10.2% against
+7.4%, 32.5% against 14.3%) and accepts more wrong com-
+mon labels (9.2% against 8.9%, 24.5% against 9.8%). The
+net effect on the ranking is positive (AUROC .977 and .965
+against .922 and .924). The split between the two parts de-
+pends on the class imbalance and flip patterns of the bench-
+mark.
+J. Mechanism
+The second opinion against the true classes.Over all out-
+of-fold predictions of the two teachers (50,000 per dataset
+and seed), the top-class confidence has mean ECE (10 bins)
+of .034 and .054 against the true classes before the temper-
+ature fit and .065 and .039 after it, against .304 and .214 for
+19
+[PDF page 20]
+Table 11.Number of clients.Accuracy (%, mean and standard deviation over three seeds) with the 50,000 training images split among
+Mclients.M= 20is the main benchmark. Underline : best baseline. Bottom rows: FedSO’s trust on the labels scored by both teachers
+(AUROC, and the share of the total weight on wrong labels, 40% without trust) and the size of the smallest client.
+CIFAR-10 CIFAR-100
+MethodM= 10M= 20M= 50M= 100M= 10M= 20M= 50M= 100
+FedRG 86.30 ±0.1183.70 ±0.2584.41 ±0.2381.74 ±0.0862.47 ±0.2864.55 ±0.0863.55 ±0.3455.06±0.33
+SCE 85.18±0.1981.80±0.3183.30±0.7480.51±0.6953.93±0.6654.61±0.8657.05±0.6956.15 ±0.28
+FedCorr 49.20±14.6475.95±6.5878.14±1.3376.79±0.5051.99±1.5351.79±0.6349.15±0.0344.84±0.18
+FedSO 88.99±0.15 87.84±0.04 86.64±0.05 83.81±0.27 68.08±0.17 68.03±0.19 65.56±0.19 62.15±0.19
+vs. Best +2.69 +4.14 +2.23 +2.07 +5.61 +3.48 +2.01 +6.00
+Trust AUROC .976 .977 .965 .959 .962 .965 .960 .953
+Wrong share (%) 7.6 7.1 9.3 10.1 9.5 9.1 9.5 10.7
+Smallest client 1,962 994 395 116 4,509 2,124 721 367
+Table 12.Shared errors across clients(seed 1). Spectrum: each
+client draws its own flip targets. Shared: all clients take their tar-
+gets from one ranking per class, with the same corrupted samples
+and the sameℓ k. Teacher: share of wrong labels the out-of-fold
+teacher predicts, and its top-class calibration error against the true
+classes. Trust: on all 50,000 training labels, each scored once out
+of fold. Bottom: test accuracy (%).
+CIFAR-10 CIFAR-100
+Spectrum Shared Spectrum Shared
+Teacher, wrong predicted (%)↓4.7 11.2 0.6 0.7
+Teacher, ECE↓.067 .055 .036 .035
+Trust, AUROC↑.977 .960 .965 .961
+Trust, wrong share (%)↓6.9 12.4 9.1 9.9
+No trust (SCE) 82.09 80.04 62.32 61.94
+FedSO 87.87 87.33 68.21 68.21
+Gain +5.78 +7.29 +5.89 +6.27
+Table 13.Variants of the trust(accuracy, %; mean and standard
+deviation over three seeds). Shared: one signature for all clients,
+the reference priormand a jointly fitted transition matrix. Mask:
+weight1{w≥0.5}. Relabel: labels withw <0.5take the poste-
+rior’s most likely class.
+Variant CIFAR-10 CIFAR-100
+FedSO 87.84±0.04 68.03±0.19
+In-sample, score only 86.23±0.26 64.96±0.12
+In-sample, signature 85.49±0.26 63.30±0.16
+Out-of-fold, score only 85.78±0.04 61.41±0.37
+FedSO shared 86.62±0.20 66.97±0.20
+FedSO mask 87.32±0.08 67.04±0.16
+FedSO relabel 86.32±0.10 64.22±0.11
+Teachers, 20 rounds 87.96±0.02 68.10±0.11
+Teachers, 40 rounds 87.92±0.03 68.10±0.06
+the observed labels. The temperature fit uses noisy labels
+only. It sharpens the CIFAR-10 teachers slightly (fittedτ
+between0.85and0.96) and leaves the CIFAR-100 teach-
+ers almost unchanged (τbetween1.01and1.05). The pre-
+Table 14.Loss and trust(mean and standard deviation over three
+seeds). Both help; the gains do not add up (trust adds 13.28/13.17
+points to CE and 5.70/5.62 to SCE).
+Student CIFAR-10 CIFAR-100
+CE, no trust 71.64±0.51 50.64±0.33
+SCE, no trust 82.14±0.16 62.41±0.15
+CE, trust 84.92±0.22 63.81±0.18
+SCE, trust (FedSO) 87.84±0.04 68.03±0.19
+1 5 20 99
+Flip targets, ℓk
+0
+2
+4
+6
+8
+Extra wrong-label
+weight (pts)
+Only the matrix shared
+1 5 20 99
+Flip targets, ℓk
+Only the prior shared
+CIFAR-10 CIFAR-100
+Figure 11.The transition matrix and the prior act on different
+clients.Each marker is one client (three-seed mean). Vertical:
+extra points of total weight on wrong labels when one part of the
+signature is shared and the other stays local. Sharing the matrix
+costs the most atℓ k = 1. Sharing the prior does not followℓ k.
+diction is thus calibrated toward the true classes, although
+nothing in its training targets them, and the trust that Eq. (8)
+computes from the full prediction is calibrated as well (ECE
+.031 and .040, Tab. 9).
+Training dynamics on CIFAR-10.Figure 13 repeats
+Fig. 6 on CIFAR-10.
+Estimated transition matrices and examples.Figure 12
+shows what the local EM recovers. The flip targets of a
+concentrated client stand out in its estimate, while a dis-
+persed client’s estimate stays flat. Figure 14 shows labels
+20
+[PDF page 21]
+Table 15.Class prior×transition matrix.Accuracy (%) with mean and standard deviation over three seeds, then three-seed means of
+the score diagnostics on the labels scored by both teachers, with the terms of Tab. 9. Top row: FedSO. Bottom row: FedSO shared.
+CIFAR-10 CIFAR-100
+Prior Matrix Accuracy Acc w ↓Rej c ↓AUROC↑wrong share↓Accuracy Acc w ↓Rej c ↓AUROC↑wrong share↓
+Local Local 87.84±0.04 7.3 8.8 .977 7.1 68.03±0.19 8.4 11.7 .965 9.1
+Local Shared 87.40±0.15 10.6 7.5 .971 9.4 67.87±0.06 10.1 11.4 .961 10.3
+Shared Local 87.06±0.16 10.6 20.9 .922 11.8 66.97±0.14 11.6 18.9 .924 13.8
+Shared Shared 86.62±0.20 14.8 15.9 .924 14.2 66.97±0.20 12.3 17.9 .924 14.3
+plane
+car
+bird
+cat
+deer
+dog
+frog
+horse
+ship
+truck
+Observed label
+plane
+car
+bird
+cat
+deer
+dog
+frog
+horse
+ship
+truck
+True class
+(a) Client 7, true
+plane
+car
+bird
+cat
+deer
+dog
+frog
+horse
+ship
+truck
+Observed label
+(b) Client 7, estimated
+plane
+car
+bird
+cat
+deer
+dog
+frog
+horse
+ship
+truck
+Observed label
+(c) Client 15, true
+plane
+car
+bird
+cat
+deer
+dog
+frog
+horse
+ship
+truck
+Observed label
+(d) Client 15, estimated
+plane
+car
+bird
+cat
+deer
+dog
+frog
+horse
+ship
+truck
+Observed label
+(e) All clients, pooled
+0.00
+0.05
+0.10
+0.20
+0.40
+Figure 12.Transition matrices on CIFAR-10.Off-diagonal entriesT k(j|c)(row: true class, column: observed label); the diagonal is
+shown in gray and the color scale is square-root. Client 7 (ℓ k = 1) sends each class to a single target; FedSO’s estimate, averaged over its
+six nested fits, finds these targets but also spreads some mass to other classes. Client 15 (ℓk = 9) flips evenly, and its estimate is nearly flat.
+Pooled over all 20 clients (empirical), the structure of any single client is blurred.
+50 100 150 200
+Round
+0
+5
+10
+15
+Wrong labels memorized (%)
+(a) Training set
+0 50 100 150 200
+Round
+70
+75
+80
+85
+90
+Test accuracy (%)
+(b) Test set
+FedSO
+No trust
+In-sample, signature
+Out-of-fold, score only
+Figure 13.What the student ends up believing on CIFAR-10
+(three-seed means, rounds 50 to 200; Fig. 6 shows CIFAR-100).
+(a) Share of wrong training labels that the student memorizes.
+(b) Test accuracy (10-round mean). Both failures appear, with
+smaller gaps.
+from both failure modes of Fig. 1 (over-trust by in-sample
+scores, under-trust by the out-of-fold score alone) and pairs
+of labels that the same out-of-fold score cannot separate but
+FedSO can.
+The three verdicts on CIFAR-100.Figure 1 compares
+three verdicts on CIFAR-10, the in-sample and out-of-fold
+scores used alone and FedSO’s trust, each thresholded at
+0.5. Over the three seeds, on the CIFAR-100 labels scored
+by both teachers, the teachers predict 59.23% (in-sample)
+and 0.63% (out-of-fold) of the wrong labels, and the mean
+trust of correct labels is 0.317 for the out-of-fold score alone
+and 0.848 for FedSO. On CIFAR-10 the same quantities are
+36.31%, 4.86%, 0.548, and 0.881. Grouped by the three
+verdicts, 16.5% of the CIFAR-100 labels are correct and
+trusted by all three, 27.8% are wrong and doubted by all,
+27.2% are correct but doubted only by the out-of-fold score,
+and 8.8% are wrong but trusted only by the in-sample score
+(CIFAR-10: 30.8%, 27.9%, 17.0%, 9.0%).
+Real-world noise.The in-sample teacher memorizes
+64.19% (CIFAR-10N) and 68.07% (CIFAR-100N) of the
+wrong labels it trained on, while the out-of-fold teacher pre-
+dicts 12.98% and 12.40%. FedSO’s trust has AUROC .944
+and .889, and its calibration is shown in Fig. 10 (right).
+ICH by class.Mean per-class recall, in the order epidural,
+intraparenchymal, intraventricular, subarachnoid, subdural,
+is 5.2 / 55.7 / 66.1 / 50.6 / 69.0 for FedSO and 9.6 / 50.3 /
+55.5 / 41.4 / 58.8 for the strongest baseline.
+K. Cost
+Table 16 lists what FedSO adds on top of a baseline trained
+for the same number of student rounds.
+L. Limitations and outlook
+FedSO’s trust is as informative as its second opinion. On
+CIFAR-N the errors follow the annotators and recur across
+clients, and those that look right to any model are partly
+21
+[PDF page 22]
+0.92  0.01  0.03
+Wrong label,
+trusted in-sample
+dog / horse
+0.96  0.01  0.00
+ship / car
+0.93  0.00  0.01
+deer / ship
+0.94  0.08  0.04
+cat / dog
+0.94  0.00  0.00
+car / truck
+0.52  0.08  0.96
+Correct label,
+rejected out-of-fold
+truck / truck
+0.09  0.03  0.97
+car / car
+0.98  0.07  0.95
+frog / frog
+0.25  0.09  0.97
+plane / plane
+0.91  0.08  0.99
+plane / plane
+1.00  0.30  0.99
+Same score:
+correct, trusted
+ship / ship
+0.98  0.42  0.99
+car / car
+0.14  0.13  0.96
+plane / plane
+0.88  0.15  0.91
+bird / bird
+0.41  0.13  0.94
+cat / cat
+0.60  0.30  0.02
+Same score:
+wrong, rejected
+ship / horse
+0.96  0.43  0.06
+car / ship
+0.09  0.13  0.08
+plane / horse
+0.91  0.14  0.01
+bird / car
+0.32  0.13  0.02
+cat / plane
+Figure 14.Qualitative examples(CIFAR-10). Above each im-
+age: observed label / true class. Below: in-sample and out-of-fold
+scores used alone, and FedSO trust. Images are drawn at ran-
+dom (fixed seed) from the labels that meet each condition, and
+none repeats Fig. 4.First row:wrong labels the in-sample teacher
+trusts (≥0.9) while the out-of-fold score and FedSO reject them
+(<0.1), from 504 eligible labels.Second row:correct labels re-
+jected by the out-of-fold score alone (<0.1) that FedSO trusts
+(≥0.9), from 596.Last two rows:each column is a pair with the
+same observed label and nearly the same out-of-fold score (within
+0.005) at two different clients, one correct and trusted (≥0.9) and
+one wrong and rejected (≤0.1), from 11,152 eligible pairs. The
+trust differs because it uses the full prediction and the client’s sig-
+nature.
+Table 16.Costin full-data rounds of computation and in com-
+munication rounds. Each teacher trains on about 45% of the data.
+The local estimation runs offline on each client, once before the
+student starts, and stores oneC-dimensional prior and oneC×C
+transition matrix per fit.
+Stage Computation Communication
+Pretraining, CIFAR / ICH 100 / 60 100 / 60
+Teachers, 60 rounds≈54 120
+Teachers, 20 rounds≈18 40
+Local estimation (offline) on client 0
+Student as baselines as baselines
+shared by the out-of-fold teacher (12–13%), so on CIFAR-
+100N FedSO trusts more wrong labels than under synthetic
+noise while still leading by 2.84 points. For the same rea-
+son, an image-based opinion cannot tell a labeling conven-
+tion from an error. Our analysis assumes that clients share
+the appearance of each class and that noise within a client
+depends on the class only. Natural next steps are to extend
+trust inference to clients whose images differ in appearance,
+as across hospitals, and to instance-dependent noise, and to
+share signatures among similar clients.
+22

@@ -1,0 +1,1208 @@
+## PDF page 1
+CP-JDOT: Conformal Risk Minimization for Semi-
+Supervised Domain Adaptation via Optimal Transport
+Manos Giannopoulosmanos.giannopoulos@duke.edu
+Duke University
+Yi Shen ys267@duke.edu
+Duke University
+Michael M. Zavlanos mz61@duke.edu
+Duke University
+Abstract
+In high-stakes healthcare applications, machine learning models are frequently trained on
+data from one patient population and deployed on another, creating a distribution shift
+that degrades their performance. Semi-Supervised Domain Adaptation (SSDA) addresses
+this by leveraging labeled data from some source domain to improve model performance
+on a target domain where labels are scarce. However, existing SSDA methods optimize
+primarily for point-prediction accuracy and offer no principled uncertainty quantification
+— a prerequisite for clinical trust. Conformal Prediction (CP) can address this limitation
+by providing prediction sets with rigorous, distribution-free coverage guarantees. However,
+applying CP post-hoc to a pre-trained model can yield prohibitively large prediction sets,
+as SSDA pre-training methods do not account for the nonconformity score geometry that
+determines conformal set size. Conformal Risk Minimization (CRM) has been used to
+resolve this issue in the fully supervised setting by integrating the CP objective directly into
+model training, but it requires a large labeled dataset to compute nonconformity thresholds
+during training, precisely the data that is scarce in the SSDA regime. We propose CP-
+JDOT, an end-to-end framework that integrates CRM into the SSDA training objective,
+enabling effective CRM in the limited-labeled-target-data regime. The key idea is to utilize
+Optimal Transport (OT) to generate pseudolabels for unlabeled target instances, providing
+the additional training signal needed by CRM to operate using only a small labeled target
+set. This results in a model jointly optimized for domain alignment and conformal set size,
+producing compact prediction sets with marginal coverage guarantees and allowing us to
+incorporate domain knowledge into training, as we show by penalizing the inclusion of both
+benign and malignant classes in a skin lesion classification task.1
+1 Introduction
+In many clinical applications of machine learning, medical imaging being a prominent example, models
+trained in one setting can perform worse when applied to another (Zech et al., 2018; Daneshjou et al., 2022).
+In these settings, labeled data in the target domain are often scarce because obtaining expert annotations
+is costly and time-consuming (Willemink et al., 2020), while labeled data from a related source domain and
+unlabeled data from the target domain may be abundant. Semi-Supervised Domain Adaptation (SSDA)
+algorithms exploit this setting by leveraging labeled source data and unlabeled target data alongside the
+limited labeled target data to improve point-prediction accuracy on the target domain. In high-stakes
+settings, where an incorrect decision could have serious consequences, a clinician may also need a calibrated
+1Large Language Models (ChatGPT and Claude) were used to assist with spell checking, grammar, wording, and writing
+code to produce the figures.
+1
+arXiv:2608.23153v2  [cs.LG]  1 Dec 2026
+
+## PDF page 2
+measure of uncertainty to assess when a prediction can be trusted and when further evidence is warranted.
+Conventional SSDA objectives focus on point-prediction accuracy, leaving this uncertainty to be quantified
+separately.
+Conformal Prediction(Vovk et al., 2005) (CP) can address this limitation by equipping any pre-trained
+model with distribution-free, finite-sample guarantees on prediction uncertainty. Given a significance level
+α, CP constructs a prediction setC(X)for an inputX(e.g., a feature vector, an image, or other structured
+input) such that the true labelYis included in the set with a probability of at least1−α, i.e.,
+P(Y∈C(X))≥1−α.
+Through this guarantee, CP produces prediction sets that are inherently adaptive: small for inputs that the
+model can easily classify, and larger for inputs that are more difficult or atypical. This adaptive behavior
+makes predictive uncertainty explicit in a statistically rigorous way, providing a principled foundation for
+clinical decision-making.
+Traditionally, CP has been applied as a post-hoc wrapper on top of pre-trained models (Angelopoulos et al.,
+2021; Romano et al., 2019; 2020; Vovk & Bendtsen, 2018; Vovk et al., 2020). However, this approach often
+yields prediction sets that are far too large to be clinically useful. The reason is an objective mismatch: A
+pre-training objective that optimizes for point-prediction accuracy does not account for the nonconformity
+score geometry that governs conformal set size. While an optimized post-hoc calibration method can yield
+modest improvements in set size, the best achievable result is fundamentally constrained by the predictive
+outputs of the underlying model. Conformal Risk Minimization (CRM) (Bellotti, 2020; 2021; Stutz et al.,
+2021) addresses this limitation by incorporating set-size directly into the training objective via differentiable
+nonconformity thresholds, optimizing for conformal efficiency rather than top-1 accuracy. However, extend-
+ing CRM to an SSDA setting is non-trivial: existing approaches rely on large labeled datasets to estimate
+nonconformity score thresholds during training, and do not provide a clear way to use labeled data from a
+different distribution. The question we address in this work is therefore:
+How can we optimally train conformal predictors for semi-supervised domain adaptation tasks
+where labeled data is limited in the target domain?
+In this work, we propose CP-JDOT (outlined in Figure 1), an end-to-end CRM training algorithm designed
+for SSDA tasks where labeled target data are scarce. We assume access to a small labeled target set,
+sufficient unlabeled target data, and labeled source data. The labeled target samples are used to compute a
+differentiable quantile of the nonconformity scores at each training iteration, which serves as the conformal
+threshold during training. To align source and target distributions, we use Joint Domain Adaptation to map
+both domains into a shared representation space, and rely on Optimal Transport (OT) to transfer source
+labels to unlabeled target instances as pseudolabels. Conformal sets are then constructed around these
+pseudolabeled target instances using the quantile derived from the small labeled target set, and the resulting
+classificationandset-sizelossesarebackpropagatedend-to-end, directlyshapingthemodel’soutputgeometry
+for conformal efficiency. Our experiments show that CP-JDOT consistently reduces average prediction
+set size compared to state-of-the-art SSDA pre-training methods that optimize for top-1 accuracy, while
+preserving coverage. Furthermore, since our method directly modifies the training loss, it can support
+domain-specific constraints — for example, penalizing sets that simultaneously include benign and malignant
+classes in skin lesion classification — making the framework attractive for applications where prediction set
+composition directly impacts clinical decision-making.
+The key contributions of this work are summarized as follows:
+1. We propose CP-JDOT, a novel SSDA training framework that integrates a CRM objective within
+a Joint Domain Adaptation with Optimal Transport framework to enable the optimization of a
+predictive model with respect to the prediction sets it will produce downstream. This framework
+specifically addresses target-label scarcity by leveraging OT-derived pseudolabels to supervise the
+conformal training loss while aligning the source and target latent representations, bridging the gap
+between supervised CRM and SSDA.
+2
+
+## PDF page 3
+Figure 1: Our proposed framework, CP-JDOT, integrates in-the-loop conformal optimization for semi-
+supervised domain adaptation. Our algorithm uses the few labeled target samples to compute a differentiable
+quantile of the nonconformity score distribution. It uses this threshold both to solve the optimal transport
+problem and to construct conformal sets on the unlabeled target samples. The training objective includes a
+domain alignment component and a conformal component that aims to minimize set sizes while encouraging
+the inclusion of pseudolabels obtained by transporting source label information to the target domain. After
+training, we calibrate the model on a separate held-out set of labeled target samples.
+2. We demonstrate that, by incorporating the conformal objective directly into the training loop, CP-
+JDOT supports penalty terms tailored to domain-specific requirements. Beyond minimizing set
+cardinality, this enables control over set composition — such as mitigating “coverage confusion”
+(Stutz et al., 2021) by penalizing the simultaneous inclusion of mutually exclusive high-level classes
+— yielding prediction sets that are both statistically valid and semantically meaningful.
+3. We provide a rigorous empirical analysis demonstrating that our end-to-end approach consistently
+outperforms state-of-the-art CP-agnostic SSDA methods with post-hoc conformal wrappers when
+evaluated on the downstream average set size, while preserving coverage guarantees.
+2 Preliminaries
+We will first review some key concepts around CP and CRM. Consider a supervised classification problem
+withKclasses, where inputs lie in a feature spaceXand labels in a label spaceY={1,...,K}. LetD
+denote the joint distribution overX×Y, and letfθ be a probabilistic classifier modeled by a neural network
+parameterized byθ. Moreover, letf θ,y(x)denote the predicted probability of classy∈Yfor a single input
+x∈X. In CP, a pre-trainedf θ is usually “wrapped” to produce prediction setsCθ(X), which are subsets of
+Yintended to contain the true labelYwith a desired probability, a constraint commonly calledcoverage.
+2.1 Coverage Constraints in Conformal Prediction
+In CP,coveragerefers to the probability that the prediction setCθ(X)contains the true labelY. In an ideal
+scenario, one would aim forfull conditional coverage, which requires that for every possible inputx∈X, the
+prediction set captures the true label with a probability of at least1−α:
+3
+
+## PDF page 4
+P Y∈C θ(X)|X=x ≥1−α,for allx∈X.(1)
+Intuitively, this guarantees that the method is perfectly calibrated for every possible input. However, achiev-
+ing full conditional coverage is generally impossible in a distribution-free, finite-sample setting unless the
+algorithm adopts the trivial behavior of including the entire label space in the conformal sets (Lei & Wasser-
+man, 2014). To address this limitation, a more achievable relaxation ismarginal coverage, which only requires
+that the coverage guarantee holds on average over the distribution of the featuresX:
+P Y∈C θ(X)≥1−α.(2)
+While this guarantee is weaker, it is attainable in a finite-sample, distribution-free setting using standard
+conformal prediction methods. Marginal coverage ensures that the prediction sets are correct on average,
+yet it does not provide guarantees for specific regions of the input space, which may result in under-coverage
+for certain subpopulations.
+2.2 Conformal Predictors
+In this work, we focus onSplit Conformal Prediction(SCP) (Papadopoulos et al., 2002), a practical variant
+of conformal prediction that guarantees marginal coverage using a held-out calibration dataset that has not
+been used during the training of the predictive modelfθ. LetD cal ={(x i,yi)}Ncali=1 denote this calibration
+dataset, and lets:X×Y →Rdenote anonconformity scorefunction. Intuitively,s(·,·)measures how
+nonconforminga pair(x,y)is to the underlying data distributionD. SCP involves two phases: (i) a
+calibrationphase, where a thresholdτis computed usingD cal to satisfy the desired coverage level, and (ii)
+apredictionphase, where prediction setsC θ(x;τ)are formed for individual inputsx. These sets depend on
+the model parametersθboth through the predicted probabilitiesfθ,y(x)and the calibrated thresholdτ. We
+next review two commonly used conformal predictors that will be the basis of our experimental evaluation:
+HPS and APS.
+TheHomogeneous Prediction Sets (HPS)(Sadinle et al., 2019) predictor constructs confidence sets by
+thresholding the predicted probabilities:
+Cθ(x;τ) :={y:s θ(x,y)≤τ}.(3)
+wheres θ(x,y) = 1−f θ,y(x). The subscript inC θ emphasizes the dependence on the modelf θ and its
+parametersθ. Duringcalibration, thethresholdτissettothe(1−α)(1+1/N cal)quantileofthenonconformity
+scoress θ(xi,yi)computed on the calibration set. This ensures that marginal coverage of at least1−αis
+achieved for new test examples(X,Y), since the held-out calibration data and the new test sample are
+exchangeable.
+TheAdaptive Prediction Sets (APS)(Romano et al., 2020) predictor constructs confidence sets based
+on the cumulative sums of sorted class probabilities. Specifically, the set is defined asCθ(x;τ) :={y:
+sθ(x,y)≤τ}, where the nonconformity scores θ(x,y)is given by
+sθ(x,y) :=
+k−1∑
+j=1
+fθ,y(j)(x) +U·f θ,y(k)(x),
+withf θ,y(1)(x)≥f θ,y(2)(x)≥ ··· ≥f θ,y(K)(x)the sorted class probabilities andU∼Unif(0,1)used to
+break ties between different class scores. Calibration proceeds as in HPS: the thresholdτis set to the
+(1−α)(1 + 1/N cal)empirical quantile of the scores at the true labels, ensuring marginal coverage due to the
+exchangeability between the calibration samples and the test sample.
+In our experiments, SCP using the above conformal predictors will be applied post-hoc to pre-trained models,
+producing prediction sets. Coverage is guaranteed regardless of the pre-training method due to the post-hoc
+recalibration. Therefore, the standard comparison metric is theinefficiencyor theaverage set size(we
+4
+
+## PDF page 5
+use these two terms interchangeably throughout the manuscript). For a test setTof sizen, inefficiency is
+defined as
+Inefficiency:= 1n ∑i∈T|Cθ(xi)|,
+where|·|denotes the cardinality of the prediction set.
+2.3 Conformal Risk Minimization
+CRM aims to train a classifier such that the prediction sets it produces after downstream conformal calibra-
+tion have minimal cardinality. A common formulation augments the standard Empirical Risk Minimization
+(ERM) objective with aconformal alignmentloss:
+min
+θ
+Lcls(fθ) +λLc(fθ)(4)
+whereL cls is a classification loss,Lc(fθ)is the conformal alignment loss, andλcontrols the trade-off between
+the two objectives. As in previous work (Stutz et al., 2021; Bellotti, 2020), we consider the case where the
+conformal alignment loss is the expected (smoothed) set cardinality parameterized by a quantileτ:
+Lc(fθ;τ) =E
+
+∑
+y∈Y
+˜1[s(X,y)≤τ]
+
+.
+Here, ˜1[·]is a smoothed approximation of the indicator function1[·], implemented using the sigmoid function.
+Standard stochastic CRM methods employ a two-stage process within each training iteration, since the
+quantileτof the score distribution changes with each model update. First, they sample a batch of labeled
+examples to estimate the current conformal quantileτ. Then, they sample a separate batch to compute
+the classification and conformal alignment losses in problem 4. While the conformal alignment lossLc can
+be evaluated without access to ground-truth labels, the same is not true for the classification lossLcls and
+the nonconformity score quantileτ. Therefore, the main challenge our method aims to address is how to
+optimally use the few labeled target samples together with the labeled source samples in order to construct
+a CRM objective while bridging the two domains in an SSDA setting.
+3 Related Work
+3.1 Domain Adaptation
+Unsupervised domain adaptation (UDA) considers prediction in a target domain for which labeled examples
+are unavailable during training, while labeled data are provided from a related source domain (Ben-David
+et al., 2007). A central challenge is to extract information that transfers across the domain shift without
+discarding features that are predictive of the target task. Existing approaches address this challenge through
+several mechanisms, including feature-distribution matching (Sun & Saenko, 2016; Long et al., 2015), adver-
+sarial domain alignment (Ganin et al., 2016; Tzeng et al., 2015), and optimal transport.
+Optimal Transport (OT) provides a distribution-level framework for establishing correspondences between
+samples from two domains (Kantorovich, 1942; Villani, 2009). In domain adaptation, this correspondence
+can be used to transfer information from labeled source observations to otherwise unlabeled target observa-
+tions (Courty et al., 2014). Joint Distribution Optimal Transport (JDOT) (Courty et al., 2017) makes this
+correspondence sensitive to the prediction task by incorporating label discrepancies into the transport cost,
+while DeepJDOT (Damodaran et al., 2018) integrates this formulation with deep representation learning.
+The resulting transport plan associates target samples with source labels and can therefore serve as a form
+5
+
+## PDF page 6
+of supervision for the target domain. DeepJDOT can be considered a seminal work in the field; subsequent
+work has built upon it to improve the scalability and robustness of OT-based adaptation by considering
+Unbalanced and Partial Optimal Transport (Fatras et al., 2021; Nguyen et al., 2022), or utilizing alternative
+distance metrics to the Euclidean distance proposed by DeepJDOT (Tai et al., 2021; Duque et al., 2022;
+Asadulaev et al., 2024; Gu et al., 2026; Maman & Talmon, 2025). Our work also builds upon the framework
+proposed by DeepJDOT; by incorporating a CRM term and appropriately modifying its training procedure,
+we align the training objective more closely with conformal set-size efficiency, resulting in more compact
+prediction sets downstream.
+Semi-supervised domain adaptation (SSDA) relaxes the UDA setting by adding a small labeled subset
+of target-domain observations. Existing SSDA methods exploit these labels through mechanisms such as
+entropy minimization (Saito et al., 2019), adversarial pseudo-label refinement (Li et al., 2021), active target-
+label selection (He et al., 2024), and prototype-based or co-training strategies (Huang et al., 2023; Yang et al.,
+2021). Our work considers the same limited-target-label setting but is complementary to these approaches:
+rather than using the labeled target data solely for conventional adaptation, we use them to incorporate the
+conformal objective into training, while leveraging OT-based domain adaptation to provide supervision for
+the unlabeled target data. To the best of our knowledge, we are the first to incorporate CRM into the SSDA
+framework. We therefore compare our approach against post-hoc conformalized versions of representative
+SSDA methods to validate the benefit of incorporating the conformal objective into the training procedure
+when the metric of interest is the downstream conformal set size.
+3.2 Conformal Prediction
+Conformal prediction (CP), introduced by Vovk et al. (2005), provides finite-sample prediction sets with
+marginal coverage guarantees under exchangeability, with applications to both regression and classifica-
+tion problems (Romano et al., 2019; 2020). Split conformal prediction, the method adopted in this paper,
+is particularly common in practice due to its simplicity and compatibility with arbitrary predictive mod-
+els (Papadopoulos et al., 2002; Lei & Wasserman, 2014). Nevertheless, valid conformal methods based on
+leave-one-out estimators (Barber et al., 2019) and cross-calibration (Vovk, 2013) are also present in the
+literature. Modern CP research focuses on improving non-conformity scores targeting smaller conformal set
+sizes (Sadinle et al., 2019; Angelopoulos et al., 2021; Huang et al., 2024) and better conditional coverage (Ro-
+mano et al., 2020). However, the above methods all work as post-hoc calibrators. Thus, their performance
+is inherently constrained by the quality of the underlying predictive model. Prior work (Bellotti, 2021) has
+noted that this model dependency is consequential: models trained with objectives that are misaligned with
+conformal set-size efficiency, such as the standard categorical cross-entropy loss that is commonly used to
+maximize top-1 accuracy, may yield larger and less informative prediction sets after calibration.
+Conformal Risk Minimization (CRM), introduced concurrently by Bellotti (2021) and Stutz et al. (2021),
+aims topre-traina model to learn better non-conformity scores, leading to reduced downstream inefficiency
+(i.e., smaller set sizes) after the post-hoc calibration. Following the seminal paper of Stutz et al. (2021)
+(ConfTr), several works have proposed improved versions of CRM, including enhanced conditional coverage
+(CUT) (Einbinder et al., 2022), reduced variance (ConfTr-VR) (Noorani et al., 2025), robustness to adver-
+sarial samples (RSCP) (Yan et al., 2024), tighter learning bounds (DPSM) (Shi et al., 2025), and learning
+from long tailed data (Marani et al., 2026). The above approaches all consider supervised learning problems;
+our work extends the approach of CRM to SSDA, enabling the learning of non-conformity scores without
+access to a high volume of labeled data samples from the target distribution.
+4 Problem Definition
+We consider amulti-class classificationproblem across a source and a target domain, characterized by a
+shared input spaceXand a common label spaceY, with|Y|=K. LetS={(x si,ysi )}Nsi=1 denote a labeled
+source dataset, with samples drawn i.i.d. from a joint distributionDS overX×Y. The target domain is
+drawn from a different joint distributionDT̸=D S over the same space and consists of a small labeled subset
+Tl ={(x lj,ylj)}Nlj=1 and a larger unlabeled subsetTu ={x uk}Nuk=1.
+6
+
+## PDF page 7
+Our goal is to solve aConformal Risk Minimization(CRM) problem, similar to the one described in Section
+2.3. We model the predictive functionfθ :X→∆(Y)as a neural network with parametersθ, where∆(Y)
+denotes the probability simplex over the label spaceY. At deployment, the trained model is wrapped by
+a post-hocconformalizingfunctionϕ: ∆(Y)→2 Y to produce prediction setsCθ :=ϕ◦f θ. Our goal is
+to learnf θ such that the resulting conformal sets have small expected cardinality on the target domain
+while maintaining the desired coverage level. As mentioned previously, since the post-hoc conformalization
+procedure provides the desired coverage guarantee, the role of CRM during training is to improve the
+efficiency of the resulting prediction sets.
+In addition to conformal efficiency, the model must adapt to the target domain using the limited labeled
+target data together with the available source and unlabeled target data. We therefore consider objectives
+that combine a classification loss, a domain adaptation loss, and a conformal alignment loss. Specifically, we
+define aDomain Adaptation Conformal Risk Minimization(DA-CRM) problem as an objective of the form
+min
+θ
+Lcls(fθ) +λ 1LDA(fθ) +λ 2Lc(fθ).(5)
+In Problem 5,Lcls promotes predictive accuracy,LDA encourages adaptation between the source and target
+domains, andL c acts as the regularization term that leads to conformal efficiency by reducing the size of
+the resulting prediction sets. The coefficientsλ 1 andλ 2 control the relative contributions of the domain
+adaptation and conformal objectives. The following section describes our specific choices for these loss
+functions and the resulting training algorithm.
+5 Method
+In this section, we present our method for constructing and optimizing Problem 5. Before presenting our
+method, we will first review DeepJDOT, an established Optimal Transport-based domain adaptation frame-
+work that forms the basis of our approach. We then introduce CP-JDOT and describe how we extend
+DeepJDOT to incorporate CRM in its training objective.
+5.1 Joint Domain Adaptation with Optimal Transport: The DeepJDOT framework
+In order to adapt CRM to an SSDA setting, we build upon the framework proposed in DeepJDOT
+(Damodaran et al., 2018). DeepJDOT decomposesfθ into two distinct components: an embedding function
+g:X→Zthat maps an input from either the source or target domain to a latent spaceZ, and a classifier
+h:Z→Ythat maps these latent representations to the label space. The goal is to jointly optimize the
+feature representation and classifier so that the learned representation captures features that are useful for
+classification while aligning the source and target domains. To this end, they define the following transport
+optimization problem:
+min
+γ∈Π(µs,µt),h,g
+∑
+i
+∑
+j
+γijd
+
+g(xsi ),ysi ;g(x uj ),h(g(xuj )),(6)
+where
+d
+
+g(xsi ),ysi ;g(x uj ),h(g(xuj )) =λ ac g(xsi ),g(xuj ) +λclsLcls ysi,h(g(xuj )).(7)
+Here,Π(µ s,µt)denotes the set of all joint distributions with marginalsµs andµ t,c(·,·)denotes an appropri-
+ate cost function that measures the cost of transportingg(xsi )tog(x uj ), andLcls(·,·)denotes a classification
+loss. The parametersλa andλ cls control the tradeoff between the alignment and classification terms. The
+first term indencourages alignment between the source and target distributions by minimizing a distance
+metric between their latent representations. The second term evaluates the classifierhon the target domain
+by measuring its agreement with the labels of the source samples under the optimal transport plan. In
+the next section, we show how we definec(·,·)andL cls(·,·)in CP-JDOT so that the resulting objective
+implements CRM, explicitly accounting for both representation geometry and conformal set efficiency.
+7
+
+## PDF page 8
+5.2 Incorporating CRM with CP-JDOT
+We restate our method’s end goal: to learn a modelfθ which, when paired with a downstream conformal
+prediction wrapper, produces more efficient prediction sets than a standard SSDA-trained model with post-
+hoc calibration. To achieve this, CP-JDOT incorporates conformal prediction into the training procedure
+while jointly optimizing the embedding functiongand classifierh.
+At a high level, each training iteration consists of three steps. First, we estimate a differentiable(1−α)-
+quantileτof the nonconformity scores using the labeled target setT ℓ. Second, we use labeled source and
+unlabeled target samples to compute an Optimal Transport coupling, which aligns the two domains and
+provides source-label information for the target samples. Finally, we use this coupling together withτto
+optimize a combined objective that encourages both domain alignment and conformal efficiency.
+We implement this procedure stochastically using two minibatches of sizeBat each iteration:B s =
+{(xsi,ysi )}Bi=1 sampled fromSandB t ={x uj}Bj=1 sampled fromT u. Given these batches and the current
+thresholdτ, we instantiate Problem 8 with our choices of the domain-alignment cost and CRM-aware clas-
+sification loss. For fixed model parameters(g,h)and conformal thresholdτ, we optimize an OT coupling
+parameterγby solving
+min
+γ∈Π(µs,µt)
+LDA(γ,xs,xu;θ) +L cls(γ,xu,ys;θ,τ)(8)
+where
+LDA(γ,xs,xu;θ) =λ a
+B∑
+i,j=1
+γij
+ cGOT(xsi,xuj )| {z }
+c(g(xsi ),g(x uj ))
+Lcls(γ,xu,ys;θ,τ) =λ cls
+B∑
+i,j=1
+γij
+ σ   s  xuj,ysi −τ /T | {z }
+Lcls(ysi,h(g(x uj )))
+.
+In Problem 8,σ(·)is the sigmoid function, ands(·,·)is the nonconformity score of choice. In our implemen-
+tation, we train using the HPS nonconformity score ass(·,·), thuss xuj,ysi  := 1−h ysi  g(xuj ). The term
+σ  s  xuj,ysi −τ  is a smoothed equivalent of the indicator function1 s  xuj,ysi >τ .Tis a temperature
+hyperparameter that controls how closely the smooth approximation tracks the hard indicator; asT→0,
+it recovers the exact thresholding. Thus,Lcls defines a differentiable penalty when the conformal set ofxu
+excludes the OT-propagated classysi.
+The remaining term,LDA, is the domain-alignment loss in DeepJDOT’s framework, which aligns the source
+and target domains. We replace the original squared Euclidean cost used in DeepJDOT with the label-
+guided Geometric Optimal Transport (GOT) (Maman & Talmon, 2025), which incorporates source and
+target geometry through diffusion processes. We denote the resulting pairwise cost bycGOT(xsi,xuj ). The
+choice of transport cost is not central to our method; we use GOT as a state-of-the-art transport cost, while
+recognizing that the design of transport costs is itself an active area of research. We therefore omit the
+technical details here and briefly present GOT in Appendix A for completeness. The optimal couplingγ
+obtained by solving the minimization Problem 8 serves a dual purpose: it aligns the source samples with
+the unlabeled target samples to enable the learning of a joint latent space, and it simultaneously assigns
+probabilistic pseudolabels to the unlabeled target samples. Given this fixed couplingγ, the algorithm then
+updatesthemodelparametersθ, comprisingboththeembeddingfunctiongandtheclassifierh, viastochastic
+gradient descent to minimize the following empirical loss:
+Ltotal(γ,xs,ys,xu;θ,τ) :=L source(xs,ys;θ) +L cls(γ,xu,ys;θ,τ) +L DA(γ,xs,xu;θ) +L c(xu;θ,τ)(9)
+8
+
+## PDF page 9
+Algorithm 1CP-JDOT
+1:Input:g,h,S,T ℓ,Tu,α,λ α,λc,λcls
+2:Input:Conformal Predictor (e.g. HPS) defining the nonconformity scores(·,·).
+3:whileg,hnot convergeddo
+4:Calculateτ:=differentiable(1−α)-quantile of the scoress(x li,yli)usingT l
+5:Randomly sampleB s⊂SandB t⊂T u
+6:Freezeg,hand solve Problem 8 forγ, usingτ,B s,Bt.
+7:Compute the loss in equation 9 usingγand the conformal sets.
+8:Updateg,hvia backpropagation.
+9:end while
+10:Output:Trainedg,h.
+where
+Lsource(xs,ys;θ) = 1B
+B∑
+i=1
+CE(y si,h(g(x si )))
+Lc(xu;θ,τ) =λ c· 1B
+B∑
+j=1
+Ω  C(xuj ;θ,τ) .
+TheCE(·)denotes the categorical cross-entropy function andΩ(C(x)) := ∑y∈Y ˜1[s(x,y)≤τ]denotes the
+smoothed set size of a samplex, as also defined in Section 2. In equation 9,Lsource represents an Empirical
+Risk Minimization (ERM) objective on the labeled source domain, which is a standard objective in SSDA
+algorithms to avoid catastrophic forgetting of the source distribution. The termLDA allows feature alignment
+between the source and target domains via Optimal Transport. To address the lack of target labels,Lcls
+acts as a cross-domain classification loss; it utilizes the couplingγto ensure that the labelysi of the source
+samplex si that is matched to the target samplexuj is properly included in the conformal setC(xuj ). Finally,
+Lc is the penalty term used to minimize the average size of the prediction sets for the unlabeled target
+samples. The full procedure is summarized in Algorithm 1. In our implementation, we relax the marginal
+constraints in Problem 8 and compute the coupling using unbalanced Sinkhorn iterations. We provide the
+exact implementation details and solver settings in Appendix B.1.
+5.3 Encoding Domain Knowledge intoL cls
+The loss functionL cls in equation 9 encourages that the conformal set includes the correct class, which
+represents the primary requirement for maintaining set validity. In practice, however, it is often desirable
+to exercise finer control over the composition of the conformal sets, even if this results in a slight reduction
+in set efficiency (cardinality). For instance, in a skin lesion classification task, a conformal set containing
+only benign classes — such as {melanocytic nevi, dermatofibroma} — may be preferable to an equal-size set
+that mixes diagnostic categories, such as {melanoma, melanocytic nevi} (one malignant and one benign),
+since the latter simultaneously suggests a cancer-positive and a cancer-negative diagnosis. Similar to the
+Conformal Training approach by Stutz et al. (2021), to accommodate such hierarchical constraints where
+classes belong to distinct parent categories, we replaceLcls in equation 9 with a specialized control loss,
+Lcontrol, defined as:
+Lcontrol(γ,xu,ys;θ,τ) :=λ ctrl
+B∑
+i,j=1
+γij
+
+˜1{y si /∈C(xuj ;θ,τ)}+λ ∑
+y∈Yerr
+˜1{y∈C(x uj ;θ,τ)} ,(10)
+whereY err represents the set of conflicting classes given the transported labelysi. The first term ensures the
+transported label is included in the set, while the second term penalizes the inclusion of “conflicting” classes.
+Thus, our final objective when we are given such structural constraints is:
+9
+
+## PDF page 10
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T21.52±0.99 6.93±0.41 5.08±0.37 13.45±0.91 8.25±0.72 6.67±0.39 17.30±1.84 26.54±1.85 4.11±0.38 9.81±1.21 20.11±1.55 4.93±0.43 12.06
+MME20.49±0.89 6.64±0.46 4.72±0.31 12.20±0.82 7.82±0.68 6.25±0.37 16.79±1.72 25.64±1.78 3.85±0.33 9.23±1.15 19.15±1.42 4.56±0.39 11.45
+CDAC20.04±0.88 6.37±0.39 4.70±0.35 11.82±0.79 7.48±0.61 6.07±0.34 16.34±1.69 25.20±1.71 3.77±0.30 9.02±1.06 18.99±1.44 4.42±0.37 11.19
+DECOTA21.04±0.83 7.39±0.35 5.67±0.28 12.66±0.75 8.53±0.60 7.11±0.35 17.10±1.64 26.22±1.66 4.91±0.29 10.28±1.02 19.89±1.36 5.48±0.35 12.19
+IDMNE19.15±0.78 6.26±0.37 4.36±0.27 10.96±0.69 7.07±0.54 5.59±0.2914.48±1.6124.08±1.55 3.61±0.25 8.34±0.95 17.95±1.30 4.14±0.34 10.50
+ProML19.56±0.81 6.00±0.32 4.22±0.29 11.22±0.72 6.75±0.48 5.82±0.32 15.82±1.74 24.47±1.63 3.67±0.28 8.55±0.96 18.36±1.27 3.91±0.31 10.70
+EFTL19.04±0.75 5.93±0.30 4.15±0.26 10.72±0.66 6.68±0.43 5.53±0.28 14.76±1.6223.74±1.523.52±0.24 8.12±0.92 17.83±1.22 3.75±0.28 10.31
+CP-JDOT18.68±0.65 5.59±0.24 3.84±0.21 10.06±0.51 6.15±0.36 5.21±0.2314.53±1.56 23.87±1.46 3.22±0.21 7.67±0.83 17.72±1.13 3.33±0.23 9.99
+Table 1: Avg. Set Size on Office-Home (ResNet-34 / 1-Shot /α= 0.05/ HPS)
+Ltotal,ctrl(γ,xs,ys,xu;θ,τ) :=L source(xs,ys;θ) +L DA(γ,xs,xu;θ) +L control(γ,xu,ys;θ,τ)
++L c(xu;θ,τ).
+6 Experiments
+Our experiments are organized as follows. In Section 6.1, we compare the conformal set sizes produced by our
+method with those of state-of-the-art SSDA methods designed for top-1 accuracy, calibrated using post-hoc
+split CP with the HPS and APS scores presented in Section 2. In Section 6.2, we perform an ablation study
+to confirm that the set size gains stem from the proposed conformal objective. In Section 6.3, we show how
+Lcontrol, the alternative loss described in Section 5.3, can influence the structure of prediction sets when
+domain-specific structural constraints are available. In Section 6.4, we keep training-timeαfixed and vary
+test-timeαto assess whether a single trained model retains its set size gains across coverage levels. This is
+important because our method requires choosingαduring training, when we may not know what coverage
+level will be required at deployment. Finally, in Section 6.5, we examine how our algorithm performs under
+different numbers of labeled target examples and choices ofα. Small values ofαwith few labeled examples
+can make the training-time quantile estimate depend on just a few extreme scores, potentially making it
+unstable. We perform a sweep over both quantities to characterize where our method yields smaller sets and
+where the baseline algorithms may be preferable. Throughout the experimental section, in every table, the
+best entry is in bold, and the second-best entry is underlined.
+We use three benchmark Domain Adaptation datasets in our experiments.Office-Home(Venkateswara
+et al., 2017) is a standard domain adaptation benchmark consisting of images from four domains: Art (A),
+Clipart (C), Product (P), and Real World (R), with 65 object categories. We evaluate all 12 pairwise transfer
+directions using a ResNet-34 backbone (He et al., 2016) in the 1-shot and 3-shot settings, where only one and
+three labeled target samples per class are available, respectively.DomainNet126follows the SSDA setup
+of Saito et al. (2019), using 126 object categories from four domains: Real (R), Clipart (C), Painting (P),
+and Sketch (S). We evaluate seven transfer directions using a ResNet-50 backbone in the 1-shot and 3-shot
+settings.Skin Lesiondefines a challenging medical imaging transfer learning setting, where HAM10000
+(Tschandl et al., 2018) always serves as the labeled source domain and five target domains of varying difficulty
+are considered: PH2 (Mendonca et al., 2013), Derm7pt (Kawahara et al., 2018), and 3 datasets from the
+ISIC repository (Codella et al., 2018) — MSK, SONIC and UDA. In each experiment, one of PH2, MSK,
+UDA, SONIC, or Derm7pt is the target domain, and we pool HAM10000 with the remaining 4 datasets
+from this group to form the labeled source dataset. We use a ResNet-18 backbone for this setting with 10
+labeled target samples per class. For all experiments, results are averaged over 10 runs with 10 random
+calibration-test splits, using the same trained model, to account for variance stemming from the post-hoc
+calibration sample. For each run, the target dataset’s test split is further split 50/50: the first half is used
+as the held-out conformal calibration set, and the remaining target samples form the test set.
+6.1 Average Set Size Reduction
+In this section, we evaluate whether CP-JDOT can reduce conformal set size relative to state-of-the-art
+SSDA methods followed by post-hoc conformal calibration. We compare against the following baselines:
+Empirical Risk Minimization on the labeled source and target samples (S&T), MME (Saito et al., 2019),
+10
+
+## PDF page 11
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T34.20±1.35 19.12±1.07 14.64±0.83 24.93±1.12 22.13±1.20 16.10±0.71 27.00±1.59 37.32±2.14 13.84±0.71 21.80±1.08 30.26±1.47 15.53±0.69 23.07
+MME30.36±1.22 16.94±0.98 13.03±0.76 21.98±0.99 18.87±1.08 14.36±0.60 24.99±1.42 32.60±2.03 12.35±0.66 19.70±0.96 27.49±1.36 12.70±0.62 20.45
+CDAC29.11±1.14 15.59±0.94 11.59±0.72 20.19±0.94 17.68±0.96 13.40±0.56 23.72±1.44 31.48±1.96 11.77±0.60 17.89±0.91 26.24±1.21 11.66±0.56 19.19
+DECOTA32.95±1.20 19.25±0.90 15.38±0.70 22.83±0.90 20.07±0.93 16.84±0.62 27.02±1.36 35.16±1.92 15.43±0.62 21.56±0.84 28.30±1.24 15.26±0.60 22.50
+IDMNE26.18±1.02 13.41±0.85 10.39±0.66 16.85±0.81 15.01±0.89 11.05±0.52 20.41±1.30 27.97±1.81 9.55±0.53 15.16±0.79 21.85±1.05 10.16±0.49 16.50
+ProML27.79±1.06 12.84±0.81 9.76±0.62 18.11±0.83 13.82±0.85 12.50±0.58 22.18±1.35 29.18±1.87 10.02±0.56 16.11±0.85 23.52±1.13 9.22±0.45 17.09
+EFTL24.99±0.96 13.03±0.78 9.42±0.63 16.21±0.76 12.97±0.79 10.80±0.47 19.70±1.27 26.34±1.789.00±0.48 14.22±0.72 21.27±1.02 8.88±0.42 15.57
+CP-JDOT23.28±0.83 11.13±0.70 8.22±0.57 14.18±0.63 11.51±0.66 9.71±0.38 18.60±1.1426.44±1.70 7.65±0.43 12.64±0.64 20.59±0.90 7.22±0.36 14.26
+Table 2: Avg. Set Size on Office-Home (ResNet-34 / 1-Shot /α= 0.05/ APS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T16.89±0.97 5.12±0.29 4.02±0.33 11.24±0.95 6.07±0.53 4.98±0.36 14.63±1.12 18.66±1.19 3.72±0.34 8.34±0.84 14.89±0.76 3.08±0.23 9.30
+MME16.13±0.91 4.89±0.25 3.76±0.29 10.58±0.90 5.73±0.47 4.69±0.32 13.92±1.02 17.96±1.08 3.49±0.30 7.84±0.76 14.33±0.69 2.84±0.20 8.85
+CDAC15.88±0.86 4.65±0.22 3.67±0.26 10.41±0.85 5.54±0.43 4.53±0.28 13.56±0.97 17.68±0.99 3.38±0.29 7.39±0.69 14.07±0.61 2.70±0.17 8.62
+DECOTA15.72±0.90 4.74±0.20 3.52±0.28 10.23±0.87 5.40±0.46 4.59±0.30 13.21±0.92 17.16±0.96 3.41±0.27 7.54±0.72 13.79±0.64 2.66±0.18 8.50
+IDMNE15.17±0.81 4.53±0.18 3.46±0.23 9.92±0.81 5.23±0.39 4.24±0.25 12.28±0.82 16.63±0.91 3.18±0.26 7.04±0.66 13.40±0.56 2.53±0.14 8.13
+ProML15.46±0.85 4.38±0.16 3.29±0.24 10.06±0.88 5.08±0.38 4.39±0.27 12.78±0.86 16.97±0.94 3.24±0.25 7.12±0.63 13.52±0.58 2.44±0.13 8.23
+EFTL15.28±0.77 4.46±0.15 3.38±0.22 9.86±0.79 5.16±0.36 4.31±0.23 12.59±0.7915.63±0.833.21±0.23 7.02±0.61 13.32±0.53 2.48±0.12 8.06
+CP-JDOT14.60±0.80 4.14±0.13 3.17±0.22 9.40±0.80 4.85±0.37 4.01±0.22 11.90±0.7615.75±0.78 2.99±0.24 6.49±0.60 12.79±0.48 2.33±0.10 7.70
+Table 3: Avg. Set Size on Office-Home (ResNet-34 / 3-Shot /α= 0.05/ HPS)
+CDAC (Li et al., 2021), DECOTA (Yang et al., 2021), ProML (Huang et al., 2023), EFTL (He et al., 2024),
+and IDMNE (Li et al., 2024). These methods span a wide range of SSDA approaches, including adversarial
+learning (MME and CDAC), co-training with task decomposition (DECOTA), and prototype- and metric-
+learning-based approaches (ProML and IDMNE). To provide a consistent comparison, we conformalize each
+baseline using the Homogeneous Prediction Sets (Sadinle et al., 2019) and the Adaptive Prediction Set (APS)
+scores (Romano et al., 2020) post-hoc. Using HPS as the nonconformity score leads to the smallest possible
+sets that satisfy the coverage constraint in expectation, but has the downside of sometimes producing empty
+sets. APS leads to more inflated prediction sets but empirically achieves better conditional coverage, thus the
+two scores are complementary and provide a well-rounded evaluation. Since coverage is guaranteed because
+of the test-time recalibration, we generally omit the coverage tables for brevity. We provide 3 coverage tables
+for the HPS score andα∈{0.025,0.05,0.1}in Appendix C.1.
+Tables 1, 2, 3 and 4 report average set sizes across all 12 Office-Home transfer directions under the 1-shot
+and 3-shot settings with a ResNet-34 backbone, evaluated with the HPS and APS nonconformity scores at
+miscoverage levelα= 0.05. CP-JDOT consistently achieves the smallest average set size across 43 of 48
+transfer directions, outperforming the best-performing baseline by 3.1% and 4.5% for HPS, 8.4% and 8.1%
+for APS, in 1-shot and 3-shot respectively. We observe that the improvement is most pronounced in easier
+transfer directions such as A→R and P→R. These directions generally exhibit smaller domain shifts and
+higher baseline performance, which yields more reliable OT-derived pseudolabels and allows the conformal
+alignment objective to more effectively exploit the available target data. In a few harder transfer directions
+such as A→C and P→A, where most methods achieve lower accuracy, the gains are smaller but consistent,
+suggesting that conformal-aware training provides a benefit even when the OT-derived pseudolabels are less
+accurate. One major exception isP→C, the hardest task, where Optimal Transport induces severe enough
+negative transfer that our conformal objective cannot beat the best baseline. We provide tables with the
+top-1 accuracy of each algorithm in Appendix C.2. Notably, CP-JDOT improves conformal set size despite
+achieving up to 8.7%lowertop-1 accuracy than the strongest SSDA baselines in some transfer directions.
+This finding is consistent with observations from the supervised CRM literature (Stutz et al., 2021; Einbinder
+et al., 2022; Shi et al., 2025) and supports the hypothesis that the conventional top-1 accuracy objective can
+be misaligned with the downstream conformal set-size efficiency objective.
+Tables 5, 6, 7 and 8 report average set sizes across the seven DomainNet126 transfer directions under the 1-
+shot and 3-shot settings with a ResNet-50 backbone, evaluated with the HPS and APS nonconformity scores
+at miscoverage levelα= 0.05. CP-JDOT achieves the smallest average set size in 26 of the 28 combinations
+of transfer direction, shot count, and score. It outperforms the best-performing baseline on average, IDMNE,
+by 4.0% and 5.2% for HPS and by 9.2% and 8.9% for APS, in the 1-shot and 3-shot settings, respectively.
+As in Office-Home, we observe gains in easier transfer directions such as P→R, where most methods achieve
+11
+
+## PDF page 12
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T24.57±1.30 12.05±0.78 9.74±0.63 18.11±1.47 13.32±0.83 11.10±0.54 21.60±1.67 24.10±1.25 9.73±0.55 15.99±1.08 21.72±0.89 8.64±0.60 15.89
+MME23.01±1.22 11.24±0.70 9.13±0.57 17.50±1.32 12.67±0.74 10.24±0.48 20.75±1.59 23.16±1.17 8.94±0.51 15.14±0.96 20.68±0.82 7.93±0.53 15.03
+CDAC22.58±1.16 10.86±0.63 8.48±0.51 16.87±1.26 12.14±0.66 9.96±0.43 20.08±1.51 22.54±1.04 8.43±0.44 14.78±0.91 19.97±0.73 7.60±0.48 14.52
+DECOTA22.79±1.18 10.47±0.57 8.71±0.53 16.49±1.28 11.87±0.62 10.07±0.46 19.64±1.48 22.19±0.98 8.61±0.47 14.51±0.87 19.53±0.67 7.46±0.46 14.36
+IDMNE21.48±1.06 10.11±0.52 8.03±0.47 15.66±1.18 11.51±0.58 9.41±0.37 18.84±1.39 21.69±0.88 7.96±0.40 13.89±0.83 18.63±0.58 7.04±0.43 13.69
+ProML21.91±1.10 9.73±0.48 7.85±0.42 15.92±1.24 11.09±0.54 9.66±0.41 19.38±1.45 21.28±0.92 8.18±0.43 14.04±0.86 18.95±0.63 6.74±0.39 13.73
+EFTL21.29±1.01 10.00±0.46 7.94±0.43 15.32±1.14 11.27±0.51 9.38±0.35 18.75±1.36 19.71±0.757.88±0.36 13.76±0.80 18.49±0.54 6.76±0.38 13.38
+CP-JDOT19.36±0.95 8.76±0.41 7.11±0.40 14.23±1.20 9.92±0.48 8.53±0.30 17.39±1.3419.89±0.68 6.93±0.34 12.23±0.78 17.13±0.47 6.07±0.37 12.30
+Table 4: Avg. Set Size on Office-Home (ResNet-34 / 3-Shot /α= 0.05/ APS)
+Method R→C R→P P→C C→S S→P R→S P→R Avg
+S&T9.30±0.71 11.91±0.90 9.84±0.75 25.57±1.89 15.20±1.14 18.75±1.40 6.10±0.47 13.81
+MME8.70±0.66 11.49±0.86 9.50±0.71 24.50±1.79 14.54±1.08 18.20±1.34 5.97±0.46 13.27
+CDAC8.01±0.59 10.63±0.78 8.80±0.65 21.60±1.55 13.46±0.98 16.54±1.19 5.66±0.42 12.10
+DECOTA7.33±0.53 9.78±0.69 8.07±0.58 20.37±1.41 12.33±0.87 15.19±1.06 5.31±0.38 11.20
+IDMNE7.48±0.52 9.94±0.69 8.10±0.5619.69±1.3312.28±0.84 15.07±1.03 5.33±0.38 11.13
+ProML7.70±0.54 10.20±0.71 8.37±0.58 20.41±1.38 12.69±0.87 15.55±1.06 5.35±0.38 11.47
+EFTL7.35±0.49 9.85±0.65 8.04±0.53 19.75±1.27 12.44±0.81 15.27±0.99 5.20±0.35 11.13
+CP-JDOT6.76±0.41 9.22±0.55 7.45±0.4519.78±1.1512.03±0.71 14.94±0.88 4.62±0.28 10.69
+Table 5: Avg. Set Size on DomainNet126 (ResNet-50 / 1-Shot /α= 0.05/ HPS)
+Method R→C R→P P→C C→S S→P R→S P→R Avg
+S&T32.43±1.59 34.37±1.68 31.41±1.54 55.92±2.65 40.16±1.94 44.85±2.15 22.54±1.13 37.38
+MME28.08±1.41 32.48±1.61 29.69±1.48 52.07±2.52 37.15±1.83 43.16±2.11 22.00±1.12 34.95
+CDAC22.40±1.14 26.41±1.33 24.16±1.22 37.77±1.86 30.39±1.51 33.68±1.67 18.87±0.97 27.67
+DECOTA19.11±0.96 23.02±1.14 20.74±1.03 35.39±1.71 26.30±1.29 29.46±1.44 17.05±0.86 24.44
+IDMNE18.87±1.00 22.43±1.18 19.58±1.04 30.36±1.5724.30±1.27 26.97±1.40 16.10±0.86 22.66
+ProML20.66±1.09 24.29±1.26 21.67±1.14 33.59±1.72 26.74±1.39 29.56±1.52 16.46±0.88 24.71
+EFTL18.38±0.96 22.39±1.16 19.59±1.02 31.23±1.59 25.69±1.32 28.52±1.46 15.34±0.81 23.02
+CP-JDOT15.92±0.82 19.98±1.01 17.17±0.8830.37±1.50 22.28±1.12 25.88±1.29 12.45±0.65 20.58
+Table 6: Avg. Set Size on DomainNet126 (ResNet-50 / 1-Shot /α= 0.05/ APS)
+Method R→C R→P P→C C→S S→P R→S P→R Avg
+S&T7.56±0.56 10.59±0.76 7.74±0.57 23.83±1.63 13.93±0.98 18.05±1.25 4.66±0.35 12.34
+MME7.10±0.50 10.35±0.71 7.55±0.53 22.26±1.44 13.50±0.91 18.06±1.19 4.63±0.33 11.92
+CDAC6.43±0.42 9.55±0.61 6.81±0.45 19.74±1.21 12.25±0.77 15.54±0.97 4.41±0.30 10.68
+DECOTA6.37±0.43 9.54±0.63 6.86±0.46 20.08±1.26 12.36±0.80 15.66±1.00 4.43±0.31 10.76
+IDMNE6.07±0.38 8.91±0.54 6.44±0.40 18.23±1.06 11.38±0.68 14.53±0.86 4.19±0.27 9.96
+ProML6.22±0.39 9.12±0.56 6.66±0.42 18.64±1.09 11.60±0.70 14.89±0.88 4.17±0.27 10.19
+EFTL6.17±0.36 9.09±0.51 6.46±0.37 18.52±1.00 11.79±0.65 15.33±0.84 4.21±0.25 10.22
+CP-JDOT5.59±0.33 8.33±0.48 6.17±0.36 17.54±0.96 10.51±0.60 13.98±0.78 3.99±0.24 9.44
+Table 7: Avg. Set Size on DomainNet126 (ResNet-50 / 3-Shot /α= 0.05/ HPS)
+higher top-1 accuracy. Similarly as in Office-Home, the only task where CP-JDOT loses to a baseline is the
+harder C→S task in the 1-shot setting, where IDMNE produces slightly smaller sets for both HPS and APS.
+Table9reportsresultsonthefiveskinlesiontargetdomains. Theimprovementoverthebaselinesisconsistent
+across 4 target datasets (PH2, MSK, Derm7pt, UDA) with the exception of SONIC, where performance,
+especially when evaluating with the HPS nonconformity score is near-optimal for every algorithm. SONIC
+has the following distinct characteristic in our experimental setup: Even when we have access to the minimum
+amount of labeled target samples required to successfully run conformal prediction with safety parameter
+α= 0.1, all baselines apart from S&T can achieve accuracy higher than1−α, in which case simply outputting
+the most probable class already satisfies the coverage constraint. Thus, especially when evaluating with
+12
+
+## PDF page 13
+Method R→C R→P P→C C→S S→P R→S P→R Avg
+S&T20.25±1.21 24.03±1.42 20.17±1.20 39.22±2.28 28.34±1.67 32.83±1.92 14.41±0.87 25.61
+MME18.99±1.10 23.57±1.35 19.73±1.14 36.71±2.06 27.57±1.57 33.05±1.87 14.37±0.84 24.86
+CDAC16.93±0.93 21.56±1.17 17.55±0.96 32.31±1.72 24.80±1.34 28.13±1.51 13.53±0.75 22.12
+DECOTA16.80±0.91 21.59±1.16 17.73±0.96 32.99±1.74 25.10±1.34 28.44±1.51 13.63±0.75 22.33
+IDMNE15.93±0.82 20.11±1.02 16.55±0.85 29.89±1.50 23.05±1.17 26.35±1.33 12.79±0.66 20.67
+ProML16.38±0.85 20.63±1.06 17.20±0.89 30.60±1.55 23.52±1.20 27.05±1.37 12.71±0.67 21.16
+EFTL16.05±0.77 20.32±0.97 16.44±0.79 30.05±1.41 23.68±1.12 27.59±1.30 12.69±0.62 20.97
+CP-JDOT13.85±0.69 18.26±0.90 15.01±0.75 27.45±1.33 20.60±1.01 25.07±1.22 11.54±0.58 18.83
+Table 8: Avg. Set Size on DomainNet126 (ResNet-50 / 3-Shot /α= 0.05/ APS)
+Method HAM→PH2 HAM→MSK HAM→Derm7pt HAM→SONIC HAM→UDA Avg
+S&T2.04±0.32 2.89±0.45 3.28±0.40 1.13±0.17 3.10±0.49 2.49
+MME1.66±0.26 2.45±0.38 2.86±0.34 0.92±0.01 2.69±0.43 2.12
+CDAC1.59±0.24 2.36±0.36 2.74±0.320.91±0.012.58±0.41 2.04
+DECOTA1.36±0.19 2.22±0.34 2.55±0.300.91±0.012.30±0.38 1.87
+IDMNE1.42±0.21 1.91±0.30 2.24±0.290.91±0.012.19±0.37 1.73
+ProML1.25±0.17 1.97±0.32 2.37±0.310.91±0.011.94±0.32 1.69
+EFTL1.26±0.18 1.77±0.28 2.10±0.26 0.91±0.011.87±0.31 1.58
+CP-JDOT1.21±0.16 1.69±0.26 2.02±0.24 0.91±0.01 1.76±0.29 1.52
+Table 9: Avg. Set Size on Skin Lesion Classification (ResNet-18 / 10-Shot /α= 0.1/ HPS)
+Method HAM→PH2 HAM→MSK HAM→Derm7pt HAM→SONIC HAM→UDA Avg
+S&T2.87±0.43 3.98±0.61 4.54±0.55 2.23±0.22 4.37±0.68 3.60
+MME2.43±0.38 3.54±0.54 4.12±0.48 1.17±0.15 3.93±0.61 3.04
+CDAC2.34±0.35 3.43±0.51 3.98±0.45 1.26±0.13 3.82±0.58 2.97
+DECOTA1.98±0.31 3.23±0.48 3.76±0.42 1.14±0.20 3.37±0.54 2.70
+IDMNE2.12±0.33 2.98±0.45 3.54±0.40 1.12±0.07 3.62±0.56 2.68
+ProML1.87±0.29 3.12±0.47 3.87±0.43 1.12±0.15 3.15±0.51 2.63
+EFTL2.03±0.30 2.87±0.44 3.43±0.38 1.08±0.133.04±0.49 2.49
+CP-JDOT1.76±0.27 2.65±0.41 3.21±0.351.15±0.052.83±0.46 2.32
+Table 10: Avg. Set Size on Skin Lesion Classification (ResNet-18 / 10-Shot /α= 0.1/ APS)
+the HPS score, all methods produce mostly singleton and empty sets and their performance cannot be
+distinguished. For the rest of the datasets, we see improvements of 4.5% for HPS and 8% for APS on
+average, indicating that incorporating CRM during training can improve the downstream performance of a
+conformal predictor even in a challenging medical task.
+6.2 Ablation Study for the Conformal Objective
+In this section, we perform an ablation study on the conformal objectives of CP-JDOT, using two 3-shot
+Office-Home tasks,A→R, an easier task where the Optimal Transport component works well, andP→C,
+a challenging task where the Optimal Transport plan induces negative transfer more often. We setα= 0.05.
+The first variant replacesLcls with categorical cross-entropy and setsλc = 0, which essentially recovers GOT
+in a SSDA setting. Here we do not include conformal prediction anywhere in the training pipeline. As such,
+we group the labeled target data with the labeled source data. The second variant is CP-JDOT withλc = 0.
+This objective encourages the conformal set of a target sample to include the transported source label but
+does not push the set to become smaller. The third variant is CP-JDOT withλcls = 0. This objective does
+not use the transported source labels at all, and only applies the set reduction penalty to the conformal set
+of a target sample. Finally, we compare the above against the full implementation of CP-JDOT as described
+in Section 5.
+13
+
+## PDF page 14
+HPS,α= 0.05APS,α= 0.05
+Task Variant Set size Coverage Set size Coverage Acc. (%)
+A→RCE instead ofL cls, λc = 0 3.57±0.27 0.958.50±0.54 0.9581.4
+λc = 0 3.96±0.310.959.59±0.600.95 79.5
+λcls = 0 4.21±0.350.9510.12±0.670.95 76.4
+CP-JDOT3.17±0.220.957.11±0.400.95 79.9
+P→CCE instead ofL cls, λc = 0 17.38±1.02 0.9523.11±1.09 0.9562.0
+λc = 0 18.52±1.160.9523.94±1.210.95 58.9
+λcls = 0 19.34±1.300.9525.16±1.380.95 55.3
+CP-JDOT15.75±0.780.9519.89±0.680.95 59.1
+Table 11: Ablation study of the conformal objectives on the 3-shot Office-HomeA→RandP→Ctransfer
+tasks. CP-JDOT achieves the smallest average set size despite performing worse than GOT in terms of top-1
+accuracy. Both variants that remove a component perform worse than GOT and full CP-JDOT, indicating
+that they are necessary to achieve competitive performance.
+Figure 2: Ablation study comparing CP-JDOT trained withLcls versusL control on the skin lesion classifica-
+tion setting, evaluating with the APS nonconformity score andα= 0.1. Training withLcontrol consistently
+reduces the proportion of conflicting sets across all target domains, at the cost of a slight increase in average
+set size.
+Table 11 reports the results of our ablation study. Across both tasks, CP-JDOT achieves the smallest
+average prediction sets at the same reported coverage of 0.95. Relative to GOT with cross-entropy, CP-
+JDOT reduces average set size by approximately 9–11% with HPS and 14–16% with APS, despite having 1.5
+and 2.9 percentage points lower top-1 accuracy onA→RandP→C, respectively. Removing either loss
+component increases average set size on both tasks under both scores, indicating that anchoring on optimally
+transported source labels and including a set size objective are both necessary components of CP-JDOT.
+6.3 Ablation Study for Set Control
+Inthissection, wedemonstratetheabilityofL control inequation10toshapethecompositionofconformalsets
+when domain knowledge is available, using the skin lesion classification task as our case study. Specifically,
+14
+
+## PDF page 15
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T27.16±1.62 9.10±0.71 7.09±0.54 19.68±1.57 12.33±1.14 9.76±0.80 23.75±2.11 28.98±1.53 6.71±0.43 16.06±2.29 25.51±1.53 6.58±0.59 16.06
+MME25.95±1.48 8.52±0.64 6.61±0.48 18.73±1.43 11.71±1.02 9.13±0.71 22.89±1.90 27.68±1.37 6.24±0.38 15.14±2.12 24.31±1.45 6.12±0.54 15.25
+CDAC25.51±1.51 8.16±0.57 6.19±0.41 18.24±1.34 11.16±0.96 8.85±0.64 22.37±1.86 26.81±1.26 6.04±0.34 14.86±1.91 23.66±1.32 5.74±0.47 14.80
+DECOTA25.64±1.43 7.99±0.59 6.34±0.43 17.92±1.42 11.31±0.98 8.61±0.60 21.62±1.80 27.02±1.19 5.91±0.37 14.72±2.04 23.91±1.29 5.62±0.49 14.72
+IDMNE23.79±1.32 7.67±0.51 5.82±0.37 17.41±1.30 10.34±0.94 8.08±0.55 20.12±1.76 25.18±1.03 5.57±0.32 13.78±1.82 22.14±1.11 5.39±0.43 13.77
+ProML24.52±1.40 7.39±0.46 5.67±0.34 17.58±1.24 10.11±0.88 8.39±0.61 20.94±1.84 25.86±1.08 5.66±0.31 13.59±2.06 22.68±1.18 5.16±0.40 13.96
+EFTL23.11±1.29 7.34±0.43 5.54±0.33 16.62±1.20 9.67±0.85 7.69±0.52 19.98±1.72 24.01±0.875.42±0.29 13.22±1.96 21.26±1.04 5.03±0.37 13.24
+CP-JDOT22.60±1.36 6.94±0.40 5.23±0.30 16.09±1.16 9.24±0.84 7.25±0.50 19.27±1.6724.18±0.78 5.13±0.27 12.77±2.18 20.59±0.96 4.78±0.36 12.84
+Table 12: Avg. Set Size on Office-Home (ResNet-34 / 3-Shot /α= 0.025/ HPS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T9.01±0.64 2.38±0.15 2.25±0.14 5.62±0.36 2.96±0.24 2.71±0.17 7.04±0.64 10.79±0.88 2.01±0.12 4.22±0.34 8.08±0.55 1.79±0.10 4.91
+MME8.54±0.56 2.22±0.12 2.10±0.11 5.28±0.33 2.79±0.21 2.58±0.14 6.65±0.57 10.15±0.77 1.93±0.10 4.01±0.29 7.80±0.49 1.63±0.08 4.64
+CDAC8.30±0.51 2.16±0.09 2.01±0.10 5.16±0.29 2.64±0.17 2.46±0.12 6.36±0.52 9.82±0.72 1.84±0.08 3.81±0.24 7.53±0.45 1.57±0.06 4.47
+DECOTA8.12±0.53 2.09±0.10 2.04±0.09 5.03±0.31 2.69±0.16 2.42±0.10 6.23±0.49 9.61±0.68 1.88±0.08 3.84±0.22 7.46±0.42 1.56±0.07 4.41
+IDMNE7.83±0.48 2.01±0.07 1.92±0.07 4.84±0.27 2.55±0.14 2.30±0.08 5.99±0.46 9.23±0.63 1.76±0.06 3.61±0.19 7.10±0.36 1.49±0.05 4.22
+ProML7.99±0.49 1.98±0.06 1.86±0.06 4.96±0.25 2.49±0.13 2.36±0.09 6.14±0.50 9.08±0.65 1.81±0.07 3.67±0.21 7.25±0.40 1.45±0.04 4.25
+EFTL7.63±0.43 1.96±0.05 1.87±0.06 4.72±0.24 2.41±0.12 2.28±0.07 5.91±0.44 8.87±0.59 1.71±0.06 3.49±0.17 6.96±0.33 1.32±0.034.09
+CP-JDOT7.42±0.45 1.86±0.04 1.76±0.05 4.54±0.23 2.29±0.11 2.16±0.06 5.67±0.41 8.62±0.57 1.63±0.05 3.32±0.15 6.71±0.301.35±0.02 3.94
+Table 13: Avg. Set Size on Office-Home (ResNet-34 / 3-Shot /α= 0.1/ HPS)
+we consider the clinically motivated constraint that prediction sets should not simultaneously include both
+benign and malignant classes, as such sets provide conflicting diagnostic signals and reduce clinical utility.
+We conduct an ablation study comparing (i) CP-JDOT trained withLcls, and (ii) CP-JDOT trained with
+Lcontrol replacingL cls, evaluating both with the APS nonconformity score at inference at miscoverage level
+α= 0.1. For configuration (ii),Y err is defined as the set of classes belonging to the opposite diagnostic
+category from the transported labelysi. We evaluate each configuration on two metrics: the proportion of
+conformal sets containing both benign and malignant classes (conflicting sets), and the average set size.
+Figure 2 shows that training withLcls produces conflicting sets in approximately 12%, 28%, 38%, 1%, and
+30% of the cases in PH2, MSK, Derm7pt, SONIC and UDA respectively. Training withLcontrol reduces
+conflicting sets to 4%, 6%, 9%, 0.5%, and 9% respectively, at the cost of a modest increase in average set
+size. This tradeoff enables practitioners to choose whether they prefer a larger but semantically coherent
+set than a compact but contradictory one, leading to more actionable outputs. Our ablation study shows
+that for a 10-20% increase in average set size, we can reduce the number of conflicting sets by 50-80% across
+datasets, significantly decreasing the number of sets that include both benign and malignant labels.
+6.4 Results for different values ofαat test-time
+In this section, we present results for two additional test-time miscoverage levels,α∈{0.025,0.1}, while
+keeping the training-time value fixed atα= 0.05, for the Office-Home 3-shot setting. Additional results for
+the 1-shot setting are deferred to Appendix C.3. The importance of this experiment stems from the fact that
+baseline methods use conformal prediction only at the post-hoc calibration step, so their target coverage
+level can be chosen after training. Our method requires choosingαduring training, when the coverage level
+that will be chosen at deployment may still be unknown. The aim of this experiment is therefore to assess
+whether a single model trained atα= 0.05retains its set size gains compared to the baselines even at
+different test-time miscoverage levels, as well as to derive practical tips on how to choose training-timeα
+when test-time miscoverage is unknown a priori. Tables 12, 13, 14, and 15 present our experimental results.
+Our algorithm still consistently improves over the best baseline, with the improvements being slightly lower
+than the setting where the training-timeαmatches the test-timeα. The reduction in improvement is more
+pronounced when test-timeα= 0.025, where the deployment quantile is higher than the training quantile.
+On the other hand, when test-timeα= 0.1, the improvement is closer to the matchedαsetting. This
+asymmetry appears in other related works (Stutz et al., 2021; Marani et al., 2026), indicating that, for
+practitioners, training with a slightly smallerαthan the one anticipated at deployment may be preferable.
+15
+
+## PDF page 16
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T33.72±1.64 18.31±1.03 14.54±1.12 25.59±1.70 20.14±1.29 16.30±0.92 30.28±1.97 33.78±1.65 14.97±0.78 23.63±1.96 30.46±1.71 14.28±1.03 23.00
+MME32.27±1.48 17.02±0.91 13.31±1.02 24.48±1.53 18.92±1.12 15.27±0.79 29.17±1.78 32.36±1.43 13.81±0.68 22.48±1.83 29.01±1.56 13.21±0.91 21.78
+CDAC31.22±1.37 16.58±0.81 12.89±0.91 23.69±1.41 18.29±1.03 14.72±0.72 28.45±1.69 31.51±1.28 13.22±0.60 21.62±1.67 28.13±1.44 12.52±0.83 21.07
+DECOTA31.57±1.40 16.15±0.74 12.97±0.94 23.33±1.37 17.91±0.96 14.91±0.76 27.79±1.60 31.80±1.32 13.38±0.63 21.36±1.72 27.78±1.39 12.61±0.80 20.96
+IDMNE29.43±1.24 15.32±0.65 12.01±0.82 22.24±1.25 17.09±0.88 13.63±0.63 26.36±1.48 29.85±1.09 12.31±0.50 20.48±1.57 26.48±1.25 11.85±0.72 19.75
+ProML30.06±1.29 14.97±0.59 11.77±0.79 22.58±1.31 16.62±0.80 13.89±0.67 26.95±1.55 30.42±1.15 12.47±0.53 20.73±1.54 26.82±1.30 11.22±0.66 19.88
+EFTL28.71±1.17 14.77±0.54 11.65±0.76 21.49±1.15 16.20±0.76 13.19±0.59 25.78±1.40 27.35±0.8811.60±0.44 19.80±1.46 25.71±1.17 10.82±0.63 18.92
+CP-JDOT26.89±1.09 13.36±0.44 10.47±0.73 20.03±1.09 14.98±0.70 12.00±0.55 24.06±1.3327.57±0.73 10.42±0.36 18.19±1.43 24.12±1.09 9.71±0.56 17.65
+Table 14: Avg. Set Size on Office-Home (ResNet-34 / 3-Shot /α= 0.025/ APS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T15.13±0.88 7.24±0.42 6.16±0.32 10.94±0.81 8.41±0.62 7.12±0.36 12.74±0.98 16.27±0.96 5.92±0.37 9.32±0.74 13.75±0.68 5.07±0.31 9.84
+MME14.23±0.79 6.83±0.36 5.85±0.27 10.47±0.75 7.94±0.52 6.75±0.30 12.25±0.89 15.32±0.85 5.61±0.33 8.73±0.67 13.02±0.59 4.76±0.27 9.31
+CDAC13.78±0.73 6.59±0.31 5.55±0.24 10.08±0.69 7.51±0.47 6.54±0.26 11.99±0.84 14.90±0.77 5.28±0.29 8.41±0.61 12.67±0.55 4.57±0.23 8.99
+DECOTA13.52±0.75 6.41±0.29 5.68±0.25 9.94±0.72 7.28±0.43 6.33±0.25 11.72±0.79 14.64±0.73 5.37±0.29 8.46±0.58 12.42±0.51 4.63±0.24 8.87
+IDMNE12.69±0.64 6.00±0.25 5.15±0.20 9.55±0.65 6.93±0.39 5.94±0.21 11.17±0.73 13.93±0.64 4.89±0.23 7.81±0.53 11.83±0.47 4.26±0.19 8.35
+ProML13.04±0.69 5.84±0.22 4.96±0.17 9.72±0.67 6.64±0.36 6.11±0.23 11.48±0.77 14.18±0.68 5.03±0.25 7.98±0.56 12.07±0.49 4.03±0.16 8.42
+EFTL12.32±0.61 5.71±0.20 4.82±0.15 9.28±0.59 6.38±0.33 5.76±0.18 10.29±0.6513.43±0.57 4.58±0.19 7.48±0.49 11.41±0.42 3.94±0.15 7.95
+CP-JDOT11.48±0.59 5.01±0.17 4.36±0.12 8.86±0.58 5.83±0.31 5.21±0.1510.36±0.69 12.88±0.51 4.03±0.16 6.87±0.47 10.44±0.38 3.51±0.12 7.40
+Table 15: Avg. Set Size on Office-Home (ResNet-34 / 3-Shot /α= 0.1/ APS)
+6.5 Results for different combinations of labeled samples per class andα
+In this section, we vary the number of labeled target data per class to assess our algorithm’s sensitivity
+to label availability, particularly at small values ofαwhere the conformal quantile is more sensitive to the
+number of samples used to estimate it. We evaluate on HAM→MSK, where both domains contain all 7
+classes, and compare our algorithm to the strongest baseline (EFTL) at different miscoverage levels. We
+sweep 3, 5, 10, and 20 shots per class atα∈{0.025,0.05,0.1}and report average prediction set size for HPS
+and APS in Figures 3 and 4, respectively. Shaded bands show±1standard deviation across the ten splits.
+EFTL produces smaller sets as the number of shots increases. Its training does not require estimating a
+conformal quantile from the few labeled target examples, so it is less sensitive to small target sample sizes.
+Our method is infeasible at 3 and 5 shots forα= 0.025because the minimum total number of samples
+required to estimate the quantile at training time is⌈1/α⌉−1. It trails EFTL slightly at 10 shots for
+α= 0.025and by a larger margin at 3 shots forα= 0.05, two settings where the quantile estimate can be
+unstable. Our method produces smaller sets in every other feasible setting for both scores, with larger gains
+under APS, and maintains an advantage at 20 shots. For practitioners, these results suggest preferring our
+method when the total number of labeled target data available during training is comfortably above1/α,
+since the conformal quantile can be unstable when the number of available samples is near that threshold.
+7 Conclusion
+We introduced CP-JDOT, a framework for integrating conformal risk minimization into semi-supervised
+domain adaptation tasks. Unlike the conventional approach that would first optimize a domain-adaptation
+objective and subsequently apply conformal prediction as a post-hoc calibration step, CP-JDOT incorporates
+a conformal alignment objective directly into training, allowing the learned representation and prediction
+scores to better reflect the geometry required for efficient prediction sets. Beyond set-size reduction, CP-
+JDOT provides a flexible mechanism to enable adding domain-specific structure into the prediction sets
+through a customizable training loss. Together, these results highlight the potential of jointly optimizing
+domain adaptation and conformal objectives rather than treating uncertainty quantification as a separate
+post-processing step. We believe this work can serve as a useful foundation for developing domain-adaptive
+models outputting prediction sets that are not only statistically calibrated, but also efficient and aligned
+with application-specific requirements.
+16
+
+## PDF page 17
+Figure 3: Labeled target data count sweeps for varying levels of miscoverageα, evaluated with the HPS
+score. Our method is infeasible in the 3-shot and 5-shot settings forα= 0.025since there are too few labeled
+target training samples to estimate the training-time quantile, and trails EFTL in the 10-shot setting for
+α= 0.025and in the 3-shot setting forα= 0.05, where the conformal quantile can be unstable due to
+few data. In every other setting, we have enough samples to calculate a stable quantile and our method
+outperforms EFTL.
+Figure 4: Labeled target data count sweeps for varying levels of miscoverageα, evaluated with the APS
+score. Our method is infeasible in the 3-shot and 5-shot settings forα= 0.025since there are too few labeled
+target training samples to estimate the training-time quantile, and trails EFTL in the 10-shot setting for
+α= 0.025and in the 3-shot setting forα= 0.05, where the conformal quantile can be unstable due to
+few data. In every other setting, we have enough samples to calculate a stable quantile and our method
+outperforms EFTL.
+References
+Anastasios Nikolas Angelopoulos, Stephen Bates, Michael Jordan, and Jitendra Malik. Uncertainty sets
+for image classifiers using conformal prediction. InProc. of the International Conference on Learning
+Representations (ICLR), 2021.
+17
+
+## PDF page 18
+Arip Asadulaev, Alexander Korotin, Vage Egiazarian, Petr Mokrov, and Evgeny Burnaev. Neural optimal
+transport with general cost functionals, 2024. URLhttps://arxiv.org/abs/2205.15403.
+Rina Foygel Barber, Emmanuel J. Candès, Aaditya Ramdas, and Ryan J. Tibshirani. Predictive inference
+with the jackknife+.arXiv.org, abs/1905.02928, 2019.
+Anthony Bellotti. Constructing normalized nonconformity measures based on maximizing predictive effi-
+ciency. In Alexander Gammerman, Vladimir Vovk, Zhiyuan Luo, Evgueni N. Smirnov, Giovanni Cheru-
+bin, and Marco Christini (eds.),Proc. of the Symposium on Conformal and Probabilistic Prediction and
+Applications (COPA), 2020.
+Anthony Bellotti. Optimized conformal classification using gradient descent approximation.arXiv.org,
+abs/2105.11255, 2021.
+S. Ben-David, J. Blitzer, K. Crammer, and F. Pereira. Analysis of representations for domain adaptation.
+InAdvances in Neural Information Processing Systems (NeurIPS), pp. 137–144, 2007.
+Noel Codella, Veronica Rotemberg, Philipp Tschandl, M Emre Celebi, Stephen Dusza, David Gutman, Brian
+Helba, Aadi Kalloo, Konstantinos Liopyris, Michael Marchetti, et al. Isic 2018: Skin lesion analysis towards
+melanoma detection.https://challenge.isic-archive.com, 2018.
+N. Courty, R. Flamary, A. Habrard, and A. Rakotomamonjy. Joint distribution optimal transportation for
+domain adaptation. InAdvances in Neural Information Processing Systems (NeurIPS), 2017.
+Nicolas Courty, Rémi Flamary, and Devis Tuia. Domain adaptation with regularized optimal transport. In
+European Conference on Machine Learning (ECML), 2014.
+Bharath Bhushan Damodaran, Benjamin Kellenberger, Rémi Flamary, Devis Tuia, and Nicolas Courty.
+Deepjdot: Deep joint distribution optimal transport for unsupervised domain adaptation. InProceedings
+of the European conference on computer vision (ECCV), pp. 447–463, 2018.
+Roxana Daneshjou, Kailas Vodrahalli, Roberto A. Novoa, Melissa Jenkins, Weixin Liang, Veronica Rotem-
+berg, Justin Ko, Susan M. Swetter, Elizabeth E. Bailey, Olivier Gevaert, Pritam Mukherjee, Michelle
+Phung, KianaYekrang, BradleyFong, RachnaSahasrabudhe, JohanA.C.Allerup, UtakoOkata-Karigane,
+James Zou, and Albert S. Chiou. Disparities in dermatology AI performance on a diverse, curated clinical
+image set.Science Advances, 8(32):eabq6147, 2022. doi: 10.1126/sciadv.abq6147.
+Andres F. Duque, Guy Wolf, and Kevin R. Moon. Diffusion transport alignment, 2022. URLhttps:
+//arxiv.org/abs/2206.07305.
+Bat-Sheva Einbinder, Yaniv Romano, Matteo Sesia, and Yanfei Zhou. Training uncertainty-aware classifiers
+with conformalized deep learning, 2022. URLhttps://arxiv.org/abs/2205.05878.
+Kilian Fatras, Younes Zine, Szymon Majewski, Rémi Flamary, Rémi Gribonval, and Nicolas Courty. Mini-
+batch optimal transport distances; analysis and applications, 2021. URLhttps://arxiv.org/abs/2101.
+01792.
+Y. Ganin, E. Ustinova, H. Ajakan, P. Germain, H. Larochelle, F. Laviolette, M. Marchand, and V. Lempitsky.
+Domain-adversarial training of neural networks.Journal of Machine Learning Research, 17(1):2096–2030,
+2016.
+Xiang Gu, Yucheng Yang, Wei Zeng, Jian Sun, and Zongben Xu. Keypoint-guided optimal transport:
+Models, algorithms, and applications, 2026. URLhttps://arxiv.org/abs/2303.13102.
+Jiaheng He, Bing Liu, and Guosheng Yin. Enhancing semi-supervised domain adaptation via effective target
+labeling. InProceedings of the AAAI Conference on Artificial Intelligence, 2024.
+Kaiming He, X. Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recognition.Proc. of
+the IEEE Conference on Computer Vision and Pattern Recognition (CVPR), 2016.
+18
+
+## PDF page 19
+Jianguo Huang, Huajun Xi, Linjun Zhang, Huaxiu Yao, Yue Qiu, and Hongxin Wei. Conformal prediction
+for deep classifier via label ranking, 2024. URLhttps://arxiv.org/abs/2310.06430.
+Xinyang Huang, Chuang Zhu, and Wenkai Chen. Semi-supervised domain adaptation via prototype-based
+multi-level learning. InProceedings of the Thirty-Second International Joint Conference on Artificial
+Intelligence (IJCAI), pp. 884–892, 2023.
+L. Kantorovich. On the translocation of masses.Doklady Akademii Nauk SSSR, 37:199–201, 1942.
+Jeremy Kawahara, Sara Daneshvar, Giuseppe Argenziano, and Ghassan Hamarneh. 7-point checklist and
+skin lesion classification using Multi-Task Multi-Modal neural nets.IEEE J Biomed Health Inform, April
+2018.
+Jing Lei and Larry Wasserman. Distribution-free prediction bands for non-parametric regression.Journal
+of the Royal Statistical Society: Series B (Statistical Methodology), 76(1):71–96, 2014. doi: 10.1111/rssb.
+12021.
+Jichang Li, Guanbin Li, Yemin Shi, and Yizhou Yu. Cross-domain adaptive clustering for semi-supervised
+domain adaptation. InProceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recog-
+nition (CVPR), pp. 2505–2514, 2021.
+Jichang Li, Guanbin Li, and Yizhou Yu. Inter-domain mixup for semi-supervised domain adaptation.Pattern
+Recognition, 146:110023, 2024.
+M. Long, Y. Cao, J. Wang, and M. I. Jordan. Learning transferable features with deep adaptation networks.
+InInternational Conference on Machine Learning (ICML), pp. 97–105, 2015.
+Gal Maman and Ronen Talmon. Geometric optimal transport for unsupervised domain adaptation.Trans-
+actions on Machine Learning Research, 2025. ISSN 2835-8856. URLhttps://openreview.net/forum?
+id=8Nef4vZUzU.
+Badr-Eddine Marani, Julio Silva-Rodriguez, Ismail Ben Ayed, Maria Vakalopoulou, Stergios Christodoulidis,
+and Jose Dolz. Class adaptive conformal training, 2026. URLhttps://arxiv.org/abs/2601.09522.
+Teresa Mendonca, Pedro M Ferreira, Jorge S Marques, Andre R S Marcal, and Jorge Rozeira. Ph2 - a der-
+moscopic image database for research and benchmarking. InProceedings of the 35th Annual International
+Conference of the IEEE Engineering in Medicine and Biology Society, pp. 5437–5440, 2013.
+Khai Nguyen, Dang Nguyen, The-Anh Vu-Le, Tung Pham, and Nhat Ho. Improving mini-batch optimal
+transport via partial transportation, 2022. URLhttps://arxiv.org/abs/2108.09645.
+Sima Noorani, Orlando Romero, Nicolo Dal Fabbro, Hamed Hassani, and George J. Pappas. Conformal risk
+minimization with variance reduction, 2025. URLhttps://arxiv.org/abs/2411.01696.
+Harris Papadopoulos, Kostas Proedrou, Volodya Vovk, and Alex Gammerman. Inductive confidence ma-
+chines for regression. In Tapio Elomaa, Heikki Mannila, and Hannu Toivonen (eds.),Machine Learning:
+ECML 2002, pp. 345–356, Berlin, Heidelberg, 2002. Springer Berlin Heidelberg. ISBN 978-3-540-36755-0.
+Yaniv Romano, Evan Patterson, and Emmanuel J. Candès. Conformalized quantile regression. InAdvances
+in Neural Information Processing Systems (NeurIPS), 2019.
+Yaniv Romano, Matteo Sesia, and Emmanuel J. Candès. Classification with valid and adaptive coverage. In
+Advances in Neural Information Processing Systems (NeurIPS), 2020.
+Mauricio Sadinle, Jing Lei, and Larry Wasserman. Least ambiguous set-valued classifiers with bounded error
+levels.Journal of the American Statistical Association (JASA), 114(525):223–234, 2019.
+Kuniaki Saito, Donghyun Kim, Stan Sclaroff, Trevor Darrell, and Kate Saenko. Semi-supervised domain
+adaptation via minimax entropy. InProceedings of the IEEE/CVF International Conference on Computer
+Vision (ICCV), pp. 8049–8057, 2019.
+19
+
+## PDF page 20
+Yuanjie Shi, Hooman Shahrokhi, Xuesong Jia, Xiongzhi Chen, Janardhan Rao Doppa, and Yan Yan. Direct
+prediction set minimization via bilevel conformal classifier training, 2025. URLhttps://arxiv.org/abs/
+2506.06599.
+David Stutz, Ali Taylan Cemgil, Arnaud Doucet, et al. Learning optimal conformal classifiers.arXiv preprint
+arXiv:2110.09192, 2021.
+B. Sun and K. Saenko. Deep coral: Correlation alignment for deep domain adaptation. InECCV Workshops,
+pp. 443–450, 2016.
+Kai Sheng Tai, Peter Bailis, and Gregory Valiant. Sinkhorn label allocation: Semi-supervised classification
+via annealed self-training, 2021. URLhttps://arxiv.org/abs/2102.08622.
+Philipp Tschandl, Cliff Rosendahl, and Harald Kittler. The ham10000 dataset, a large collection of multi-
+source dermatoscopic images of common pigmented skin lesions.Scientific Data, 5(1):1–9, 2018.
+E. Tzeng, J. Hoffman, T. Darrell, and K. Saenko. Simultaneous deep transfer across domains and tasks. In
+International Conference on Computer Vision (ICCV), 2015.
+Hemanth Venkateswara, Jose Eusebio, Shayok Chakraborty, and Sethuraman Panchanathan. Deep hashing
+network for unsupervised domain adaptation. InProceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition, pp. 5018–5027, 2017.
+C. Villani.Optimal Transport: Old and New. Springer, 2009.
+Vladimir Vovk. Cross-conformal predictors.Annals of Mathematics and Artificial Intelligence, 74:9–28, 2013.
+Vladimir Vovk and Claus Bendtsen. Conformal predictive decision making. InProc. of the Symposium on
+Conformal and Probabilistic Prediction and Applications (COPA), 2018.
+Vladimir Vovk, Alex Gammerman, and Glenn Shafer.Algorithmic Learning in a Random World. Springer-
+Verlag, Berlin, Heidelberg, 2005.
+Vladimir Vovk, Ivan Petej, Paolo Toccaceli, Alexander Gammerman, Ernst Ahlberg, and Lars Carlsson. Con-
+formal calibrators. InProc. of the Symposium on Conformal and Probabilistic Prediction and Applications
+(COPA), 2020.
+Martin J. Willemink, Wojciech A. Koszek, Cailin Hardell, Jie Wu, Dominik Fleischmann, Hugh Harvey,
+Les R. Folio, Ronald M. Summers, Daniel L. Rubin, and Matthew P. Lungren. Preparing medical imaging
+data for machine learning.Radiology, 295(1):4–15, 2020. doi: 10.1148/radiol.2020192224.
+Ge Yan, Yaniv Romano, and Tsui-Wei Weng. Provably robust conformal prediction with improved efficiency,
+2024. URLhttps://arxiv.org/abs/2404.19651.
+Luyu Yang, Yan Wang, Mingfei Gao, Abhinav Shrivastava, Kilian Q. Weinberger, Wei-Lun Chao, and Ser-
+NamLim. Deepco-trainingwithtaskdecompositionforsemi-superviseddomainadaptation. InProceedings
+of the IEEE/CVF International Conference on Computer Vision (ICCV), pp. 8886–8896, 2021.
+John R. Zech, Marcus A. Badgeley, Manway Liu, Anthony B. Costa, Joseph J. Titano, and Eric Karl
+Oermann. Variable generalization performance of a deep learning model to detect pneumonia in chest
+radiographs: A cross-sectional study.PLOS Medicine, 15(11):e1002683, 2018. doi: 10.1371/journal.pmed.
+1002683.
+20
+
+## PDF page 21
+Appendix
+A Geometric Optimal Transport summary
+We use the label-guided Geometric Optimal Transport (GOT) cost proposed by Maman & Talmon (2025) as
+the transport cost in CP-JDOT. Unlike the squared Euclidean cost used in DeepJDOT, which only depends
+on the distance between an individual source–target pair, GOT incorporates the local geometry of both
+domains through diffusion processes. The method further incorporates the available source labels to guide
+the diffusion process according to class structure.
+Let
+zsi =g(x si ), z uj =g(x uj )
+denote the source and target representations in a minibatch of sizeB. GOT first constructs three affinity
+matrices corresponding to source-domain, target-domain, and cross-domain relationships. We denote these
+matrices byK s∈R B×B,K t∈R B×B, andK st∈R B×B, respectively. The source affinity matrix is made
+label-aware by incorporating the known source labels:
+Ksii′ =k(z si,zsi′)1[y si =y si′],(11)
+wherek(·,·)is the affinity kernel used to measure local similarity. The target and cross-domain affinity
+matrices are given by
+Ktjj ′ =k(z uj,zuj′),(12)
+Kstij =k(z si,zuj ).(13)
+The affinity matrices are normalized to obtain diffusion operators for the source domain, target domain, and
+source–target transition. We denote these operators byPs,P t, andQ, respectively. GOT combines these
+operators into a source-to-target diffusion operator
+S=P sQPt,(14)
+whose(i,j)-th entry quantifies the diffusion-based connectivity between source sampleiand target sample
+j. This quantity captures both the geometry within each domain and the relationship between the two
+domains.
+The GOT transport cost is obtained by taking the negative logarithm of the diffusion-based transport
+probability:
+CGOTij =−logS ij.(15)
+Thus, the transport cost used by CP-JDOT is
+c g(xsi ),g(xuj ) =C GOTij ,(16)
+which replaces the squared Euclidean distance in Problem 8. The source-label information in equation 11
+encourages the resulting diffusion geometry to respect the class structure of the source domain.
+All remaining details of the affinity construction, normalization, and diffusion process follow Maman &
+Talmon (2025). We use the label-guided GOT construction as a drop-in replacement for the Euclidean
+transport cost in DeepJDOT.
+B Experimental Details
+We implement CP-JDOT in PyTorch and conduct all experiments on a workstation equipped with an
+NVIDIA TITAN RTX GPU with 24 GB of VRAM and an Intel Core i9-9980XE CPU running at 3.00 GHz.
+21
+
+## PDF page 22
+B.1 CP-JDOT Implementation Details
+Minibatches and training threshold.At each iteration, we sample two mini-batches, one from the
+labeled source set and one from the shuffled unlabeled target set. We sample the source mini-batch so that
+all observed classes are represented equally, using the largest balanced batch that fits the specified batch
+size. We also pass all examples in the few-shot labeled target setTℓ through the current model. For all
+training images, we first resize them to256×256and then apply a random resized crop of size224×224,
+random horizontal flipping, and ImageNet normalization.
+During training, we use the HPS nonconformity scoresθ(x,y) = 1−p θ(y|x), wherep θ is the softmax output.
+To compute the conformal thresholdτ, we sort the true-label scores onTℓ, denoted bys (1)≤···≤s (nℓ),
+and linearly interpolate them at the fractional rank
+r= min nℓ,max{1,(n ℓ + 1)(1−α train)}	.
+Ifk=⌊r⌋andm=⌈r⌉, thenτ= (1−r+k)s (k) + (r−k)s (m). We use the resulting threshold to define the
+soft prediction sets on the unlabeled target mini-batch.
+GOT cost and transport coupling.To construct the GOT feature cost, we compute squared cosine
+distances within each domain and squared Euclidean distances across domains. We divide each distance
+matrix by its median before constructing the Gaussian kernels. For the source kernel, we keep pairs from
+the same class. For the target kernel, we keep the four smallest distances in each column. The cross-domain
+kernel includes all source–target pairs.
+We obtain the diffusion operatorsPs,P t, andQusing balanced Sinkhorn scaling. The two within-domain
+operators have unit row and column sums. If the source and target mini-batches containBs andBt examples,
+respectively,Qhas unit row sums and column sums equal toBs/Bt. The GOT feature cost is thenCGOT =
+−log(P sQPt), where the logarithm is applied elementwise.
+For an unlabeled target examplej, we approximate the inclusion of classyin its prediction set by
+Ajy =σ
+Çτ−s θ(xuj,y)
+T
+å
+.
+Here,Tis the sigmoid temperature. The cost of excluding the transported source labely si from target
+examplejisE ij = 1−A j,ysi. We combine this with the GOT feature cost to obtain
+Mij =λ aCGOTij +λ clsEij.
+We then use the unbalanced Sinkhorn solver in POT 0.9.3 to solve
+min
+γ≥0
+∑
+i,j
+γijMij +ε OT
+∑
+i,j
+γij(logγij−1)
++ρ KL(γ1∥a) + KL(γ⊤1∥b) , (17)
+whereaandbare uniform probability vectors on the two mini-batches andKLis the generalized KL
+divergence.
+Model update and optimization.Once the coupling has been computed, we hold it fixed and update
+the model using one SGD step. The objective consists of the source cross-entropy, the joint cost weighted by
+the coupling, and the soft set-size penaltyλcB−1t ∑j,yAjy. We backpropagate through both the conformal
+threshold and the GOT diffusion costs. For the set-control experiments, we compute the coupling in the
+same way and use the set-control loss in place of the transported-label term when updating the model.
+For all three datasets, we use SGD with Nesterov momentum0.9and weight decay10−3. At iterationt,
+the backbone learning rate isη 0(1 + 0.001t)−0.75, with base learning rateη 0 = 0.001. We use ten times
+this learning rate for the linear bottleneck and classifier. We setλc = 0.01for the set-size penalty and
+T= 0.01for the sigmoid temperature. For the transport problem, we set the Gaussian scale toϵ= 1for
+all three kernels and useεOT = 0.02andρ= 0.5for the unbalanced Sinkhorn solve. The released code uses
+αtrain = 0.05by default.
+22
+
+## PDF page 23
+Table 16: Dataset-specific experimental settings.
+Setting Office-Home DomainNet126 Skin lesion
+Backbone ResNet-34 ResNet-50 ResNet-18
+Bottleneck dimension 512 512 256
+Configured mini-batch size 195 378 70
+Training iterations 4,000 10,000 2,000
+Feature weightλa 0.01 0.01 0.01
+Transported-label weightλcls 2 2 2
+Conformal set size penalty weightλc 0.01 0.01 0.01
+Training-time miscoverageα0.05 0.05 0.1
+B.2 Dataset Splits and Conformal Evaluation
+Office-Home.For Office-Home, we consider all 12 ordered transfer directions between Art, Clipart, Prod-
+uct, and Real World. We evaluate both the 1-shot and 3-shot settings, where one and three labeled target
+training images are available per class, respectively.
+DomainNet126.For DomainNet126, we follow the 126-class SSDA setup of Saito et al. (2019), which
+uses images from Real (R), Clipart (C), Painting (P), and Sketch (S). We evaluate seven transfer directions:
+R→C, R→P, P→C, C→S, S→P, R→S, and P→R. We consider both the 1-shot and 3-shot settings, using
+one and three labeled target training images per class, respectively.
+Skin lesion classification.For the skin lesion experiments, HAM10000 is part of the labeled source set
+for every transfer direction. When one of MSK, Derm7pt, SONIC, PH2 and UDA is used as the target, we
+combine the other 4 datasets with HAM10000 to form the source set. In the 10-shot setting, we use ten
+labeled target training images for each class present in the target domain.
+Post-hoc calibration and evaluation.For all three benchmarks, we use the remaining images in the
+target training split as unlabeled target data. We divide the separate labeled target holdout into two halves,
+using one for calibration and the other for testing. We repeat this procedure for ten random splits using
+the same trained model. The released trainer evaluates the final training checkpoint. When using ten-crop
+evaluation, we average the softmax probabilities across the crops before computing the scores.
+For each split, we calibrate separately using the HPS and randomized APS scores. For APS, we sample one
+uniform random variable per image and use it for all candidate labels of that image. For either score, we set
+the threshold to the⌈(ncal + 1)(1−α eval)⌉-th smallest true-label calibration score. At test time, we include
+all classes whose scores are at or below the threshold.
+For each score and evaluation miscoverage level, we compute empirical coverage and average set size on the
+test split and report the mean and sample standard deviation over the ten splits. For the set-control exper-
+iments, we also measure the fraction of prediction sets that include at least one class from each conflicting
+group.
+B.3 Dataset-Specific Settings
+We use ImageNet-pretrained backbones for all three benchmarks, followed by a linear bottleneck and a linear
+classifier. The dataset-specific settings in the released CP-JDOT configuration are given in Table 16. For
+the reproduced baselines, we use the hyperparameter settings reported in their respective papers.
+23
+
+## PDF page 24
+C Additional Experimental Results
+C.1 Marginal Coverage Tables for 1-shot Office-Home evaluated with HPS
+We present 3 tables for the 1-shot setting of Office-Home evaluated with HPS at levelsα={0.025,0.05,0.1}.
+Empirical marginal coverage is guaranteed due to the exchangeability between the held-out recalibration set
+and the test set. The marginal coverage tables for all other settings are similar and are omitted for brevity.
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T0.90±0.006 0.90±0.005 0.90±0.007 0.90±0.006 0.90±0.004 0.90±0.008 0.90±0.007 0.90±0.005 0.90±0.006 0.90±0.008 0.90±0.004 0.90±0.006 0.90
+MME0.90±0.005 0.90±0.007 0.90±0.006 0.90±0.004 0.90±0.005 0.90±0.006 0.90±0.008 0.90±0.004 0.90±0.007 0.90±0.006 0.90±0.005 0.90±0.004 0.90
+CDAC0.90±0.004 0.90±0.006 0.90±0.005 0.90±0.007 0.90±0.004 0.90±0.005 0.90±0.006 0.90±0.003 0.90±0.006 0.90±0.007 0.90±0.004 0.90±0.005 0.90
+DECOTA0.90±0.006 0.90±0.004 0.90±0.005 0.90±0.006 0.90±0.007 0.90±0.004 0.90±0.005 0.90±0.005 0.90±0.008 0.90±0.006 0.90±0.003 0.90±0.005 0.90
+IDMNE0.90±0.004 0.90±0.005 0.90±0.007 0.90±0.005 0.90±0.004 0.90±0.006 0.90±0.005 0.90±0.004 0.90±0.006 0.90±0.005 0.90±0.004 0.90±0.007 0.90
+ProML0.90±0.005 0.90±0.004 0.90±0.006 0.90±0.007 0.90±0.005 0.90±0.005 0.90±0.007 0.90±0.004 0.90±0.005 0.90±0.006 0.90±0.005 0.90±0.004 0.90
+EFTL0.90±0.003 0.90±0.005 0.90±0.006 0.90±0.005 0.90±0.004 0.90±0.007 0.90±0.006 0.90±0.003 0.90±0.005 0.90±0.006 0.90±0.004 0.90±0.005 0.90
+CP-JDOT0.90±0.004 0.90±0.004 0.90±0.005 0.90±0.006 0.90±0.005 0.90±0.004 0.90±0.006 0.90±0.003 0.90±0.007 0.90±0.005 0.90±0.004 0.90±0.006 0.90
+Table 17: Empirical Marginal Coverage on Office-Home (ResNet-34 / 1-Shot /α= 0.1/ HPS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T0.95±0.004 0.95±0.003 0.95±0.005 0.95±0.005 0.95±0.003 0.95±0.006 0.95±0.005 0.95±0.004 0.95±0.004 0.95±0.006 0.95±0.003 0.95±0.005 0.95
+MME0.95±0.003 0.95±0.005 0.95±0.004 0.95±0.003 0.95±0.004 0.95±0.005 0.95±0.006 0.95±0.003 0.95±0.005 0.95±0.004 0.95±0.004 0.95±0.003 0.95
+CDAC0.95±0.003 0.95±0.004 0.95±0.004 0.95±0.005 0.95±0.003 0.95±0.004 0.95±0.005 0.95±0.002 0.95±0.005 0.95±0.006 0.95±0.003 0.95±0.004 0.95
+DECOTA0.95±0.005 0.95±0.003 0.95±0.004 0.95±0.004 0.95±0.005 0.95±0.003 0.95±0.004 0.95±0.004 0.95±0.006 0.95±0.005 0.95±0.002 0.95±0.004 0.95
+IDMNE0.95±0.002 0.95±0.004 0.95±0.006 0.95±0.004 0.95±0.003 0.95±0.004 0.95±0.004 0.95±0.003 0.95±0.005 0.95±0.004 0.95±0.003 0.95±0.005 0.95
+ProML0.95±0.004 0.95±0.003 0.95±0.005 0.95±0.006 0.95±0.004 0.95±0.003 0.95±0.006 0.95±0.003 0.95±0.004 0.95±0.005 0.95±0.004 0.95±0.003 0.95
+EFTL0.95±0.002 0.95±0.004 0.95±0.005 0.95±0.004 0.95±0.003 0.95±0.005 0.95±0.004 0.95±0.002 0.95±0.004 0.95±0.005 0.95±0.002 0.95±0.004 0.95
+CP-JDOT0.95±0.003 0.95±0.003 0.95±0.004 0.95±0.005 0.95±0.004 0.95±0.003 0.95±0.005 0.95±0.002 0.95±0.005 0.95±0.004 0.95±0.003 0.95±0.005 0.95
+Table 18: Empirical Marginal Coverage on Office-Home (ResNet-34 / 1-Shot /α= 0.05/ HPS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T0.98±0.003 0.97±0.002 0.98±0.004 0.98±0.003 0.97±0.002 0.98±0.004 0.97±0.004 0.98±0.002 0.97±0.003 0.98±0.005 0.98±0.002 0.98±0.003 0.98
+MME0.98±0.002 0.98±0.004 0.97±0.003 0.97±0.002 0.98±0.003 0.98±0.004 0.98±0.004 0.97±0.002 0.98±0.004 0.97±0.003 0.98±0.003 0.97±0.002 0.98
+CDAC0.97±0.002 0.98±0.003 0.98±0.003 0.98±0.004 0.97±0.002 0.97±0.003 0.98±0.003 0.98±0.002 0.97±0.003 0.98±0.004 0.97±0.002 0.98±0.003 0.98
+DECOTA0.98±0.004 0.97±0.002 0.97±0.003 0.98±0.003 0.98±0.004 0.97±0.002 0.97±0.003 0.98±0.003 0.97±0.004 0.98±0.004 0.97±0.001 0.97±0.003 0.97
+IDMNE0.98±0.002 0.97±0.003 0.98±0.004 0.97±0.003 0.98±0.002 0.97±0.003 0.98±0.003 0.98±0.002 0.97±0.004 0.97±0.003 0.98±0.002 0.98±0.004 0.98
+ProML0.97±0.003 0.98±0.002 0.97±0.004 0.98±0.004 0.97±0.003 0.98±0.002 0.97±0.004 0.97±0.002 0.98±0.003 0.97±0.004 0.98±0.003 0.97±0.002 0.97
+EFTL0.98±0.001 0.98±0.003 0.97±0.004 0.98±0.003 0.97±0.002 0.98±0.004 0.97±0.003 0.98±0.001 0.98±0.003 0.97±0.004 0.98±0.002 0.97±0.003 0.98
+CP-JDOT0.97±0.002 0.98±0.002 0.98±0.003 0.97±0.004 0.98±0.003 0.98±0.002 0.98±0.004 0.97±0.001 0.97±0.004 0.98±0.003 0.98±0.002 0.97±0.004 0.98
+Table 19: Empirical Marginal Coverage on Office-Home (ResNet-34 / 1-Shot /α= 0.025/ HPS)
+C.2 Accuracy Tables
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T50.9 69.8 73.8 56.3 68.1 70.0 57.2 48.3 74.4 66.2 52.1 78.6 63.8
+MME59.6 75.5 77.8 65.7 74.5 74.8 64.7 57.4 79.2 71.2 61.9 82.8 70.4
+CDAC61.2 75.9 78.5 64.5 75.1 75.3 64.6 59.3 80.0 72.7 61.9 83.1 71.0
+DECOTA42.1 68.5 72.6 60.3 70.4 70.7 60.0 48.8 76.9 71.3 56.0 79.4 64.8
+IDMNE62.4 77.9 76.7 65.5 77.9 77.0 66.4 61.4 80.7 73.6 66.7 85.6 72.6
+ProML64.5 79.7 81.7 69.1 80.5 79.0 69.3 61.4 81.9 73.7 67.5 86.1 74.5
+EFTL65.7 80.5 80.8 65.6 79.6 77.5 68.7 63.3 82.6 74.3 66.6 87.2 74.4
+CP-JDOT59.7 77.2 78.4 67.3 75.4 76.2 65.3 54.9 78.8 72.3 60.2 80.7 70.5
+Table 20: Top-1 Accuracy on Office-Home (ResNet-34 / 1-Shot)
+24
+
+## PDF page 25
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T54.0 73.1 74.2 57.6 72.3 68.3 63.5 53.8 73.1 67.8 55.7 80.8 66.2
+MME63.6 79.0 79.7 67.2 79.3 76.6 65.5 64.6 80.1 71.3 64.6 85.5 73.1
+CDAC65.9 80.3 80.6 67.4 81.4 80.2 67.5 67.0 81.9 72.2 67.8 85.6 74.8
+DECOTA64.0 81.8 80.5 68.0 83.2 79.0 69.9 68.0 82.1 74.0 70.4 87.7 75.7
+IDMNE66.3 82.4 79.3 69.1 83.0 79.4 68.9 67.5 82.6 75.1 71.7 88.0 76.1
+ProML67.8 83.9 82.2 72.1 84.1 82.3 72.5 68.9 83.8 75.8 71.0 88.6 77.8
+EFTL70.3 84.8 83.8 70.6 84.6 81.5 72.6 70.9 85.4 77.5 72.8 89.3 78.7
+CP-JDOT62.9 80.7 79.9 69.7 77.8 77.1 66.5 59.1 79.4 73.9 64.1 87.2 73.2
+Table 21: Top-1 Accuracy on Office-Home (ResNet-34 / 3-Shot)
+Method R→C R→P P→C C→S S→P R→S P→R Avg
+S&T67.1 67.6 69.4 54.1 63.3 60.7 78.9 65.9
+MME74.5 71.2 73.0 58.3 67.8 63.5 81.1 69.9
+CDAC81.9 77.7 79.5 69.6 74.0 71.7 85.4 77.1
+DECOTA83.6 78.4 80.9 67.1 75.0 72.2 84.6 77.4
+IDMNE84.1 79.5 83.4 73.7 78.4 76.0 87.1 80.3
+ProML83.0 78.9 81.8 72.2 77.1 74.9 89.0 79.6
+EFTL84.1 78.4 82.2 71.3 74.8 72.4 88.1 78.8
+CP-JDOT80.5 76.8 79.4 64.4 74.7 69.1 82.3 75.3
+Table 22: Top-1 Accuracy on DomainNet126 (ResNet-50 / 1-Shot)
+Method R→C R→P P→C C→S S→P R→S P→R Avg
+S&T69.6 69.5 71.8 56.7 65.5 62.6 81.0 68.1
+MME76.7 73.2 75.7 63.8 69.8 64.4 83.5 72.4
+CDAC84.1 78.6 83.3 71.9 76.4 75.0 86.9 79.5
+DECOTA84.9 78.7 82.7 70.6 75.7 74.4 86.5 79.1
+IDMNE85.3 80.4 84.3 74.2 78.4 76.4 87.8 81.0
+ProML84.7 80.0 82.9 74.0 78.4 76.0 89.8 80.8
+EFTL85.7 80.6 85.8 74.8 77.4 74.0 89.4 81.1
+CP-JDOT81.0 77.0 80.8 67.8 75.2 72.6 87.1 77.4
+Table 23: Top-1 Accuracy on DomainNet126 (ResNet-50 / 3-Shot)
+Method HAM→PH2 HAM→MSK HAM→Derm7pt HAM→SONIC HAM→UDA Avg
+S&T80.2 68.4 60.1 88.0 65.8 72.5
+MME84.8 73.1 64.9 93.5 72.6 77.8
+CDAC85.2 73.6 65.4 93.8 73.1 78.2
+DECOTA85.6 74.2 65.8 94.1 73.6 78.7
+IDMNE85.9 74.6 66.1 94.4 74.0 79.0
+ProML86.4 75.0 66.7 94.8 74.5 79.5
+EFTL86.8 75.4 67.1 95.1 74.9 79.9
+CP-JDOT83.2 70.9 62.2 92.1 69.7 75.6
+Table 24: Top-1 Accuracy on Skin Lesion Classification (ResNet-18 / 10-Shot)
+C.3 Additional results for different values ofαat test-time
+25
+
+## PDF page 26
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T33.91±0.98 14.16±1.12 9.89±1.19 22.64±2.05 14.41±1.64 12.84±1.03 28.63±2.32 40.75±2.15 8.24±0.59 18.09±1.72 31.69±2.08 10.43±0.91 20.47
+MME32.77±0.91 13.49±1.06 8.93±1.08 21.05±1.97 13.76±1.52 12.01±0.97 27.48±2.16 39.45±2.04 7.72±0.53 17.08±1.64 30.65±1.96 9.79±0.84 19.52
+CDAC32.12±0.86 13.02±0.99 8.68±1.04 20.13±1.91 13.02±1.46 11.71±0.92 26.90±2.19 38.83±1.97 7.42±0.51 16.46±1.59 30.43±1.94 9.12±0.82 18.99
+DECOTA33.61±0.82 13.92±1.02 9.67±1.01 21.08±1.89 14.48±1.43 13.16±0.96 27.57±2.08 40.22±1.95 8.81±0.48 17.74±1.56 31.38±1.91 10.57±0.80 20.18
+IDMNE30.83±0.76 12.18±0.94 7.88±0.93 18.93±1.80 12.14±1.36 10.72±0.8423.61±2.0137.28±1.84 6.83±0.43 15.21±1.48 28.68±1.77 8.42±0.75 17.73
+ProML31.37±0.80 11.78±0.86 7.73±0.96 19.40±1.83 11.69±1.34 11.14±0.89 25.59±2.11 37.62±1.88 7.06±0.46 15.67±1.50 29.16±1.82 8.03±0.72 18.02
+EFTL30.46±0.72 11.83±0.89 7.62±0.90 18.33±1.77 11.46±1.31 10.47±0.82 24.12±1.9936.49±1.786.53±0.40 14.87±1.44 28.25±1.75 7.96±0.69 17.37
+CP-JDOT29.59±0.60 11.11±0.80 7.15±0.82 17.18±1.69 10.80±1.25 9.93±0.7523.79±1.89 36.66±1.69 6.17±0.35 14.06±1.31 27.74±1.68 7.23±0.62 16.78
+Table 25: Avg. Set Size on Office-Home (ResNet-34 / 1-Shot /α= 0.025/ HPS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T11.12±0.61 3.28±0.23 2.62±0.18 6.37±0.37 4.52±0.34 3.38±0.15 8.72±0.72 15.47±1.17 2.37±0.12 4.91±0.50 10.83±0.72 2.53±0.14 6.34
+MME10.57±0.55 3.07±0.22 2.47±0.17 5.96±0.33 4.18±0.30 3.09±0.13 8.11±0.67 14.51±1.09 2.20±0.11 4.48±0.44 9.96±0.66 2.23±0.13 5.90
+CDAC10.30±0.53 2.97±0.20 2.35±0.15 5.62±0.30 3.99±0.27 2.99±0.11 7.84±0.63 14.12±1.05 2.09±0.09 4.29±0.45 9.82±0.62 2.16±0.11 5.71
+DECOTA11.32±0.49 4.08±0.21 3.48±0.14 6.73±0.31 5.05±0.25 4.07±0.12 8.73±0.62 15.16±1.02 3.33±0.10 5.52±0.42 10.74±0.58 3.23±0.12 6.79
+IDMNE9.58±0.45 2.83±0.19 2.21±0.13 5.27±0.27 3.58±0.24 2.65±0.096.55±0.5513.19±0.98 1.93±0.07 3.94±0.40 9.00±0.53 1.94±0.09 5.22
+ProML9.86±0.47 2.76±0.18 2.15±0.12 5.41±0.26 3.43±0.22 2.73±0.10 7.23±0.59 13.51±1.00 2.00±0.08 4.05±0.38 9.22±0.55 1.84±0.08 5.35
+EFTL9.44±0.41 2.71±0.17 2.10±0.13 5.09±0.24 3.31±0.21 2.58±0.08 6.78±0.5412.68±0.941.90±0.06 3.78±0.36 8.81±0.50 1.77±0.07 5.08
+CP-JDOT9.28±0.39 2.57±0.16 1.98±0.11 4.77±0.21 3.09±0.19 2.42±0.066.61±0.51 12.80±0.92 1.75±0.05 3.58±0.34 8.71±0.47 1.61±0.06 4.93
+Table 26: Avg. Set Size on Office-Home (ResNet-34 / 1-Shot /α= 0.1/ HPS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T40.36±1.21 24.37±1.54 18.66±1.08 30.72±1.92 26.19±1.69 22.47±1.03 33.80±2.09 45.61±2.65 17.61±1.20 27.22±2.07 37.18±2.04 21.02±1.26 28.77
+MME37.84±1.10 22.66±1.47 17.03±0.99 28.32±1.78 24.25±1.55 20.61±0.97 32.06±1.95 43.62±2.53 16.15±1.10 25.12±1.91 35.53±1.92 18.65±1.17 26.82
+CDAC36.86±1.01 21.74±1.39 16.41±0.94 27.13±1.72 23.16±1.48 19.89±0.90 31.30±1.87 42.48±2.42 15.49±1.02 23.78±1.85 34.64±1.83 17.74±1.06 25.89
+DECOTA40.18±1.05 25.03±1.36 19.08±0.90 29.79±1.67 26.72±1.44 22.57±0.92 33.62±1.81 45.71±2.39 18.63±1.05 26.58±1.80 37.05±1.80 21.03±1.10 28.83
+IDMNE34.14±0.87 20.08±1.27 15.22±0.83 24.81±1.54 21.17±1.35 17.17±0.81 28.29±1.69 39.27±2.26 13.68±0.95 21.78±1.74 32.24±1.67 16.08±0.96 23.66
+ProML35.52±0.92 19.68±1.23 14.46±0.80 25.20±1.58 20.65±1.31 18.16±0.86 29.42±1.76 40.34±2.34 13.97±0.99 22.17±1.77 33.10±1.71 15.42±0.93 24.01
+EFTL33.61±0.81 19.57±1.24 14.73±0.76 23.80±1.46 19.28±1.28 16.82±0.77 28.07±1.64 37.94±2.2313.08±0.91 20.79±1.67 31.26±1.61 14.55±0.88 22.79
+CP-JDOT32.01±0.69 17.63±1.14 13.11±0.66 21.44±1.33 17.28±1.16 15.19±0.70 26.99±1.5538.18±2.14 11.48±0.83 18.94±1.59 30.30±1.49 12.79±0.79 21.28
+Table 27: Avg. Set Size on Office-Home (ResNet-34 / 1-Shot /α= 0.025/ APS)
+Method A→C A→P A→R C→A C→P C→R P→A P→C P→R R→A R→C R→P Avg
+S&T19.42±0.89 9.23±0.57 7.54±0.39 13.14±0.51 11.22±0.79 8.84±0.42 14.43±0.87 20.71±1.22 7.31±0.42 11.19±0.67 17.09±0.82 6.53±0.43 12.22
+MME17.61±0.82 8.14±0.50 6.87±0.35 11.98±0.47 10.04±0.73 8.07±0.38 13.27±0.80 19.04±1.13 6.74±0.37 10.21±0.60 15.87±0.75 5.94±0.38 11.15
+CDAC17.02±0.79 7.78±0.45 6.43±0.32 11.42±0.40 9.44±0.68 7.83±0.33 12.97±0.74 18.64±1.07 6.39±0.34 9.71±0.55 15.41±0.69 5.57±0.34 10.72
+DECOTA19.89±0.76 10.54±0.46 9.54±0.30 14.21±0.42 12.12±0.64 10.57±0.35 15.73±0.72 21.25±1.03 9.47±0.33 12.55±0.53 18.02±0.67 8.68±0.35 13.55
+IDMNE14.86±0.70 6.86±0.38 5.76±0.26 9.98±0.35 8.32±0.61 6.63±0.29 11.47±0.64 16.79±0.94 5.60±0.29 8.38±0.48 13.55±0.58 4.91±0.30 9.43
+ProML15.60±0.73 6.75±0.36 5.37±0.25 10.31±0.37 8.01±0.58 7.04±0.32 12.07±0.68 17.46±0.98 5.78±0.31 8.71±0.50 14.10±0.63 4.75±0.28 9.66
+EFTL14.43±0.66 6.59±0.35 5.44±0.23 9.59±0.32 7.70±0.56 6.48±0.27 11.25±0.59 15.78±0.895.19±0.26 7.94±0.43 13.15±0.54 4.47±0.25 9.00
+CP-JDOT13.79±0.63 5.88±0.31 4.78±0.20 8.72±0.27 6.90±0.53 5.89±0.24 10.64±0.5415.96±0.84 4.61±0.23 7.29±0.39 12.71±0.49 3.86±0.22 8.42
+Table 28: Avg. Set Size on Office-Home (ResNet-34 / 1-Shot /α= 0.1/ APS)
+26

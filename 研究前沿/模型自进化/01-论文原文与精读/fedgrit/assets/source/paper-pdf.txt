@@ -1,0 +1,1964 @@
+[PDF page 1]
+Preprint
+HISTORICALGRADIENTRECONSTRUCTION
+FORADAPTIVEFEDERATEDCONTINUALLEARNING
+Longtao Xu, Jian Li
+Stony Brook University
+{longtao.xu, jian.li.3}@stonybrook.edu
+ABSTRACT
+Federated continual learning (FCL) must balance the acquisition of new knowl-
+edge with the retention of earlier knowledge distributed across heterogeneous
+clients. Gradient-based task weighting offers a way to adapt this balance, but
+choosing the weights requires historical gradients from data distributed across
+clients. Private replay buffers provide only a local view of past data, while shared
+historical gradients can become inaccurate as clients update their models. We pro-
+pose FEDGRIT (Federated Gradient Reconstruction for Incremental Training), a
+replay-based framework that reconstructs historical gradients to guide adaptive
+local updates. By aggregating task-specific gradients and compact curvature in-
+formation, FEDGRIT enables clients toreconstruct historical gradients at their
+own changing models and adapt task weights without cross-client communication
+at every step.Periodic refreshes and two-stage curvature compression support
+repeated sharing. We derive conditional historical-loss retention and weighted
+stationarity bounds under partial participation, separating the effects of stochas-
+ticity, local training, and client heterogeneity. Across four class- and domain-
+incremental benchmarks, FEDGRIT achieves the highest mean final accuracy
+among the evaluated methods with ablations examining shared reconstruction and
+adaptive weighting.
+1 INTRODUCTION
+Continual learning (CL) studies how models learn sequential tasks with limited access to earlier
+data. Its central challenge is to balancestability, the retention of previously acquired knowledge,
+andplasticity, the acquisition of new knowledge (Lopez-Paz & Ranzato, 2017). When such learning
+takes place across clients that keep their data local, federated continual learning (FCL) enables
+collaboration over evolving private data (Yoon et al., 2021). In this paper, we study the shared-model
+setting, where local updates must support new-task learning while preserving historical knowledge
+distributed across heterogeneous clients.
+Existing FCL methods draw on distillation or regularization (Usmanova et al., 2022; Li et al.,
+2025b), task-specific parameter sharing (Yoon et al., 2021), and replay (Keshri et al., 2025) to retain
+earlier knowledge. A complementary challenge is to determine how strongly current and historical
+tasks should influence each local update. Their gradients may agree or conflict, and these relation-
+ships can change across clients and training stages.
+Gradient-based adaptive weighting responds to these changes using the norms and alignment of task
+gradients. Pareto-based CL (Wu et al., 2024b) and federated multi-objective optimization (Yang
+et al., 2023; Askin et al., 2025) provide foundations for this approach, while gradient correction has
+also been studied directly in FCL (Zhang et al., 2025). The effectiveness of such decisions, however,
+depends on the historical-gradient estimates available to each client.
+A private replay buffer captures only a local view of the federation’s history: an update compatible
+with one client’s retained samples may still interfere with knowledge held elsewhere. Sharing replay
+gradients broadens this view. For example, C-FLAG (Keshri et al., 2025) shares a pooled historical
+gradient at the round’s shared model and adapts the balance between memory and current-data
+updates. However, a pooled gradient at the round boundary does not provide separate historical-
+task estimates at subsequent local models. Adaptive per-task decisions require both distinctions:
+1
+arXiv:2611.38490v1  [cs.LG]  28 Nov 2026
+
+[PDF page 2]
+Preprint
+which historical task is affected and how its gradient changes along the receiving client’s local
+trajectory. Re-evaluating these gradients across clients after every local step would require repeated
+communication. This raises our central question:
+How can distributed historical information support adaptive task balancing throughout local
+training without requiring cross-client communication at every update?
+We answer this question with FEDGRIT (Federated Gradient Reconstruction for Incremental Train-
+ing), a replay-based framework that couples task-specific reconstruction of distributed historical
+gradients with adaptive local weighting. Building on past-gradient reconstruction in CL (Daxberger
+et al., 2023), participating clients contribute task-specific replay gradients and compact curvature in-
+formation at a common model. Aggregation incorporates history from other clients, while curvature
+corrections adjust the estimates as local models move. Each client combines these reconstructed
+gradients with its current-task gradient to adapt task weights at every local step, without further
+cross-client queries. Periodic refreshes recenter the summaries, while client compression and server
+recompression keep each curvature summary compact.
+Building on historical-gradient reconstruction (Daxberger et al., 2023) and gradient-based task bal-
+ancing (Wu et al., 2024b; Yang et al., 2023), FEDGRIT addresses their coupling under distributed
+historical-data access. Clients exchange task-specific summaries at a common model, then recon-
+struct historical gradients and adapt task weights along their own local trajectories. This separates
+historical-information exchange from per-step adaptation without restricting each client’s decisions
+to its own replay buffer.
+Our main contributions are as follows:
+•Shared reconstruction for adaptive local updates.We develop FEDGRIT, which combines
+task-specific historical gradients across clients and adjusts them to each evolving local model, en-
+abling adaptive task weighting without cross-client queries at every local step.
+•Conditional historical-loss retention.We bound the increase in cumulative historical-task loss
+under an alignment condition on the adaptive local directions, explicitly separating stochastic noise
+and client sampling.
+•Weighted stationarity under local adaptation.We analyze the federation-wide task-gradient
+combination induced by client-specific local weights, distinguishing optimization and local-update
+effects from sampling-related and persistent client heterogeneity.
+•Evaluation across incremental settings.FEDGRIT achieves the highest mean final accuracy
+among the evaluated methods on four class- and domain-incremental benchmarks. Component and
+sensitivity studies examine shared reconstruction, weighting, and curvature sharing.
+2 PROBLEMSETTING
+We consider a server coordinatingMclients to train a shared model. Clients follow a shared task
+sequence with synchronized task transitions (Keshri et al., 2025; Xu & Li, 2026), while their data
+distributions may differ within each task. Synchronization provides common task identities and
+a common current-historical task split, but it does not require identical client data, gradients, or
+curvature. We study within-task data heterogeneity, rather than client-specific task orders or unsyn-
+chronized task transitions. At stageK, clientmobserves its current-task datasetT K,m and maintains
+a private replay buffer of fixed total capacity containing samples from earlier tasks. Earlier-task data
+are accessible only through these buffers, and raw samples are not exchanged between clients or
+with the server. Replay samples retain their task identities for training.
+For model parametersθ∈R d and taski, letf i,m(θ) =E (x,y)∼Ti,m [fi,m(θ;x, y)]denote the
+loss of clientm, where(x, y)is an input-label pair. The federation-wide task loss isf i(θ) =
+M −1 PMm=1 fi,m(θ). The cumulative learning objective is
+min
+θ∈Rd
+f1:K (θ) :=
+KX
+i=1
+fi(θ) = 1M
+KX
+i=1
+MX
+m=1
+fi,m(θ).(1)
+2
+
+[PDF page 3]
+Preprint
+Figure 1:FEDGRIT in one communication round.Clients share task-specific replay gradients
+and low-rank curvature factors, which the server aggregates, recompresses, and broadcasts. Dur-
+ingElocal steps, each client reconstructs historical gradients at its current model and adapts task
+weights without further communication. The server then aggregates the model updates.
+This objective accounts for both learning the current task and retaining knowledge from earlier tasks.
+During new-task training, however, the full earlier-task datasets are unavailable, and each client’s
+replay buffer contains only a limited sample of its own history.An update that preserves this local
+history may therefore still degrade performance on historical data held by other clients.
+At communication roundt, the server samples a setS tK ofNclients uniformly without replacement.
+We useTfor the number of rounds per task andEfor the number of local gradient steps performed
+by each participating client per round. The shared model at the start of roundtisθ tK, andθ t,eK,m
+denotes clientm’s model afterelocal steps, withθ t,0K,m =θ tK. ForK >1, training on taskKstarts
+fromθ 0K =θ TK−1. The local and server learning rates areη L andη G, respectively.
+3 FEDGRIT: ADAPTIVEUPDATES FROMRECONSTRUCTEDHISTORY
+Gradient-based task balancing coordinates current- and previous-task gradients to support new learn-
+ing while limiting interference with earlier knowledge (Wu et al., 2024b). In FCL, each client learns
+from its current-task data, while the historical knowledge to be retained is distributed across clients.
+Its local update should therefore account for how learning from its current data affects earlier tasks
+across the federation. For clientmtraining on taskK, we consider the following idealized direction
+at local stepeof communication roundt:
+dt,eK,m =
+K−1X
+i=1
+wt,ei,m∇fi(θt,eK,m) +w t,eK,m∇fK,m(θt,eK,m;ξ t,eK,m).(2)
+Here,∇f i(θt,eK,m)is the federation-wide gradient of historical taski, evaluated at clientm’s current
+local model. The current-task gradient∇f K,m(θt,eK,m;ξ t,eK,m)is computed from a minibatchξ t,eK,m
+drawn from clientm’s current-task data. The weightsw t,em = (w t,e1,m, . . . , wt,eK,m)⊤ determine each
+task’s contribution, withw t,ei,m ≥0and PKi=1 wt,ei,m = 1.
+Constructing this direction requires historical gradients at the changing local model and weights that
+balance their contributions.These requirements are coupled: adapting the weights using gradient
+agreement requires historical-gradient estimates that remain informative throughout local training.
+A private replay buffer provides only a limited view of the federation’s history. Sharing replay
+3
+
+[PDF page 4]
+Preprint
+gradients can broaden this view (Keshri et al., 2025), but gradients evaluated at the shared model
+can become inaccurate as a client’s local model changes. Recomputing the shared replay gradients
+at every local iterate would require repeated communication with other clients. FEDGRIT addresses
+this difficulty through shared historical-gradient reconstruction.
+3.1 RECONSTRUCTINGHISTORICALGRADIENTSDURINGLOCALTRAINING
+Adaptive weighting compares historical and current gradients at a client’s local model. However, a
+shared historical gradient is evaluated atθ tK, while the current-task gradient changes during local
+training. Reusing the shared gradient can therefore distort the task relationships used for weighting.
+FEDGRIT uses curvature to approximate how the historical gradient changes, allowing different
+clients to adjust the shared information along their own local trajectories. Specifically, we use the
+first-order Taylor approximation of the gradient
+∇fi(θt,eK,m)≈ ∇fi(θtK) +H tK,i(θt,eK,m −θ tK),(3)
+whereH tK,i :=∇ 2fi(θtK)is the federation-wide task-iHessian at the shared model. The curvature
+term estimates how the historical gradient changes as clientmmoves away fromθ tK. The exact
+gradient and Hessian in this approximation are unavailable because the full historical datasets are no
+longer accessible.
+We estimate these quantities using participating clients’ private replay buffers. During training on
+taskK, let bfi,m denote the empirical loss on clientm’s retained samples from taski. For the
+participating-client setS tK, define the shared replay loss bf ti (θ) := 1N Pm∈S tK bfi,m(θ).Its gradient
+atθ tK is obtained by averaging the replay gradients uploaded by participating clients. It estimates
+the federation-wide gradient using their retained data. Let ˜H tK,i denote the compact curvature ap-
+proximation constructed from the same clients’ replay losses, as detailed in Section 3.3. Each client
+then reconstructs the historical gradient as
+∇ ˜fi(θt,eK,m) :=∇ bf ti (θtK) + ˜H tK,i(θt,eK,m −θ tK).(4)
+The shared gradient incorporates history from participating clients, while the curvature term adjusts
+it to the receiving client’s model. Setting the curvature term to zero recovers reuse of the shared gra-
+dient. The reconstructed gradients are then used to select task weights at each local step, allowing
+adaptive weighting to account for the estimated changes in historical gradients during local train-
+ing. Accuracy depends on replay coverage, client sampling, curvature approximation, and deviation
+from the shared model.
+3.2 ADAPTIVETASKWEIGHTING ANDLOCALUPDATES
+Reconstruction supplies historical-gradient estimates at the client’s current local model. We use
+these estimates together with the current-task gradient to adjust task weights according to their
+norms and mutual alignment. Following gradient-based multi-objective optimization (Yang et al.,
+2023), we select a minimum-norm convex combination:
+wt,e,∗m ∈arg min
+w≥0PK
+i=1 wi=1
+K−1Xi=1 wi∇ ˜fi(θt,eK,m) +w K∇fK,m(θt,eK,m;ξ t,eK,m)2 .(5)
+Because the current-task weight is also optimized, the rule adjusts both the relative emphasis among
+historical tasks and the balance between historical and current learning. At an exact solution, a
+nonzero minimum-norm direction has positive inner product with every supplied gradient at the
+current local model. This local geometric property does not automatically imply descent for the true
+task losses or survive server aggregation. Client-specific, per-step weighting allows the task balance
+to respond to heterogeneous current-task data and evolving local gradient relationships.
+For fixed gradient estimates, Eq. (5) is a convex quadratic problem inKweights, approximately
+solved by Frank–Wolfe (Appendix C.2 (Frank & Wolfe, 1956)). We write the updates using its
+exact minimizerw t,e,∗m for the analysis:
+˜dt,e,∗K,m =
+K−1X
+i=1
+wt,e,∗i,m ∇ ˜fi(θt,eK,m) +w t,e,∗K,m∇fK,m(θt,eK,m;ξ t,eK,m),(6)
+4
+
+[PDF page 5]
+Preprint
+θt,e+1K,m =θ t,eK,m −η L ˜dt,e,∗K,m.(7)
+The shared summaries remain fixed within a round, while reconstruction and weighting are repeated
+at every local step. The curvature correction adjusts the historical-gradient estimates as the local
+model moves, and the weights respond to the resulting relationships among current and historical
+gradients. Both computations are performed locally without further cross-client communication.
+For the first task, the historical sum is empty andw t,e,∗1,m = 1.
+3.3 SHARINGCOMPACTCURVATUREINFORMATION
+Historical gradients can be averaged directly, but a full client Hessian containsd2 entries. FEDGRIT
+therefore compresses curvature before upload and recompresses the aggregate before broadcast.
+Client-side compression.For each historical taski < K, participating clientmapproximates the
+Hessian of its replay loss at the shared model:
+∇2 bfi,m(θtK)≈ ˜QtK,i,m ˜ΛtK,i,m( ˜QtK,i,m)⊤,(8)
+Here, eQtK,i,m ∈R d×r has orthonormal columns, and eΛtK,i,m ∈R r×r is diagonal with the corre-
+sponding signed eigenvalue estimates. We use Lanczos with Hessian-vector products to approximate
+thereigenpairs with largest eigenvalue magnitudes, without forming the full Hessian (Lanczos,
+1950; Chen et al., 2021). The procedure is given in Algorithm 2 in Appendix C.1. Each client
+uploads these factors together with its replay gradient∇ bfi,m(θtK). At each refresh, Lanczos uses
+up tokHVPs per historical task and participating client, while the retained rankr≤kcontrols
+factor storage and communication. Local reconstruction then applies the cached factors inO(dr)
+operations per historical task per step, without additional HVPs.
+Server-side aggregation and recompression.Averaging rank-rclient approximations can produce
+rank up tomin(N r, d), so broadcasting all collected factors would make each recipient’s curvature
+payload grow with the number of participants. Distributed Spectral Hessian Aggregation (DSHA)
+recompresses this aggregate by retaining at mostreigenpairs with the largest eigenvalue magni-
+tudes, preserving their signs:
+˜H tK,i :=U tK,iΓtK,i(U tK,i)⊤ ≈ 1N X
+m∈S tK
+˜QtK,i,m ˜ΛtK,i,m( ˜QtK,i,m)⊤.(9)
+The columns ofU tK,i ∈R d×r are orthonormal, andΓ tK,i ∈R r×r contains the retained signed eigen-
+values. The QR-based construction and DSHA pseudocode are provided in Appendix C.3. DSHA
+uses standard QR factorization and truncated eigendecomposition to recompress the aggregated cur-
+vature into a compact shared representation. It operates on the span of the uploaded client subspaces
+and does not require a common eigenspace. The QR step changes coordinates without altering the
+represented aggregate, whereas client-side compression and server-side spectral truncation intro-
+duce approximation error. Components absent from the uploaded span cannot be recovered, even if
+they are important in the uncompressed aggregate. The retained rank therefore controls a tradeoff
+between curvature fidelity and communication cost.
+The server broadcasts the averaged replay gradient∇ bf ti (θtK)and the factors(U tK,i,Γ tK,i)for each
+historical task. Clients apply these factors directly in Eq. (4), without forming ad×dmatrix, at a
+cost ofO(dr)per historical task per local step. Forr≥1, each client receivesO((K−1)dr)scalar
+entries per historical-summary refresh. Recompression makes this per-client payload independent
+ofN, although it still grows with the number of historical tasks.
+Only theNselected clients contribute summaries at each refresh. For fixed model size, task count,
+rank, and local replay workloads, increasing the total populationMwhile keepingNfixed does not
+increase the curvature-exchange workload per refresh. IncreasingN, however, increases aggregate
+traffic and server processing, even though each recipient’s summary size remains unchanged.
+Complete round protocol.Algorithm 1 summarizes FEDGRIT with historical summaries re-
+freshed at the beginning of every round. After exchanging summaries atθ tK, participating clients
+performEadaptive local steps as described in Section 3.2, without further cross-client queries. Each
+5
+
+[PDF page 6]
+Preprint
+Algorithm 1FEDGRIT for taskKwith per-round summary refresh
+Require:Initial modelθ 0K, clients’ current-task datasets and private replay buffers,
+T, E, N, r, ηL, ηG
+Ensure:Shared modelθ TK and updated private replay buffers
+1:fort= 0, . . . , T−1do
+2:Server samplesNclients asS tK and sends themθ tK.
+3:ifK >1then
+4:Each participating client computes and uploads replay gradients and Lanczos curvature
+factors atθ tK for tasksi= 1, . . . , K−1.
+5:Server averages the replay gradients and recompresses each task’s curvature using DSHA.
+6:Server broadcasts the shared gradients and curvature factors.
+7:end if
+8:foreach clientm∈ S tK in paralleldo
+9:Initializeθ t,0K,m =θ tK.
+10:fore= 0, . . . , E−1do
+11:Reconstruct historical-task gradients using Eq. (4) whenK >1.
+12:Drawξ t,eK,m and compute the current-task gradient.
+13:ForK >1, approximately solve Eq. (5) using Frank-Wolfe; forK= 1, setw t,e,∗1,m = 1.
+14:Use the computed weights to form the direction and update the local model according to
+Eqs. (6)-(7).
+15:end for
+16:Upload∆ tK,m =θ t,EK,m −θ tK.
+17:end for
+18:Server updatesθ t+1K using Eq. (10).
+19:end for
+20:Clients update their fixed-size private replay buffers.
+client uploads∆ tK,m =θ t,EK,m −θ tK, and the server updates
+θt+1K =θ tK +η G∆tK,∆ tK := 1N X
+m∈S tK
+∆tK,m.(10)
+At each task boundary, each client reallocates its fixed total replay budget approximately equally
+among the observed tasks. For earlier tasks, it uniformly subsamples without replacement from the
+retained samples. For the newly completed task, it uniformly samples without replacement from
+its local data. The total replay budget remains fixed as new tasks arrive. Raw samples remain
+local throughout the procedure, but data locality does not constitute a formal privacy guarantee. The
+server observes each participating client’s task-specific replay gradients and curvature factors before
+aggregation, while clients receive only aggregated summaries. Repeated releases from retained sam-
+ples may enable inference about local data. Neither low-rank compression nor ordinary aggregation
+provides protection against such attacks. Additional privacy mechanisms would need to cover both
+gradient and curvature information.
+4 THEORETICALANALYSIS
+We analyze how new task training affects cumulative historical loss and how the adaptive updates
+approach weighted stationarity across the tasks seen so far.
+4.1 ASSUMPTIONS
+Assumption 1(Bounded Gradients).For every taski∈[K]and clientm∈[M], the gradient is
+bounded by a constantD≥0, i.e.,E[∥∇f i,m(θ)∥]≤D,∀θ∈R d.
+Assumption 2(L-smoothness).For every taski∈[K], clientm∈[M], and allθ, θ ′ ∈R d, there
+exists a constantL >0such that∥∇f i,m(θ)− ∇fi,m(θ′)∥ ≤L∥θ−θ′∥.
+Assumption 3(Unbiased Stochastic Estimation).For every taski∈[K], clientm∈[M], the
+stochastic gradient estimation is unbiased, i.e.,E t[∇fi,m(θ, ξ)] =∇fi,m(θ),∀ξ∈ Ti,m.
+6
+
+[PDF page 7]
+Preprint
+Assumption 4(Bounded Local Variance).For every taski∈[K], clientm∈[M], there al-
+ways exists a constantσ L >0, such that the variance of stochastic gradient is bounded by
+Et ∥∇fi,m(θ;ξ)− ∇fi,m(θ)∥2 ≤σ 2L.
+Assumption 5((L, β)-Bounded Global Heterogeneity).For every taski∈[K], clientm∈[M],
+and allθ, θ′ ∈R d, there exists a constantβ >0, such that the global heterogeneity of the local
+gradient is bounded by∥∇f i(θ)− ∇fi,m(θ′)∥2 ≤L 2∥θ−θ ′∥2 +βσ 2G.
+Assumptions 1-4 control gradient magnitude, smoothness, and stochastic estimation. Assumption 5
+states that the global-local gradient discrepancy is jointly controlled by the model deviation and
+client heterogeneity. Whenθ=θ ′, Assumption 5 reduces to the conventional bounded global vari-
+ance assumption (assumption 3 in Yang et al. (2021)), and it also reduces to the standard Lipschitz
+continuous assumption as Assumption 2 when specialized to the i.i.d. case.
+4.2 BACKWARDKNOWLEDGETRANSFERANALYSIS
+We compare the cumulative historical loss during task-Ktraining with its value at the task-start
+modelθ 0K =θ TK−1. The following result bounds its increase under an alignment condition on the
+local update directions.
+Theorem 1(BWT under partial participation).Suppose for eachτ∈[t], local gradient stepe∈[E],
+and clientm∈[M], the update direction ˜dτ,eK,m is aligned with earlier-task gradient at task-K start,
+i.e.,⟨∇f 1:K−1 (θ0K), ˜dτ,eK,m⟩ ≥ϵ∥∇f1:K−1 (θ0K)∥·∥ ˜dτ,eK,m∥, ϵ∈(0,1), and local and global learning
+rates satisfyη L ≤min{ 13(K−1)EL , 2ϵ∥∇f1:K−1(θ0K)∥DLEt√7tEN }andη G ≤ 1K−1 . Then, for everyt≥1, the
+server-updated modelθ tK generated by the algorithm satisfies:
+Et
+
+f1:K−1
+ 
+θtK ≤f 1:K−1  θ0K + 2ϵ2 ∇f1:K−1  θ0K27 (K−1)Et 2N LD2 σ2L + (M−N)βσ 2GN(M−1)  . (11)
+Implications.Eq. (11) bounds historical-loss deterioration relative to the task-start model, sepa-
+rating local stochasticity from sampling-related client heterogeneity. IncreasingNreduces both
+the common1/Nfactor and the sampling factor. Full participation eliminates the heterogeneity
+contribution but not necessarily the stochastic contribution. The guarantee requires alignment with
+the task-start historical gradient, and its dependence ontandEmust be interpreted together with
+the corresponding step-size restrictions. It controls cumulative historical loss, not improvement on
+every earlier task.
+Remark 1(Relation to prior backward-transfer guarantees).Lin et al. (2022) show that, under gra-
+dient alignment and a suitable step-size restriction, learning a new task does not increase an earlier-
+task loss (Theorem 2). Our alignment condition follows the same principle, applied to adaptive local
+update directions and the cumulative historical loss in a federated setting. From a complementary
+perspective, Shi & Wang (2023) bound the error on a previous domain by the historical model’s
+error plus a prediction-disagreement term (Lemma 3.2). Equation (11) also compares historical
+performance before and after new-task learning, but expresses the correction through stochasticity
+and client sampling in the federated updates. Xu & Li (2026) study historical-loss retention under
+server-proximal aggregation, with an explicit stochastic correction proportional toσ 2L in its BWT
+bound. Here, the guarantee concerns adaptive local directions and additionally separates the con-
+tribution ofβσ 2G through the factor(M−N)/(N(M−1)). This distinction identifies how partial
+participation enters the historical-loss bound for heterogeneous clients.
+4.3 WEIGHTED TASK-UNIFORM CONVERGENCE OFFEDGRIT
+The preceding BWT analysis concerns changes in historical loss. We now examine stationarity
+across the tasks seen so far. Since FEDGRIT adjusts task weights separately at each client’s lo-
+cal steps, we evaluate the resulting combination of federation-wide task gradients:∇ ˜f1:K (θtK)≜PK
+i=1 wt,∗i ∇fi(θtK), wherew t,∗i ≜ 1EN Pm∈S tK PE−1e=0 wt,e,∗i,m is the average weight assigned totaskiacross participating clients and local steps in roundt. These weights are nonnegative and
+sum to one, so the resulting gradient combination provides a weighted stationarity criterion for tasks
+1, . . . , K. A zero value certifies Pareto stationarity, though individual task gradients need not vanish.
+7
+
+[PDF page 8]
+Preprint
+Theorem 2(Weighted Task-Uniform Convergence of FEDGRIT).Suppose Assumptions 1-5 hold,
+local and global learning ratesη L andη G satisfyη L ≤ 13(K−1)EL , K≥3, andη GηL ≤ 16EL .
+Then, the outputs ofFEDGRITsatisfy
+1
+T
+T−1X
+t=0
+Et
+∇ ˜f1:K  θtK2 ≤ 8  f 01:K −f ∗1:K ηGηLEKT + 4ηGηLELσ 2L + 4 (M−N)N(M−1) ηGηLβELσ 2G
++ 80 [1 + Λ1:K−1 + ΛK]η 2LE2D2L2+4βσ 2G,(12)
+wheref 01:K ≜f 1:K  θ0K,f ∗1:K ≜f 1:K (θ∗K),Λ K ≜ 1T PTt=1 Et  1EN Pm∈S tK PE−1e=0 wt,e,∗K,m2,
+andΛ 1:K−1 ≜ 1T PTt=1 Et  1EN Pm∈S tK PE−1e=0 1−w t,e,∗K,m2.
+Implications.Eq. (12) separates optimization progress from the effects of stochasticity, client sam-
+pling, and local updates. The first term depends on the initial optimality gapf 01:K −f ∗1:K and
+decreases withTfor fixed admissible learning rates and local-step countE. The second term cap-
+tures local stochastic varianceσ 2L, while the third captures the contribution of client heterogeneity
+under partial participation. Its factor(M−N)/(N(M−1))decreases as more clients participate
+and vanishes whenN=M.
+The local-update term scales withη 2LE2D2L2 and depends on the weight momentsΛ 1:K−1 and
+ΛK. These quantities summarize the total weight assigned to historical tasks and to the current task,
+respectively. Sincew t,∗K ∈[0,1], their sum lies in[1/2,1]. Thus, adaptive weight allocation changes
+the coefficient of this term within a bounded range. Choosingη L proportional to1/Econtrols its
+explicit growth with the number of local steps; increasingEalone does not necessarily tighten the
+overall bound. The remaining term4βσ 2G reflects the global-local gradient discrepancy allowed by
+Assumption 5. Unlike the sampling-related heterogeneity term, it persists under full participation
+and is not reduced by the learning rate alone. For fixedK,η G, and problem parameters, choosing
+ηL = Θ(1/(EL
+√
+T))reduces the other terms at ratesO(T −1/2)or faster, leaving a stationarity
+bound of4βσ 2G +O(T −1/2). The result therefore quantifies how optimization and local training
+interact with the heterogeneity tolerance in the bound.
+Remark 2(Relation to prior convergence analyses).Han et al. (2023) and Keshri et al. (2025) ana-
+lyze adaptive updates that balance a pooled historical objective with the current objective, including
+stationarity guarantees for the historical objective. Here, historical tasks retain separate weights,
+and the quantity∇ ˜f1:K (θtK)tracks the federation-wide gradient combination induced by the client-
+specific local weighting decisions. Xu & Li (2026) establish a convergence bound for the cumulative
+objectivef 1:K under a bounded inter-task gradient difference assumption. Its bound explicitly in-
+cludes the initial historical-gradient norm∥∇f1:K−1 (θ0K)∥2. Eq. (12) instead evaluates stationarity
+under adaptive task weights and makes their historical–current allocation explicit throughΛ 1:K−1
+andΛ K. The two results concern different stationarity criteria. The distinguishing feature here is the
+analysis of a global task-gradient combination induced by local adaptive decisions, with separate
+terms for partial participation and persistent global-local gradient discrepancy.
+Corollary 1(Convergence Rate).With a constant learning rateη G and a local learning rateη L =
+O( 1√KT EL), and ifβ=O(η L), when the length of the task sequenceKis fixed, the weighted
+task-uniform convergence rate satisfies
+1
+T
+T−1X
+t=0
+Et
+∇ ˜f1:K  θtK2 =O  1√T + σ2L√T + σ2GE√T  .(13)
+Corollary 1 makes explicit the role of persistent client heterogeneity. For a fixed nonzeroβ,
+FEDGRIT converges to a heterogeneity-dependent stationarity neighborhood, with the remaining
+optimization and stochastic terms decaying asO(T −1/2)or faster. Under the additional condition
+β=O(η L), this residual also vanishes, yielding an overallO(T −1/2)weighted task-uniform sta-
+tionarity rate. This has the same dependence on the number of communication rounds as nonconvex
+federated multi-objective optimization guarantees (Yang et al., 2023; Askin et al., 2025), although
+those results consider simultaneous access to the objectives and use different stationarity criteria.
+8
+
+[PDF page 9]
+Preprint
+Table 1: Final average accuracy (ACC, %) and backward transfer (BWT, pp) on four benchmarks.
+Results are averaged over three seeds. Bold denotes the best reported mean in each column.
+CIFAR-100 ImageNet100 Digit-10 VLCS
+Method ACC (%)↑BWT (pp)↑ACC (%)↑BWT (pp)↑ACC (%)↑BWT (pp)↑ACC (%)↑BWT (pp)↑
+FedAvg43.21±1.07−19.09±1.87 28.94±0.66−25.65±0.66 61.83±1.22−43.72±0.98 53.33±0.74−18.81±0.21
+FedProx43.25±2.42−20.92±2.21 31.55±1.83−24.01±2.08 60.55±1.40−45.68±0.73 44.99±0.32−22.69±0.88
+FSMGDA34.00±0.52−11.75±0.80 21.93±2.01−14.35±3.89 67.31±0.84−21.14±0.44 53.78±2.29−5.01±1.80
+FedCMOO45.09±2.93−11.37±1.64 31.04±2.12−11.82±2.59 69.46±0.80−20.01±0.41 54.79±0.61−4.26±0.85
+FLwF-2T34.01±1.21−17.66±2.31 29.14±1.26−12.49±2.33 68.31±0.70−21.00±0.35 51.07±0.29−7.69±0.49
+FedSSI44.77±0.55−10.07±0.09 32.52±0.50−10.38±0.59 52.37±1.45−17.80±2.14 49.22±3.20−9.16±1.91
+SPECIAL43.17±1.69−10.07±1.61 31.97±0.68−13.98±1.04 66.01±2.31−22.09±3.13 53.61±0.98−5.04±0.37
+FedPOCL47.09±2.29−10.17±1.43 42.01±2.40−12.42±1.40 75.00±2.51−16.47±0.8756.31±3.09−5.07±1.19
+FedAGC41.81±0.73−12.78±0.29 33.81±3.25−10.99±2.51 62.71±2.90−21.49±2.20 52.74±1.88−3.39±0.78
+FedBECAME42.13±1.77−11.98±2.37 30.90±2.08−21.87±2.08 63.89±1.90−22.37±4.31 51.92±3.21−5.09±1.94
+C-FLAG46.82±2.71−13.05±2.73 36.75±1.83−11.99±2.32 69.21±1.36−19.80±2.44 53.10±1.97−3.92±1.38
+FEDGRIT (ours)54.66±0.15−6.07±0.29 43.31±0.89−6.92±0.93 80.12±0.93−18.56±0.6857.03±0.46−2.28±0.23
+5 EXPERIMENTS
+We evaluate FEDGRIT on class- and domain-incremental benchmarks and examine its performance
+and the contributions of shared historical-gradient reconstruction and adaptive task weighting. All
+experiments are implemented in PyTorch with two NVIDIA Quadro RTX 8000 GPUs. Addi-
+tional sensitivity studies of task weights, curvature approximations, and runtime are provided in
+Appendix F.
+Setup.We use CIFAR-100 (Krizhevsky et al., 2009) and ImageNet100 (Russakovsky et al., 2015)
+for class-incremental learning, each divided into five tasks of 20 classes. For domain-incremental
+learning, Digit-10 and VLCS (Torralba & Efros, 2011) each comprise four sequential domain tasks.
+Unless otherwise stated, we useM= 16clients,N= 8participants per round, andT= 50
+communication rounds per task. Each participating client performs three local gradient steps per
+round. Client data follow Dirichlet partitions withα= 1for the class-incremental benchmarks and
+α= 0.5for the domain-incremental benchmarks. We use ResNet-18 (He et al., 2016), batch size 32,
+learning ratesη L = 0.001andη G = 1, and a private replay buffer of 400 examples per client. Main
+results are averaged over three seeds, and component and sensitivity studies use CIFAR-100. Dataset
+construction, implementation details, and baseline adaptations are described in Appendix F.2.
+Baselines.We compare with conventional FL methods FedAvg (McMahan et al., 2017) and
+FedProx (Li et al., 2020); multi-objective FL methods FSMGDA (Yang et al., 2023) and FedC-
+MOO (Askin et al., 2025), adapted to sequential training with replay; and FCL methods FLwF-
+2T (Usmanova et al., 2022), FedSSI (Li et al., 2025b), FedAGC (Zhang et al., 2025), SPECIAL (Xu
+& Li, 2026), and C-FLAG (Keshri et al., 2025). We also evaluate our federated adaptations of
+POCL (Wu et al., 2024b) and BECAME (Li et al., 2025a), denoted FedPOCL and FedBECAME.
+Metrics.LetA i,j denote test accuracy on taskjafter learning taski. We report final average
+accuracy (ACC) and backward transfer (BWT):
+ACC = 1K
+KX
+j=1
+AK,j,BWT = 1K−1
+K−1X
+j=1
+(AK,j −A j,j).(14)
+Higher values are better for both metrics, and negative BWT indicates an average decline on earlier
+tasks relative to their performance immediately after learning. ACC is reported in percent, while
+BWT and differences between reported accuracies are measured in percentage points (pp).
+Main results.Table 1 shows that FEDGRIT achieves the highest mean final accuracy on all four
+benchmarks. Compared with FedPOCL, the strongest baseline by mean ACC on each dataset, the
+gains are 7.57 and 1.30 pp on CIFAR-100 and ImageNet100, and 5.12 and 0.72 pp on Digit-10 and
+VLCS. The improvements extend across both incremental settings, with the largest gains on CIFAR-
+100 and Digit-10. FEDGRIT also achieves the highest BWT on both class-incremental benchmarks
+and VLCS. On Digit-10, however, FedPOCL has better BWT (−16.47pp vs.−18.56pp), despite its
+lower final accuracy (75.00%vs.80.12%). These metrics capture complementary aspects of contin-
+ual learning:final accuracy measures performance after learning the task sequence, whereas BWT
+measures changes relative to each method’s own performance immediately after learning an earlier
+task.Both methods adapt task weights, but our federated POCL implementation uses local replay,
+9
+
+[PDF page 10]
+Preprint
+Table 2: Historical-gradient source and weighting on CIFAR-100. Local replay uses each client’s
+retained data at its current model; shared reconstruction uses the aggregated gradients and curvature
+summaries of FEDGRIT. Fixed weights are shared across clients, whereas adaptive weights are
+recomputed during local training. The final row is the full FEDGRIT method.
+Historical gradients Weighting ACC (%)↑BWT (pp)↑
+Shared w/o curvature Adaptive40.19−13.94
+Local replay Fixed35.27−17.18
+Local replay Adaptive47.57−12.69
+Shared reconstruction Fixed39.54−11.84
+Shared reconstruction Adaptive54.66−6.07
+whereas FEDGRIT uses shared reconstructed history. Table 2 further examines the contributions of
+the historical-gradient source and adaptive weighting.
+Figure 2: Loss of FEDGRIT on CIFAR-100 for
+curvature-refresh intervalτ. Historical-task cur-
+vature summaries are refreshed everyτcommu-
+nication rounds.
+Historical-gradient source and adaptive
+weighting.Table 2 compares fixed and adap-
+tive weights using either local replay gradients
+or shared reconstructed gradients. Adaptive
+weighting improves ACC by 12.30 pp with lo-
+cal replay and by 15.12 pp with shared recon-
+struction. Conversely, replacing local replay
+with shared reconstruction improves ACC by
+4.27 pp under fixed weights and by 7.09 pp
+under adaptive weights. The curvature infor-
+mation improves ACC by 14.47 pp by refining
+the reconstructed gradients of previous tasks.
+Both components therefore contribute, and the
+gain from shared reconstruction is larger when
+weights are adapted.
+The full method also achieves the highest BWT
+among these variants, improving it by 6.62 pp
+over adaptive weighting with local replay. To-
+gether with the corresponding 7.09 pp ACC
+gain, this result shows thatadaptive weighting benefits from using shared reconstructed gradients
+rather than relying on each client’s buffer.
+Figure 3: Evolution of averaged task weights in
+FEDGRIT on CIFAR-100 over communication
+rounds.
+Curvature refresh frequency.Figure 2 shows
+pronounced loss oscillations when the refresh
+interval reaches10rounds, while shorter inter-
+vals are more stable. This illustrates the sen-
+sitivity to outdated curvature information, and
+evaluating the overall efficiency trade-off ad-
+ditionally requires communication and runtime
+measurements. Additionally, the curvature rank
+rand replay buffer size affect learning per-
+formance and resource consumption. The re-
+sults show that rank3and a replay budget of
+400samples per client provide a favorable bal-
+ance between accuracy, knowledge retention,
+and computational overhead. Detailed results
+and analyses are provided in Appendix F.3.
+Adaptive task weights.Figure 3 illustrates
+how FEDGRIT reallocates task weights dur-
+ing sequential training. Within the displayed
+stages, the current-task weight generally increases and exceeds the individual historical-task weights
+later in training. Its weight drops when the next task arrives, while historical-task weights continue
+to evolve without a fixed ordering. These trajectories illustrate adaptive allocation both between
+current and historical tasks and among historical tasks.
+10
+
+[PDF page 11]
+Preprint
+REFERENCES
+Baris Askin, Pranay Sharma, Gauri Joshi, and Carlee Joe-Wong. Federated communication-efficient
+multi-objective optimization. InThe 28th International Conference on Artificial Intelligence and
+Statistics, 2025.
+Sara Babakniya, Zalan Fabian, Chaoyang He, Mahdi Soltanolkotabi, and Salman Avestimehr. A
+data-free approach to mitigate catastrophic forgetting in federated class incremental learning for
+vision tasks.Advances in Neural Information Processing Systems, 36:66408–66425, 2023.
+Arslan Chaudhry, Marcus Rohrbach, Mohamed Elhoseiny, Thalaiyasingam Ajanthan, Puneet K.
+Dokania, Philip H. S. Torr, and Marc’Aurelio Ranzato. On tiny episodic memories in continual
+learning, 2019.
+Tyler Chen, Thomas Trogdon, and Shashanka Ubaru. Analysis of stochastic lanczos quadrature
+for spectrum approximation. InInternational Conference on Machine Learning, pp. 1728–1739.
+PMLR, 2021.
+Erik Daxberger, Siddharth Swaroop, Kazuki Osawa, Rio Yokota, Richard E Turner, Jos ´e Miguel
+Hern´andez-Lobato, and Mohammad Emtiyaz Khan. Improving continual learning by accurate
+gradient reconstructions of the past.Transactions on Machine Learning Research, 2023. ISSN
+2835-8856.
+Marguerite Frank and Philip Wolfe. An algorithm for quadratic programming.Naval research
+logistics quarterly, 3(1-2):95–110, 1956.
+Seungyub Han, Yeongmo Kim, Taehyun Cho, and Jungwoo Lee. On the convergence of continual
+learning with adaptive methods. InUncertainty in Artificial Intelligence, pp. 809–818. PMLR,
+2023.
+Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun. Deep residual learning for image recog-
+nition. InProceedings of the IEEE conference on computer vision and pattern recognition, pp.
+770–778, 2016.
+Satish Kumar Keshri, Nazreen Shah, and Ranjitha Prasad. On the convergence of continual feder-
+ated learning using incrementally aggregated gradients. In Yingzhen Li, Stephan Mandt, Shipra
+Agrawal, and Emtiyaz Khan (eds.),Proceedings of The 28th International Conference on Artifi-
+cial Intelligence and Statistics, volume 258 ofProceedings of Machine Learning Research, pp.
+5068–5076. PMLR, 03–05 May 2025.
+James Kirkpatrick, Razvan Pascanu, Neil Rabinowitz, Joel Veness, Guillaume Desjardins, Andrei A.
+Rusu, Kieran Milan, John Quan, Tiago Ramalho, Agnieszka Grabska-Barwi ´nska, Demis Hass-
+abis, Claudia Clopath, Dharshan Kumaran, and Raia Hadsell. Overcoming catastrophic forgetting
+in neural networks.Proceedings of the National Academy of Sciences, 114(13):3521–3526, 2017.
+doi: 10.1073/pnas.1611835114.
+Alex Krizhevsky, Geoffrey Hinton, et al. Learning multiple layers of features from tiny images.
+2009.
+Cornelius Lanczos. An iteration method for the solution of the eigenvalue problem of linear dif-
+ferential and integral operators.Journal of research of the National Bureau of Standards, 45(4):
+255–282, 1950.
+Mei Li, Yuxiang Lu, Qinyan Dai, Suizhi Huang, Yue Ding, and Hongtao Lu. BECAME: Bayesian
+continual learning with adaptive model merging. InForty-second International Conference on
+Machine Learning, 2025a.
+Tian Li, Anit Kumar Sahu, Manzil Zaheer, Maziar Sanjabi, Ameet Talwalkar, and Virginia Smith.
+Federated optimization in heterogeneous networks.Proceedings of Machine learning and sys-
+tems, 2:429–450, 2020.
+Yichen Li, Qunwei Li, Haozhao Wang, Ruixuan Li, Wenliang Zhong, and Guannan Zhang. Towards
+efficient replay in federated incremental learning. InProceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pp. 12820–12829, 2024.
+11
+
+[PDF page 12]
+Preprint
+Yichen Li, Yuying Wang, Haozhao Wang, Yining Qi, Tianzhe Xiao, and Ruixuan Li. FedSSI:
+Rehearsal-free continual federated learning with synergistic synaptic intelligence. InForty-second
+International Conference on Machine Learning, 2025b.
+Yichen Li, Haozhao Wang, Hang Su, Yulong Li, Xiaoquan Yi, Yankai Jiang, Chuang Zhao, Imran
+Razzak, and Ruixuan Li. Cross-task calibration for asynchronous federated continual learning. In
+Forty-third International Conference on Machine Learning, 2026a.
+Zhe Li, Bicheng Ying, Zidong Liu, Chaosheng Dong, and Haibo Yang. Converge faster, talk less:
+Hessian-informed federated zeroth-order optimization. InThe Fourteenth International Confer-
+ence on Learning Representations, 2026b.
+Zhizhong Li and Derek Hoiem. Learning without forgetting. InIEEE Transactions on Pattern
+Analysis and Machine Intelligence, volume 40, pp. 2935–2947, 2017. doi: 10.1109/TPAMI.
+2017.2773081.
+Yan-Shuo Liang and Wu-Jun Li. Adaptive plasticity improvement for continual learning. In2023
+IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR), pp. 7816–7825,
+2023.
+Sen Lin, Li Yang, Deliang Fan, and Junshan Zhang. Beyond not-forgetting: Continual learning with
+backward knowledge transfer.Advances in Neural Information Processing Systems, 35:16165–
+16177, 2022.
+Hao Liu and Huaping Liu. Continual learning with recursive gradient optimization. InInternational
+Conference on Learning Representations, 2022.
+David Lopez-Paz and Marc’Aurelio Ranzato. Gradient episodic memory for continual learning. In
+Advances in Neural Information Processing Systems (NeurIPS), pp. 6467–6476, 2017.
+Arun Mallya and Svetlana Lazebnik. Packnet: Adding multiple tasks to a single network by iterative
+pruning. InProceedings of the IEEE conference on Computer Vision and Pattern Recognition,
+pp. 7765–7773, 2018.
+H. Brendan McMahan, Eider Moore, Daniel Ramage, Seth Hampson, and Blaise Aguera y Arcas.
+Communication-efficient learning of deep networks from decentralized data. InProceedings of
+the 20th International Conference on Artificial Intelligence and Statistics (AISTATS), pp. 1273–
+1282, 2017.
+Thinh TH Nguyen, Le-Tuan Nguyen, Minh-Duong Nguyen, Nhi Trinh, Anh Tran Nam Nguyet,
+Dung D Le, and Kok-Seng Wong. Hero: A heterogeneity-aware benchmark library for federated
+continual learning.arXiv preprint arXiv:2607.08784, 2026.
+Subarnaduti Paul, Lars-Joel Frey, Roshni Ramanna Kamath, Kristian Kersting, and Martin Mundt.
+Masked autoencoders are efficient continual federated learners. In Vincenzo Lomonaco, Stefano
+Melacci, Tinne Tuytelaars, Sarath Chandar, and Razvan Pascanu (eds.),Proceedings of The 3rd
+Conference on Lifelong Learning Agents, volume 274 ofProceedings of Machine Learning Re-
+search, pp. 70–85. PMLR, 29 Jul–01 Aug 2025.
+Sylvestre-Alvise Rebuffi, Alexander Kolesnikov, Georg Sperl, and Christoph H. Lampert. iCaRL:
+Incremental classifier and representation learning. InIEEE Conference on Computer Vision and
+Pattern Recognition (CVPR), pp. 5533–5542, 2017.
+Hippolyt Ritter, Aleksandar Botev, and David Barber. Online structured laplace approximations
+for overcoming catastrophic forgetting.Advances in Neural Information Processing Systems, 31,
+2018.
+Olga Russakovsky, Jia Deng, Hao Su, Jonathan Krause, Sanjeev Satheesh, Sean Ma, Zhiheng
+Huang, Andrej Karpathy, Aditya Khosla, Michael Bernstein, et al. Imagenet large scale visual
+recognition challenge.International journal of computer vision, 115(3):211–252, 2015.
+Donald Shenaj, Marco Toldo, Alberto Rigon, and Pietro Zanuttigh. Asynchronous federated con-
+tinual learning. In2023 IEEE/CVF Conference on Computer Vision and Pattern Recognition
+Workshops (CVPRW), pp. 5055–5063, 2023. doi: 10.1109/CVPRW59228.2023.00534.
+12
+
+[PDF page 13]
+Preprint
+Haizhou Shi and Hao Wang. A unified approach to domain incremental learning with memory:
+Theory and algorithm.Advances in Neural Information Processing Systems, 36:15027–15059,
+2023.
+Neta Shoham, Tomer Avidor, Aviv Keren, Nadav Israel, Daniel Benditkis, Liron Mor-Yosef, and
+Itai Zeitak. Overcoming forgetting in federated learning on non-iid data, 2019.
+Antonio Torralba and Alexei A Efros. Unbiased look at dataset bias. InCVPR 2011, pp. 1521–1528.
+IEEE, 2011.
+Anastasiia Usmanova, Franc ¸ois Portet, Philippe Lalanda, and German Vega. Federated continual
+learning through distillation in pervasive computing. In2022 IEEE International Conference on
+Smart Computing (SMARTCOMP), pp. 86–91. IEEE, 2022.
+Chenshen Wu, Luis Herranz, Xialei Liu, Joost Van De Weijer, Bogdan Raducanu, et al. Memory
+replay gans: Learning to generate new categories without forgetting.Advances in neural infor-
+mation processing systems, 31, 2018.
+Hongda Wu and Ping Wang. Fast-convergent federated learning with adaptive weighting.IEEE
+Transactions on Cognitive Communications and Networking, 7(4):1078–1088, 2021.
+Yichen Wu, Long-Kai Huang, Renzhen Wang, Deyu Meng, and Ying Wei. Meta continual learn-
+ing revisited: Implicitly enhancing online hessian approximation via variance reduction. InThe
+Twelfth International Conference on Learning Representations, 2024a.
+Yichen Wu, Hong Wang, Peilin Zhao, Yefeng Zheng, Ying Wei, and Long-Kai Huang. Mitigating
+catastrophic forgetting in online continual learning by modeling previous task interrelations via
+pareto optimization. InForty-first international conference on machine learning, 2024b.
+Abudukelimu Wuerkaixi, Sen Cui, Jingfeng Zhang, Kunda Yan, Bo Han, Gang Niu, Lei Fang,
+Changshui Zhang, and Masashi Sugiyama. Accurate forgetting for heterogeneous federated con-
+tinual learning. InThe Twelfth International Conference on Learning Representations, 2024.
+Longtao Xu and Jian Li. Server-proximal aggregation for federated domain-incremental learning
+under partial participation: Task-uniform convergence and backward transfer. InForty-third In-
+ternational Conference on Machine Learning, 2026.
+Haibo Yang, Minghong Fang, and Jia Liu. Achieving linear speedup with partial worker partici-
+pation in non-IID federated learning. InInternational Conference on Learning Representations,
+2021.
+Haibo Yang, Zhuqing Liu, Jia Liu, Chaosheng Dong, and Michinari Momma. Federated multi-
+objective learning.Advances in neural information processing systems, 36:39602–39625, 2023.
+Jaehong Yoon, Wonyong Jeong, Giwoong Lee, Eunho Yang, and Sung Ju Hwang. Federated contin-
+ual learning with weighted inter-client transfer. InInternational Conference on Machine Learn-
+ing, pp. 12073–12086. PMLR, 2021.
+Chengchao Zhang, Fanhua Shang, Hongying Liu, Liang Wan, and Wei Feng. Fedagc: Federated
+continual learning with asymmetric gradient correction. InProceedings of the IEEE/CVF Inter-
+national Conference on Computer Vision, pp. 3841–3850, 2025.
+Zhao Zhang, Yong Zhang, Da Guo, Shuang Zhao, and Xiaolin Zhu. Communication-efficient fed-
+erated continual learning for distributed learning system with non-iid data.Science China Infor-
+mation Sciences, 66(2):122102, 2023.
+13
+
+[PDF page 14]
+Preprint
+A RELATEDWORK
+A.1 CONTINUALLEARNING
+Continual Learning aims to enable a model to sequentially learn knowledge from evolving tasks
+while mitigating catastrophic forgetting of previously learned knowledge. Existing approaches can
+be categorized into replay-based, regularization-based, and architecture-based methods. Replay-
+based methods maintain a limited memory of selected previous samples and jointly incorporate
+them with the current data during training (Chaudhry et al., 2019; Rebuffi et al., 2017; Wu et al.,
+2018). Regularization-based methods preserve previous predictions through knowledge distillation
+and prevent the model from deviating from the previous optimal model (Kirkpatrick et al., 2017; Li
+& Hoiem, 2017; Ritter et al., 2018; Li et al., 2025a). Architecture-based methods mitigate catas-
+trophic forgetting by expanding the network or task-specific parameters to isolate the information
+learned from different tasks (Mallya & Lazebnik, 2018; Liang & Li, 2023).
+A.2 FEDERATEDCONTINUALLEARNING
+Federated Continual Learning can be regarded as an expansion of conventional continual learning
+in the federated setting, which enables clients to sequentially train the model cooperatively, so the
+main types of FCL can also be categorized into these three types (Yoon et al., 2021; Usmanova et al.,
+2022; Babakniya et al., 2023; Wuerkaixi et al., 2024). However, a key distinction between the two
+settings lies in information communication, as the communication between clients and the server in
+FCL needs to account for limited bandwidth and communication costs (Wu & Wang, 2021; Zhang
+et al., 2023; Li et al., 2024; Paul et al., 2025). In addition, FCL introduces task-level asynchrony
+besides the communication asynchrony inherited from conventional FL, where different clients may
+simultaneously train on different tasks due to the heterogeneous task sequences of different clients.
+FedSpace addresses this asynchrony through prototype aggregation, representation alignment and
+a modified aggregation policy, enabling knowledge sharing among different clients (Shenaj et al.,
+2023), and C 2-AFCL introduces a two-stage orthogonal calibration mechanism to mitigate both
+client and task drift caused by asynchronous client updates (Li et al., 2026a). HERO (Nguyen et al.,
+2026) distinguishes client data skew from client task-order mismatch, enabling these dimensions
+of FCL heterogeneity to be evaluated separately. FEDGRIT focuses on the former under a shared
+task sequence: clients contribute different replay-gradient and curvature estimates for the same his-
+torical task, which are aggregated to support adaptive local training. Extending this protocol to
+client-specific task orders requires accounting for differences in task availability and current versus
+historical status across clients.
+A.3 HESSIAN-INFORMEDCONTINUALLEARNING
+Second-order information has been widely explored in CL to preserve previously acquired knowl-
+edge. For all Hessian-based methods, the problem which can not be overlooked is how to find the
+Hessian matrix. Since forming the full Hessian causes unnecessary computation and storage costs,
+recent studies focus on using more efficient approximation approaches to recover the Hessian infor-
+mation while training. The Fisher information matrix is one of the most widely used approximation
+methods, whose diagonal entries are commonly employed to measure the importance of parameters,
+but it only captures parameter-wise information while ignoring the correlations among parameters,
+leading to substantial approximation errors (Kirkpatrick et al., 2017; Shoham et al., 2019; Liu &
+Liu, 2022). As an alternative to the Fisher information matrix, Daxberger et al. (2023) use the
+generalized Gauss–Newton (GGN) matrix to provide a more accurate curvature approximation for
+previous-gradient reconstruction. Another challenge of utilizing Hessian information in CL setting
+is to prevent the model parameters from deviating significantly from the point at which the Hessian
+was computed. Wu et al. (2024a) and Li et al. (2026b) employ iterative strategies to update the
+Hessian to improve the accuracy of approximation by maintaining up-to-date curvature informa-
+tion while approximating. However, effectively maintaining and updating Hessian information in
+distributed learning settings remains largely underexplored.
+14
+
+[PDF page 15]
+Preprint
+B NOTATIONLIST
+The detailed notation is listed in table
+Table 3: and Terminologies.
+Notation Description
+M Number of all clients
+N Number of participating clients per round
+T Number of global rounds per task
+E Number of local gradient steps
+K Number of tasks
+[n] Set of integers{1, . . . , n}
+θti Global model at roundtin taski
+θti,m Local model on clientmat roundtin taski
+θt,ei,m Local model on clientmat epocheof roundtin taski
+wt,e,∗i,m Tuned weight for the gradient of taskion clientmof epocheon roundt
+dt,ei,m Update direction on clientmof epocheon roundt
+∆ti,m Update vector on clientmof roundtin taski
+fi Loss function of taski
+f1:K Loss function over task1to taskK
+∇fi the gradient off i
+∇ ˜f1:K Weighted gradient over all tasks
+T Set of all tasks, i.e.,{T 1, . . . ,TK}
+Ti Dataset of the taski
+Ti,m Dataset of clientmon taski
+S ti The index of participants at roundtin taski
+wt,e,∗m Set of tuned weights on clientmof epocheon roundt
+∥·∥2 ℓ2-norms
+C ALGORITHMS
+C.1 LANCZOSALGORITHM
+Lanczos Algorithm is an iterative method for efficiently approximating the dominant eigenvalues
+and eigenvectors of a large symmetric matrix. A prerequisite for a matrix to be decomposed via
+Lanczos algorithm is the existence of an operatorH(q) :q7→Hq, and the automatic differentiation
+for∇ θ[∇θ bfi,m(θ)⊤q]θ=θtK enables the product of the Hessian matrix and any vectorq∈R d to becomputed, which guarantees the original Hessian matrix to be decomposed via Lanczos Algorithm.
+The full procedure is listed in Algorithm 2.
+C.2 FRANK-WOLFEALGORITHM
+In order for the Frank-Wolfe Algorithm to be self-contained, we restate the algorithm in Wu et al.
+(2024b) here as Algorithm 3.
+C.3 DISTRIBUTEDSPECTRALHESSIANAGGREGATIONALGORITHM
+We list the algorithm of DSHA in Algorithm 4.
+15
+
+[PDF page 16]
+Preprint
+Algorithm 2Hessian-Lanczos Decomposition Algorithm
+Input:OperatorH(q) :q7→Hq, target rankr, Lanczos stepsk≥r
+Initialize:q 1 ∈R d×1 with∥q 1∥= 1,q 0 =0∈R d×1,β 0 = 0
+1:forj= 1, . . . , kdo
+2:w←Hq j −β j−1qj−1
+3:α j ←q Tj w
+4:w←w−α jqj
+5:Reorthogonalizewagainst{q 1, . . . ,qj}
+6:β j ← ∥w∥,qj+1 ←w/β j
+7:end for
+8:ConstructQ k = [q1, . . . ,qk]and tridiagonalT k from{α j, βj}
+9:DecomposeT k asT k =VΘV T
+10:Select the top-reigenpairs(V r,Θ r)
+11:Reconstruct eQ←Q kVr, eΛ←Θ r
+12:return eQd×r, eΛr×r
+Algorithm 3Frank-Wolfe Algorithm for Solving Eq. (5)
+Input:The gradients setG= [∇ ˜f1(θt,eK,m)⊤, . . . ,∇˜fK−1 (θt,eK,m)⊤,∇f K,m(θt,eK,m;ξ t,eK,m)⊤]
+Initialize:w= [ 1K , . . . ,1K ]
+1:ComputeP=G ⊤G
+2:repeat
+3:α= arg min α∈{α⊤1=1,α≻0} α⊤P w
+4:L=w+η(α−w)
+5:η= arg min η∈[0,1] L⊤PL
+6:w←(1−η)w+ηα
+7:untilη∼0or reaching the maximum iteration number
+8:returnThe final computed weightsw
+D LEMMAS
+Lemma 1.Supposefis twice differentiable andL-smooth, letH=∇ 2f(x),θ∈R d, and ˜H=
+U V UT as the rank-rtruncated eigendecomposition ofH, we have:
+ ˜Hθ 2 ≤L 2 ∥θ∥2 .(15)
+Proof.SincefisL-smooth and twice differentiable, then we have
+∥H∥ 2 =
+∇2f(x) 2 ≤L.(16)
+SinceHis symmetric, its spectral norm is given by the largest absolute eigenvalue as
+∥H∥ 2 = maxi∈[d] |λi(H)|.(17)
+Therefore, every eigenvalueλ i, i∈[r], retained in the diagonal elements ofVsatisfies
+|λi| ≤L,(18)
+which means that∥V∥ 2 = max i∈[r] |λi| ≤L. SinceUis a matrix with orthonormal columns, its
+columns are orthonormal, then we haveU⊤U=I r, which means∥U∥ 2 = U T 2 = 1. Therefore,
+for anyθ∈R d, we have  ˜Hθ  = U V UT θ
+≤∥U∥ 2∥V∥ 2∥U T ∥2∥θ∥
+≤L∥θ∥,(19)
+and we can further have∥ ˜Hθ∥ 2 ≤L 2∥θ∥2, which completes the proof.
+16
+
+[PDF page 17]
+Preprint
+Algorithm 4Distributed Spectral Hessian Aggregation (DSHA)
+Require:A tK,i,B tK,i, target rankr
+1:Compute an economy QR factorizationA tK,i =D tK,iRtK,i.
+2:FormC tK,i =R tK,iBtK,i(RtK,i)⊤.
+3:Retain at mostreigenpairs ofC tK,i with largest eigenvalue magnitudes in(V tK,i,Γ tK,i), pre-
+serving the eigenvalue signs.
+4:SetU tK,i =D tK,iV tK,i.
+5:return(U tK,i,Γ tK,i).
+Lemma 2.The curvature matrix ˜H tK,i used by clients to reconstruct the gradients satisfies that
+∥ ˜H tK,iθ∥2 ≤L 2∥θ∥2,∀θ∈R d.
+Proof.According to Lemma 1, the updated curvature information( ˜QtK,i,m, ˜ΛtK,i,m)satisfies
+∥ ˜QtK,i,m ˜ΛtK,i,m( ˜QtK,i,m)⊤∥2 ≤L 2, then we have
+∥ ¯H tK,i∥2 =
+ 1N Xm∈S tK ˜QtK,i,m ˜ΛtK,i,m( ˜QtK,i,m)⊤2 ≤L 2,(20)
+which means that theℓ 2-norm of recovered Hessian matrix is still bounded byL 2. Therefore, ac-
+cording to Lemma 1, we also have
+ ˜H tK,iθ2 = U tK,iΓtK,i(U tK,i)⊤θ2 ≤L 2∥θ∥2,(21)
+where(U tK,i,Γ tK,i)are the results of truncated EVD ofH tK,i with rank-r.
+Lemma 3.If the local learning rate satisfiesη L ≤ 13(k−1)EL ,∀k≥2, we have the following results:
+θt,ek,m −θ tk2 ≤20η 2LE2D2.(22)
+Proof.
+θt,ek,m −θ tK2
+=
+θt,e−1k,m −θ tK −η L  k−1Xi=1 wt,e−1,∗i,m ∇fi(θtk) + ˜Hi θt,e−1k,m −θ tK
++wt,e,∗K,m∇fk,m(θt,e−1k,m ;ξ t,e−1k,m )2
+=
+
+1 + 12E−1  θt,e−1k,m −θ tk2 + 4Eη2L  kXi=1 wt,e−1,∗i,m ∇fi(θtK)2
++ 4Eη2L
+k−1Xi=1 wt,e−1,∗k,m ˜Hi θt,e−1k,m −θ tk2
+≤
+
+1 + 12E−1  θt,e−1k,m −θ tk2 + 4η2LED 2 + 4η2LE(k−1) 2 L2 θt,e−1k,m −θ tk2
+=
+
+1 + 12E−1 + 4η2LE(k−1) 2 L2
+ θt,e−1k,m −θ tk2 + 4η2LED 2.(23)
+Whenη L ≤ 13(k−1)EL , we have1 + 12E−1 + 4η2LE(k−1) 2 L2 ≤1 + 1E−1 . Then, we have
+θt,ek,m −θ tk2 ≤ 1 + 1E−1  θt,e−1k,m −θ tk2 + 4η2LEK 2D2.(24)
+17
+
+[PDF page 18]
+Preprint
+Unrolling the recursion, we have
+θt,ek,m −θ tk2 ≤ e−1X
+τ=0
+
+1 + 1E−1 τ  4η2LED 2 ≤20η 2LE2D2.(25)
+Lemma 4.Assume we randomly selectNclients from allMclients, and the setSis the set of the
+client index. Ifε n ∈R d, n∈[M]satisfiesE∥ε n∥2 ≤σ 2 and PMn=1 εn = 0, then
+•ifE[ε n] = 0,∀n∈[M], we have:
+E
+ 1N Xn∈S εn2 ≤ σ2N .(26)
+•ifE[ε n]̸= 0,∀n∈[M], we have:
+E
+ 1N Xn∈S εn2 ≤ M−NN(M−1) σ2.(27)
+Proof.Since Pn∈S εn = PMn=1 I{n∈ S}εn, we can expand as:
+E
+ 1N Xn∈S εn2 =E  1N MXn=1 I{n∈ S}εn2
+= 1N 2
+MX
+n=1
+E[I{n∈ S}]E∥ε n∥2 + 1N 2 Xm̸=n E[I{m, n∈ S}]E⟨εn, εm⟩
+= 1M N
+MX
+n=1
+E∥ε n∥2 + N−1M N(M−1) Xm̸=n E⟨ε n, εm⟩(28)
+Since PMn=1 εn = 0, then we have
+ MXn=1 εn2 = * MXn=1 εn, MXm=1 εm+ = MXn=1 ∥εn∥2 + Xm̸=n ⟨εn, εm⟩= 0,(29)
+where we can get the relation that Pm̸=n ⟨εn, εm⟩=− PMn=1 ∥εn∥2. Then, we have:
+E
+ 1N Xn∈S εn2 =  1M N− N−1M N(M−1)  MXn=1 E∥ε n∥2 (30)
+= M−NM N(M−1)
+MX
+n=1
+E∥ε n∥2 (31)
+≤ M−NN(M−1) σ2.(32)
+IfE[ε n] = 0,∀n∈[M], we have:
+E
+ 1N Xn∈S εn2 = 1M N MXn=1 E∥ε n∥2 ≤ 1N σ2.(33)
+This completes the proof.
+18
+
+[PDF page 19]
+Preprint
+Lemma 5.By denoting ¯dt,eK,m =E t[˜dt,eK,m], we can bound the norm of the difference between˜dt,eK,m
+andE t[dt,eK,m]as
+Et
+˜dt,eK,m − ¯dt,eK,m2 ≤σ 2L + M−NN(M−1) βσ 2G.(34)
+Proof.
+Et
+˜dt,eK,m − ¯dt,eK,m2
+=Et
+K−1Xi=1 wt,e,∗i,m  1N Xn∈S tK ∇fi,n  θtK;ξ ti,n + ˜H ti θt,eK,m −θ tK,m +w t,e,∗K,m∇fK,m θt,eK,m;ξ t,eK,m
+−
+K−1X
+i=1
+wt,e,∗i,m
+
+∇fi
+ 
+θtK + ˜H ti θt,eK,m −θ tK,m −w t,e,∗K,m∇fK,m θt,eK,m2
+=Et
+K−1Xi=1 wt,e,∗i,m  1N Xn∈S tK  ∇fi,n  θtK;ξ ti,n − ∇fi,n  θtK +∇f i,n  θtK − ∇fi  θtK
++wt,e,∗K,m
+
+∇fK,m
+
+θt,eK,m;ξ t,eK,m
+
+− ∇fK,m
+
+θt,eK,m
+2 .(35)
+Since
+Et
+ 1N Xn∈S tK  ∇fi,n  θtK;ξ ti,n − ∇fi,n  θtK +∇f i,n  θtK − ∇fi  θtK2
+≤Et
+ 1N Xn∈S tK  ∇fi,n  θtK;ξ ti,n − ∇fi,n  θtK2
++E t
+ 1N Xn∈S tK  ∇fi,n  θtK − ∇fi  θtK2
+≤ σ2L
+N + M−NN(M−1) βσ 2G,(36)
+where the second inequality holds due to Lemma 4 based on the truth that
+• we haveE t
+
+∇fi,n
+ 
+θtK;ξ ti,n − ∇fi,n (θtK) = 0,E t∥∇fi,n(θtK;ξ ti,n)− ∇fi,n(θtK)∥2 ≤
+σ2L,∀n∈ StK based on Assumption 4.
+• we haveE t [∇fi,n (θtK)− ∇fi (θtK)]̸= 0,E t∥∇fi,n (θtK)− ∇fi (θtK)∥ 2 ≤βσ 2G,∀n∈
+S tK based on Assumption 5.
+Therefore, we have
+Et
+˜dt,eK,m − ¯dt,eK,m2 ≤σ 2L + M−NN(M−1) βσ 2G.(37)
+E COMPLETEPROOFS
+E.1 PROOF OFTHEOREM1
+Proof.We can expandE t [f1:K−1 (θtK)]as
+Et
+
+f1:K−1
+ 
+θtK
+19
+
+[PDF page 20]
+Preprint
+≤f1:K−1
+ 
+θ0K + 
+∇f1:K−1
+ 
+θ0K ,E t θtK −θ 0K + (K−1)L2 Et θtK −θ 0K2
+=f1:K−1
+ 
+θ0K −η GηL
+*
+∇f1:K−1
+ 
+θ0K ,E t
+
+ 1
+N
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+˜dτ,eK,m
+
+
++
++ (K−1)L2 η2Gη2LEt
+ 1N t−1Xτ=0 Xm∈S τK E−1Xe=0 ˜dτ,eK,m2
+=f1:K−1
+ 
+θ0K −ηGηL
+*
+∇f1:K−1
+ 
+θ0K , 1N t−1Xτ=0 Xm∈S τK E−1Xe=0 ¯dτ,eK,m+| {z }
+T1
++ (K−1)L2 η2Gη2LEt
+ 1N t−1Xτ=0 Xm∈S τK E−1Xe=0 ˜dτ,eK,m2| {z }
+T2
+.(38)
+TermT 1 can be bounded by
+T1 =−η GηL
+*
+∇f1:K−1
+ 
+θ0K , 1M t−1Xτ=0 Xm∈S τK E−1Xe=0 ¯dτ,eK,m+
+≤ −ηGηL
+M ·ϵ
+∇f1:K−1  θ0K ·
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+¯dτ,eK,m
+
+ .(39)
+TermT 2 can be bounded as
+T2 ≤ (K−1)L2 · η2Gη2LEtN
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+˜dτ,eK,m2
+
+
+≤ (K−1)L2 · η2Gη2LEtN
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+¯dτ,eK,m2
+
+
+| {z }
+T21
++ (K−1)L2 · η2Gη2LEtN
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+¯dτ,eK,m − ˜dτ,eK,m2
+
+
+| {z }
+T22
+.(40)
+Sinceη L ≤
+2ϵ∥∇f1:K−1(θ0K)∥
+DLEt
+√
+7tEN andη G ≤ 1K−1 , we have
+T21 = ηGηLN ·(K−1)η G · ηLLEt2
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+¯dτ,eK,m2
+
+
+≤ ηGηL
+N · ϵ
+∇f1:K−1  θ0K
+D
+√
+7tEN
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+¯dτ,eK,m2
+
+
+≤ ηGηL
+N ·ϵ
+∇f1:K−1  θ0K ·
+Pt−1
+τ=0
+P
+m∈S τK
+PE−1
+e=0 Et
+¯dτ,eK,m2
+qPt−1
+τ=0
+P
+m∈S τK
+PE−1
+e=0 Et
+¯dτ,eK,m2
+20
+
+[PDF page 21]
+Preprint
+≤ ηGηL
+N ·ϵ
+∇f1:K−1  θ0K ·
+vuutt−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+¯dτ,eK,m2
+≤ ηGηL
+N ·ϵ
+∇f1:K−1  θ0K ·
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+¯dτ,eK,m
+
+ ,(41)
+where the second inequality holds due to the truth that
+Et
+¯dτ,eK,m2
+=Et
+K−1Xi=1 wt,e,∗i,m ∇fi  θtK + ˜H ti θτ,eK,m −θ tK,m +w t,e,∗K,m∇fK,m θτ,eK,m2
+≤2Et
+K−1Xi=1 wt,e,∗i,m ∇fi  θtK +w t,e,∗K,m∇fK,m θτ,eK,m2
++ 2Et
+K−1Xi=1 wt,e,∗i,m ˜H τi θτ,eK,m −θ τK,m2
+≤2D2 + 2L2 ·20η 2LE2D2
+≤2D2 + 40D2
+9 (K−1) 2
+≤7D2,(42)
+where the second inequality comes from Assumption 1 and Lemma 3, and the third inequality holds
+whenη L ≤ 13(K−1)EL .
+According to Lemma 5, termT 22 can be bounded as
+T22 = (K−1)L2 · η2Gη2LEtN
+
+
+t−1X
+τ=0
+X
+m∈S τK
+E−1X
+e=0
+Et
+¯dτ,eK,m − ˜dτ,eK,m2
+
+
+≤ 2ϵ2 ∇f1:K−1  θ0K2
+7 (K−1)Et 2N LD2
+
+σ2L + (M−N)βσ 2GN(M−1)  .(43)
+Therefore, we have
+Et
+
+f1:K−1
+ 
+θtK ≤f 1:K−1  θ0K + 2ϵ2 ∇f1:K  θ0K27 (K−1)Et 2N LD2 σ2L + (M−N)βσ 2GN(M−1)  . (44)
+E.2 PROOF OFTHEOREM2
+Proof.According to the update rule, we have
+θt+1K =θ tK + ηGN X
+m∈S tK
+∆tK,m =θ K − ηGηLN X
+m∈S tK
+E−1X
+e=0
+dt,eK,m,(45)
+whered t,eK,m = PK−1i=1 wt,e,∗i,m (∇fi(θtK) + ˜H ti (θt,eK,m −θ tK)) +w t,e,∗K,m∇fK,m(θt,eK,m;ξ t,eK,m).
+Due to the smoothness in Assumption 2, we have
+Et
+
+f1:K
+ 
+θt+1K  ≤f1:K  θtK +E t
+*
+∇f1:K
+ 
+θtK ,− ηGηLM X
+m∈S tK
+EX
+e=0
+dt,eK,m
++
+| {z }
+T3
+21
+
+[PDF page 22]
+Preprint
++ KL2 Et
+− ηGηLN Xm∈S tK EXe=0 dt,eK,m2| {z }
+T4
+.(46)
+For termT 3, we have
+T3 =Et
+*
+∇f1:K
+ 
+θtK ,− ηGηLN X
+m∈S tK
+EX
+e=0
+ K−1X
+i=1
+wt,e,∗i,m
+
+∇fi(θtK) + ˜H ti
+
+θt,eK,m −θ tK
+
++wt,e,∗K,m∇fK,m
+
+θt,eK,m;ξ t,eK,m
+E
+=Et
+*
+∇f1:K
+ 
+θtK ,− ηGηLN X
+m∈S tK
+E−1X
+e=0
+ K−1X
+i=1
+wt,e,∗i,m
+
+∇fi(θtK) + ˜H ti
+
+θt,eK,m −θ tK
+
++wt,e,∗K,m∇fK,m
+
+θt,eK,m
+E
+.(47)
+By defining ˜dt,eK,m = PK−1i=1 wt,e,∗i,m (∇fi(θtK) + ˜H ti (θt,eK,m −θ tK)) +w t,e,∗K,m∇fK,m(θt,eK,m), we have
+T3 =Et
+*
+∇f1:K
+ 
+θtK ,− ηGηLN X
+m∈S tK
+E−1X
+e=0
+˜dt,eK,m
++
+= ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+Et
+D
+∇f1:K
+ 
+θtK ,− ˜dt,eK,mE
+= ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+Et
+*
+∇f1:K
+ 
+θtK − K−1X
+i=1
+∇fi
+ 
+θtK − ∇fK,m θt,eK,m ,− ˜dt,eK,m
++
+| {z }
+T31
+− ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+Et
+*K−1X
+i=1
+∇fi
+ 
+θtK +∇f K,m θt,eK,m , ˜dt,eK,m
++
+| {z }
+T32
+.(48)
+For termT 31, we have
+T31 = ηGηLN X
+m∈S tK
+E−1X
+e=0
+Et
+*
+∇f1:K
+ 
+θtK − K−1X
+i=1
+∇fi
+ 
+θtK − ∇fK,m θt,eK,m ,− ˜dt,eK,m
++
+= ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+Et
+* KX
+i=1
+∇fi
+ 
+θtK − K−1X
+i=1
+∇fi
+ 
+θtK − ∇fK,m θt,eK,m ,− ˜dt,eK,m
++
+= ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+Et
+D
+∇fK
+ 
+θtK − ∇fK,m θt,eK,m ,− ˜dt,eK,mE
+≤ ηGηL
+2N
+X
+m∈S tK
+E−1X
+e=0
+Et
+∇fK  θtK − ∇fK,m θt,eK,m2 + ηGηL2N X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2
+≤ ηGηL
+2N
+X
+m∈S tK
+E−1X
+e=0
+
+L2Et
+θtK −θ t,eK,m2 +βσ 2G + ηGηL2N X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2
+22
+
+[PDF page 23]
+Preprint
+≤10ηGη3LE3L2D2 + ηGηLE2 βσ 2G + ηGηL2N X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2 ,(49)
+where the first inequality comes from the truth that⟨a, b⟩ ≤12 ∥a∥2 + 12 ∥b∥2, the second inequalityholds due to Assumption 2, and the third inequality comes from Lemma 3.
+For termT 32, we have
+T32 = ηGηLN X
+m∈S tK
+E−1X
+e=0
+ 
+Et
+*K−1X
+i=1
+˜H ti
+
+θt,eK,m −θ tK,m
+
+, ˜dt,eK,m
++
+−E t
+*K−1X
+i=1
+∇fi
+ 
+θtK +∇f K,m θt,eK,m + K−1X
+i=1
+˜H ti
+
+θt,eK,m −θ tK,m
+
+, ˜dt,eK,m
++!
+(50)
+Since ˜dt,eK,m is a general solution in the convex hull of the vectorsgt,eK,m :={∇f i(θtK) + ˜Hi(θt,eK,m −
+θtK,m)}K−1i=1 ∪{∇fK,m(θt,eK,m)}, any vectortin the convex hull satisfies that Dt, ˜dt,eK,mE ≥ ˜dt,eK,m2
+Yang et al. (2023). Therefore, we further have
+T32 ≤ −ηGηLN X
+m∈S tK
+E−1X
+e=0
+KX
+i=1
+Et
+˜dt,eK,m2
++ ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+K−1X
+i=1
+ 1
+2
+ ˜H ti 2 · θt,eK,m −θ tK,m2 + 12 ˜dt,eK,m2
+≤ −ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+KX
+i=1
+Et
+˜dt,eK,m2
++ ηGηL
+N
+X
+m∈S tK
+E−1X
+e=0
+ 
+K−1
+2 L2 ·20E 2η2LD2 + 12
+K−1X
+i=1
+˜dt,eK,m2!
+=− ηGηLK2N X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2 + 10 (K−1)η Gη3LE3D2L2,(51)
+where the second inequality holds due to Lemma 3 and Lemma 2
+Plugging Eq. (49) and Eq. (51) back to Eq. (48), we have
+T3 ≤10ηGη3LE3L2D2 + ηGηL2N X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2
+− ηGηLK2N X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2 + 10 (K−1)η Gη2LE3D2L2
+=
+ 1
+2 − K2  ηGηLN X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2 + 10ηGKη 3LE3D2L2.(52)
+For termT 4, we have
+T4 =Et
+− ηGηLN Xm∈S tK EXe=0 dt,eK,m2
+23
+
+[PDF page 24]
+Preprint
+≤ η2Gη2LEM MXm=1 E−1Xe=0 Et dt,eK,m2
+≤ η2Gη2LEM MXm=1 E−1Xe=0 Et dt,eK,m − ˜dt,eK,m + ˜dt,eK,m2
+≤ η2Gη2LEM MXm=1 E−1Xe=0 Et dt,eK,m − ˜dt,eK,m2 + η2Gη2LEM MXm=1 E−1Xe=0 Et ˜dt,eK,m2
+≤η2Gη2LE2
+
+σ2L + M−NN(M−1) βσ 2G
+
++ η2Gη2LEN X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2 ,(53)
+where the last inequality holds due to Lemma 5.
+Plugging Eq. (52) and Eq. (53) back to Eq. (46), we have
+Et
+
+f1:K
+ 
+θt+1K  ≤f 1:K  θtK −  K2 − 12 − ηGηLKEL2  ηGηLN X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2
++ 10ηGη3LKE 3D2L2 + η2Gη2LKE 2L2 σ2L + M−NN(M−1) βσ 2G .(54)
+By setting K2 − 12 − ηGηLKEL2 ≥ K4 , that is,η GηL ≤ 16EL , we have
+1
+N
+X
+m∈S tK
+E−1X
+e=0
+Et
+˜dt,eK,m2 ≤ 4  f1:K (θtK)−f 1:K  θt+1K ηGηLK + 40η2LKE 3D2L2
++ 2ηGηLE2L
+
+σ2L + M−NN(M−1) βσ 2G
+
+(55)
+By defining∇ ˜f1:K (θtK) = PKi=1 1N Pm∈S tK 1E PE−1e=0 wt,e,∗i,m ∇fi(θtK), we have
+Et
+E∇ ˜f1:K (θtK)2 =E t
+ KXi=1 1N Xm∈S tK E−1Xe=0 wt,e,∗i,m ∇fi(θtK)2
+≤2Et
+ 1N Xm∈S tK E−1Xe=0 ˜dt,eK,m2 + 2E t  KXi=1 1N Xm∈S tK E−1Xe=0 wt,e,∗i,m ∇fi(θtK)− 1N Xm∈S tK E−1Xe=0 ˜dt,eK,m2| {z }
+T3
+.
+(56)
+As for the termT 3, we have
+T3 =Et
+K−1Xi=1 1N Xm∈S tK E−1Xe=0 wt,e,∗i,m ˜H ti θtK −θ t,eK,m
++ 1N X
+m∈S tK
+E−1X
+e=0
+wt,e,∗K,m
+
+∇fK
+ 
+θtK − ∇fK,m θt,eK,m
+2
+24
+
+[PDF page 25]
+Preprint
+≤2E t
+K−1Xi=1 1N Xm∈S tK E−1Xe=0 wt,e,∗i,m ˜H ti θtK −θ t,eK,m2| {z }
+T31
++ 2E t
+ 1N Xm∈S tK E−1Xe=0 wt,e,∗K,m ∇fK  θtK − ∇fK,m θt,eK,m2| {z }
+T32
+.(57)
+According to Lemma 2, we have:
+T31 ≤Et
+K−1Xi=1 1N Xm∈S tK E−1Xe=0 wt,e,∗i,m 2 ·L 2 ·20η 2LE2D2
+=Et
+ 1N Xm∈S tK E−1Xe=0 1−w t,e,∗K,m2 ·20η 2LE2D2L2.(58)
+Meanwhile, we can also bound termT 32 as
+T32 =Et
+ 1N Xm∈S tK E−1Xe=0 wt,e,∗K,m ∇fK,m  θtK − ∇fK,m θt,eK,m2
+≤Et
+ 1N Xm∈S tK E−1Xe=0 wt,e,∗K,m2 ·  20η2LE2D2L2 +βσ 2G
+≤Et
+ 1N Xm∈S tK E−1Xe=0 wt,e,∗K,m2 ·20η 2LE2D2L2 +βEσ 2G (59)
+Plugging Eq. (58) and Eq. (59) back to Eq. (57), we have
+T3 ≤40
+
+Et
+ 1N Xm∈S tK E−1Xe=0 1−w t,e,∗K,m2 +E t  1N Xm∈S tK E−1Xe=0 wt,e,∗K,m2 η2LE2D2L2
++ 2βEσ 2G.(60)
+Plugging Eq. (60) back to Eq. (56), we have
+Et
+∇ ˜f1:K  θtK2 ≤ 2E · 1N X
+m∈S tK
+E−1X
+e=0
+˜dt,eK,m2 + 80
+
+Et
+ 1EN Xm∈S tK E−1Xe=0 1−w t,e,∗K,m2
++Et
+ 1EN Xm∈S tK E−1Xe=0 wt,e,∗K,m2 η2LE2D2L2+4βEσ 2G
+≤ 8
+ 
+f1:K (θtK)−f 1:K  θt+1K 
+ηGηLEK + 80η2LE2D2L2 + 4ηGηLEL
+
+σ2L + M−NN(M−1) βσ 2G
+
++ 80
+
+Et
+ 1EN Xm∈S tK E−1Xe=0 1−w t,e,∗K,m2 +E t  1EN Xm∈S tK E−1Xe=0 wt,e,∗K,m2 η2LE2D2L2+4βσ 2G.
+(61)
+25
+
+[PDF page 26]
+Preprint
+Rearranging and summing fromt= 0, . . . , T−1, we have:
+1
+T
+T−1X
+t=0
+Et
+∇ ˜f1:K  θtK2 ≤ 8  f 01:K −f ∗1:K ηGηLEKT + 4ηGηLELσ 2LN + 4 (M−N)N(M−1) ηGηLβELσ 2G
++ 80 [1 + Λ1:K−1 + Λ1:K ]η 2LE2D2L2+4βσ 2G,(62)
+wheref 01:K ≜f 1:K  θ0K,f ∗1:K ≜f 1:K (θ∗K),Λ K ≜ 1T PTt=1 Et  1EN Pm∈S tK PE−1e=0 wt,e,∗K,m2,
+andΛ 1:K−1 ≜ 1T PTt=1 Et  1EN Pm∈S tK PE−1e=0 1−w t,e,∗K,m2.
+F DETAILS OFEXPERIMENTS
+F.1 DATASETS
+We estimate the performance of FEDGRIT and baselines on two class-incremental datasets and two
+domain-incremental datasets:
+• Class-incremental datasets:
+– CIFAR100consists of100object classes with50,000training images and10,000
+test images. We randomly divide the100classes into5disjoint tasks, with each task
+containing20classes.
+– ImageNet100is a subset of ImageNet containing100object classes, with50,000
+training images and5,000test images. Similar to CIFAR100, we randomly divide the
+100classes into5disjoint tasks, with20classes assigned to each task.
+• Domain-incremental datasets:
+– Digit-10consists of10classes across4domains: MNIST, USPS, SVHN, and EM-
+NIST, with a total of380,548images. Similarly, each domain is treated as an individ-
+ual task, resulting in4sequential tasks.
+– VLCSconsists of5classes across4domains: VOC2007, LabelMe, Caltech101, and
+SUN09, with a total of7,486images. We treat each domain as an individual task,
+resulting in4sequential tasks.
+F.2 DETAILEDCONFIGURATIONS
+Our experiments contain two parts: the main experiment based on 4 datasets and the ablation study.
+• The main experiment focuses on evaluating the performance of FEDGRIT in the four
+datasets and comparing it with other baselines in two metrics, i.e., ACC and BWT. In
+the main experiment, the local learning rateη L is initialized as0.001and decayed with the
+rate of0.96after each5epochs, and the global learning rateη G is fixed at1.0. We consider
+the number of clients to be16and the number of participants to be8each round. We set
+communication roundsT= 50and local gradient stepsE= 3for all datasets. We set
+the dirichlet parameterα= 0.5for two domain-incremental datasets andα= 1.0for two
+class-incremental datasets. The size of the buffer for each client is fixed at400. The max-
+imum iterations for Frank Wolfe and Lanczos algorithms are fixed at10. The evaluation
+on class-incremental benchmarks is based on class-incremental learning paradigm.
+• In the ablation study, we conduct a series of experiments to evaluate the performance of
+FEDGRIT under different settings on CIFAR100. In the ablation study of the updating
+frequency, we set the update intervalρ={1,3,5,10}. In the ablation study of buffer
+size, we set buffers with different sizes{100,400,700,1000}. In the ablation study of
+the truncated rank-r, we setr={1,3,5,10}. In the ablation study on the straggler
+robustness, we set the ratioρ={0.25,0.5,0.75,1.0}. In the client scaling and partic-
+ipation ratio, we consider two configurations asN/M={8/8,8/16,8/32,8/64}and
+N/M={2/8,4/16,8/32,16/64}. All ablation studies follow the same basic experi-
+mental settings as the main experiments, with only the configuration corresponding to the
+ablation component being varied.
+26
+
+[PDF page 27]
+Preprint
+FedPOCL and FedBECAME are our federated adaptations of centralized continual-learning meth-
+ods. For the federated adaptation of FedPOCL and FedBECAME, each client’s local training fol-
+lows the original method, while the resulting models are uploaded to the server for aggregation and
+global evaluation. Upon task completion, FedPOCL updates each client’s buffer size using its pri-
+vate dataset, while FedBECAME locally computesθ GPk,m, ˆθ∗k,m, the precision matrix, and the merged
+modelθ ∗k,m. These quantities remain private and are not shared with the server. Therefore, to
+preserve the original mechanisms of both baselines, their federated adaptations primarily introduce
+server-side aggregation and global evaluation of locally trained models. In addition, the hyperparam-
+eters of baselines are listed in Table 4, and unspecified hyperparameters follow the settings reported
+in the original papers.
+Table 4: Hyperparameters for baselines
+Baselines Hyperparameters
+FedProx λ= 0.5
+FLwF-2T α= 0.5, β= 0.25
+FedSSI λ= 0.5
+FedAGC γ= 0.5, λ= 0.01
+SPECIAL λ= 0.4for Digit-10 and VLCS,λ= 0.3for CIFAR100 and ImageNet100
+Baseline-specific hyperparameters follow the configurations reported above and the original meth-
+ods’ recommended settings for unspecified parameters, without an extensive adaptation-specific
+search. The cross-method results therefore compare these documented configurations under matched
+training and replay budgets.
+F.3 ADDITIONALABLATIONSTUDIES
+In order to observe the evolution of model performance on the whole task sequence, we further
+define the average all-task accuracy for taskiby
+¯ACCi = 1K
+KX
+j=1
+Ai,j,(63)
+whereA i,j represents the test accuracy on taskjafter learning taski. Note that this metric is
+evaluated over allKtasks, including both seen and unseen tasks at taski.
+Ablation on the buffer size.Buffer size determines the number of previous samples that a client
+can store to be used to reconstruct the gradients. Figure 4 shows that a larger buffer size provides
+richer previous-information and leads to better performance. However, the performance degradation
+remains marginal even when the buffer size is reduced to400, indicating that FEDGRIT does not
+heavily rely on storing a large number of previous samples and it can still effectively extract and
+aggregate curvature information even based on a small number of previous samples.
+Figure 4: Loss and ACC (%) of FEDGRIT with different buffer sizes
+Ablation on the rank-rin truncated EVD.The value ofrdetermines the number of eigendirec-
+tions retained for Hessian reconstruction. A largerrpreserves curvature information along more
+27
+
+[PDF page 28]
+Preprint
+directions, but it would also introduce additional non-dominant information and noise that can im-
+pair the model’s generalization ability. Figure 5 shows that the best performance is achieved when
+the truncation rankris set to3, indicating that the dominant Hessian information can be effec-
+tively captured by only a few leading eigendirections, and excessive eigendirections may introduce
+additional client-specific variations to degrade the overall performance.
+Figure 5: Loss and ACC (%) of FEDGRIT with different truncation ranksr
+Straggler robustness.Curvature information exchange requires all participants to upload their
+previous-task information in our default setting. However, the bandwidth and hardware constraints
+may prevent stragglers from transmitting their information at every round. Therefore, we consider
+a restricted setting where only a fraction of participants upload their curvature information to be
+aggregated in the server. Figure 6 shows that the performance degrades only marginally when only
+50%of the participants provide curvature information in each round, and the final performance
+remains competitive even when the fraction is further reduced to25%, demonstrating the robustness
+of FEDGRIT under more practical settings.
+Figure 6: Loss and ACC (%) of FEDGRIT with different fractions of participants uploading the
+curvature information.
+Client scaling and participation ratio.Figure 7 and Figure 8 study how FEDGRIT scales with
+the participation ratio and client population when the entire dataset is distributed across64clients.
+With fixed participantsN= 8, increasing the number of total clientsMcan expose the model to
+more client data to improve the performance. With fixed ratioN/M= 1/4, scaling up bothM
+andNallows more clients to participate in each training round, enabling the model to benefit from
+more diverse local information and leading to improved training performance. This observation
+strengthens Theorem 2 and highlights the dominant effect ofMon model performance.
+Different Hessian Approximations.We compare the truncated EVD Hessian approximation
+method adopted in FEDGRIT with the Fisher-information-based method and Kronecker-factored
+approximate curvature (K-FAC), to evaluate the effectiveness of different Hessian approximation
+strategies. Figure 9 shows that the Fisher-information-based approximation can effectively retain
+previous information during the first few rounds after transitioning to a new task. However, the
+Fisher approximation may ignore the covariance of gradients which captures the interactions among
+parameters, limiting the accuracy of curvature approximation and degrading the performance. Al-
+though K-FAC captures richer parameter interactions, its approximation accuracy is constrained by
+28
+
+[PDF page 29]
+Preprint
+Figure 7: Loss and ACC (%) of FEDGRIT with fixed number of participants but different ratios.
+Figure 8: Loss and ACC (%) of FEDGRIT with fixed ratio but different client population sizes.
+the assumed Kronecker and layer-wise structures, which may contribute to insufficient characteriza-
+tion of the dominant curvature directions and affect the stability of model training. In contrast, our
+truncated EVD mechanism retains the top-rdominant eigendirections, which jointly capture the im-
+portant covariance and preserve the principal information of the original Hessian, thereby achieving
+stable performance across all tasks.
+Figure 9: Different Hessian Approximation.
+Scalability to Longer Task Sequences.To evaluate the scalability of FedGRIT, we extend the
+CIFAR-100 experiments from 5 tasks to 10 tasks with 10 classes each and 20 tasks with 5 classes
+each, while maintaining a fixed replay budget of 400 samples per client. We compare FedGRIT with
+FedPOCL, the strongest baseline in terms of average ACC in the main experiments, under matched
+training configurations. The detailed results are reported in Table 5. The results show that FedGRIT
+consistently outperforms FedPOCL in ACC by5.75and4.38percentage points under10and20
+tasks, respectively, while reducing total training time by15.4%and13.5%. FedGRIT also achieves
+better BWT under10tasks, although FedPOCL exhibits less forgetting under20tasks. As the num-
+ber of tasks increases, the fixed replay budget must accommodate more historical tasks, introducing
+greater challenges in knowledge retention. Meanwhile, the communication overhead of FedGRIT
+increases with the number of tasks due to the exchange of historical gradient and curvature informa-
+29
+
+[PDF page 30]
+Preprint
+tion. Nevertheless, these results demonstrate that FedGRIT maintains its accuracy advantage under
+longer task sequences, with lower measured training time at the cost of increased communication
+overhead.
+Table 5: Scalability comparison of FedGRIT and FedPOCL on CIFAR-100 under longer task se-
+quences. The total replay budget is fixed at400samples per client across all configurations. We
+report final ACC, BWT, total training time, and communication cost.
+Method dataset split ACC (%)↑BWT (pp)↑total time (h)↓Communication Cost (MB)↓
+FedPOCL 10*1030.01−17.94 14.53 85.73
+FedPOCL 20*522.50−20.04 28.69 85.73
+FedGRIT 10*1035.76−15.37 12.29 1717.95
+FedGRIT 20*526.88−21.64 24.82 3297.96
+Effects of Curvature Correction on Gradient Reconstruction and Learning Performance.To
+evaluate the effectiveness of curvature correction, we compare FedGRIT with its curvature-free vari-
+ant at matched intermediate local models. Specifically, we measure the cosine similarity between
+reconstructed historical gradients and reference gradients directly evaluated at the same local mod-
+els, using identical replay samples and aggregation rules. We further evaluate the mean historical-
+task loss after adaptive weighting, where both variants employ the same weighting mechanism. As
+Table 6: Effects of curvature correction on historical-gradient reconstruction and historical-task loss
+at different checkpoints. Higher cosine similarity and lower loss indicate better performance.
+Task Round No Curvature FedGRITSimilarity (cos) Loss Similarity (cos) Loss
+4 2 0.215 1.9403 0.244 1.8869
+4 48 0.559 1.9840 0.663 1.9403
+5 2 0.247 2.1352 0.328 2.0888
+5 48 0.543 2.1120 0.706 2.0800
+shown in Table 6, curvature correction consistently improves gradient cosine similarity by 0.029–
+0.163 and reduces historical-task loss by 0.0320–0.0534 across all evaluated checkpoints. These
+results demonstrate that curvature information improves historical-gradient reconstruction at evolv-
+ing local models, leading to more effective adaptive updates. Furthermore, the end-to-end curvature
+ablation yields improvements of 14.62 percentage points in ACC and 7.90 percentage points in
+BWT, further validating the contribution of curvature correction to overall learning performance.
+Detailed Hyperparameter Sensitivity.We further investigate the effects of replay buffer size,
+curvature rank, and refresh interval on FedGRIT’s performance and computational overhead. The
+detailed results in Table 7 show that a refresh interval of 3 achieves the highest ACC (54.66%) and
+best BWT (−6.07pp), reducing runtime by29.9%compared with an interval of1. Similarly, rank3
+achieves the best ACC and BWT while avoiding the substantial computational and memory overhead
+associated with higher ranks. Therefore, we select a refresh interval of 3 and curvature rank of 3
+to balance learning performance and computational efficiency. As for the selection of replay buffer
+size, by increasing the replay budget from100to400samples, ACC and BWT are increased by4.07
+pp and4.06pp respectively. Although larger buffers further improve performance, 400 samples
+achieve ACC within1.53pp of the 1,000-sample setting while retaining60%fewer samples and
+reducing per-round runtime by20.9%. Therefore, we adopt a total replay budget of 400 samples per
+client as a practical trade-off between performance and resource consumption.
+Effect of Server-side Recompression.To evaluate the effectiveness of DSHA, we consider a vari-
+ant that retains client-side low-rank compression but removes server-side recompression, directly
+broadcasting all uploaded curvature factors to participating clients. As shown in Table 8, DSHA
+reduces communication costs by81.6%and per-round runtime by66.8%, while also reducing peak
+GPU memory from20.23GB to18.52GB. This efficiency improvement comes with a1.77pp de-
+crease in ACC but a1.57pp improvement in BWT, demonstrating that DSHA substantially reduces
+computational and communication overhead while maintaining competitive learning performance.
+30
+
+[PDF page 31]
+Preprint
+Table 7: Effects of curvature refresh interval, approximation rank, and replay buffer size on
+FedGRIT’s performance and computational overhead on CIFAR-100.
+Type Setting ACC (%)↑BWT (pp)↑Time (s)↓Peak Memory Usage (GB)↓
+Frequency
+1 50.66−10.26 91.38 18.94
+3 54.66−6.07 64.10 18.94
+5 51.57−9.28 53.50 18.94
+10 45.56−15.62 51.94 18.94
+Rank
+1 50.96−10.49 57.87 13.37
+3 54.66−6.07 64.10 18.94
+5 51.54−9.53 65.17 24.50
+10 50.39−10.26 79.12 37.05
+Buffer Size
+100 50.59−10.13 59.13 18.94
+400 54.66−6.07 64.10 18.94
+700 55.39−4.52 65.05 18.94
+1000 56.19−3.86 81.04 18.94
+Table 8: Ablation study of curvature correction and server-side recompression on CIFAR-100, com-
+paring their effects on learning performance, computational overhead, peak GPU memory, and com-
+munication cost.
+ACC (%)↑BWT (pp)↑Time/round (s)↓Peak Memory Usage (GB)↓Communication Cost (MB)↓
+No Curvature40.19−13.94 36.46 12.03 175.89
+Remove recompression56.58−7.61 192.92 20.23 1889.275
+FedGRIT54.81−6.04 64.10 18.52 347.88
+F.4 COMPUTATION AND COMMUNICATION COST
+We report the results of rounds-to-best and time-per-round for all algorithms in Table 9. Compared
+with other A-FCL methods, FEDGRIT performs client-specific weight adaptation, allowing each
+client to determine its own optimal update direction at each local gradient step instead of follow-
+ing the same weights as other clients. This personalized adaptation strategy enables FEDGRIT to
+achieve the fewest rounds-to-best among all FCL and A-FCL methods. The numerical efficiency
+comparisons are provided in Table 10. The results show that methods performing information ex-
+change and processing entirely on the client side incur communication costs comparable to FedAvg.
+In contrast, federated multi-objective learning methods require the transmission of multiple task
+gradients, FedAGC additionally downloads group models, and C-FLAG exchanges∇g(x t)and
+∇f †(xt)with the server to determine adaptive learning rates. Similarly, FedGRIT requires addi-
+tional curvature-information exchange between clients and the server. These additional client-server
+interactions inevitably introduce communication overhead beyond standard FL.
+Table 9: Comparison of convergence speed and runtime. We report therounds-to-bestandtime-per-
+roundover all tasks for each dataset. Lower is better for both metrics.
+Method CIFAR-100 ImageNet100 Digit-10 VLCS
+Rounds(r) Time(s) Rounds(r) Time(s) Rounds(r) Time(s) Rounds(r) Time(s)
+FedAvg226.727.7221.736.755.7 68.890.751.2
+FedProx220.0 34.7 220.7 39.6 60.0 75.6 83.7 52.1
+FSMGDA245.7 33.4 240.7 42.7 107.7 75.3 88.7 53.7
+FedCMOO237.3 40.3 242.7 47.0 95.0 72.8 78.0 55.6
+FLwF-2T218.3 39.1 212.0 46.4 84.3 90.9 74.7 52.4
+FedSSI162.046.7 216.0 56.7 62.3 141.2 68.7 56.6
+SPECIAL228.3 28.0 199.7 36.3 64.0 69.8 57.052.7
+FedPOCL238.7 86.0 229.3 93.4 98.7 143.1 75.0 65.2
+FedAGC244.0 101.4 229.7 102.1 107.0 150.1 94.0 56.9
+FedBECAME242.3 53.0 221.3 78.4 106.0 102.6 60.7 77.7
+C-FLAG227.0 59.3 224.0 48.6 68.7 92.6 75.3 59.3
+FEDGRIT (ours)206.3 64.1195.772.941.0131.3 66.7 69.2
+31
+
+[PDF page 32]
+Preprint
+Table 10: Numerical efficiency comparison on CIFAR-100. Communication cost is measured per
+selected client per round, including both upload and download. Peak memory usage refers to peak
+allocated GPU memory.
+Method Communication cost (MB)↓Peak memory usage (GB)↓
+FedAvg85.73 4.40
+FedProx85.73 4.35
+FSMGDA171.47 6.31
+FedCMOO214.23 6.22
+FLwF-2T85.73 5.39
+FedSSI85.73 22.06
+SPECIAL85.73 4.40
+FedPOCL85.73 4.74
+FedAGC128.60 8.51
+FedBECAME85.73 9.18
+C-FLAG257.19 12.65
+FEDGRIT (ours)347.88 18.52
+F.5 DISCUSSION ABOUTHESSIAN-VECTORPRODUCT(HVP)BUDGET
+Algorithm 2 requires one Hessian-vector product (HVP) per Lanczos iteration, with a maximum of
+ten HVPs per historical task per participating client at each curvature refresh. The retained rank
+determines the curvature representation size and reconstruction cost, while the Lanczos iteration
+budget determines the number of HVP evaluations. Between refreshes, cached curvature factors are
+reused without additional HVPs. For a model withdparameters andK−1historical tasks, each
+participating client exchanges(K−1)(dr+r+d)scalars per communication direction at a complete
+refresh, excluding model transmission and updates. Each historical-task gradient correction requires
+O(dr)operations per local step. Thus, communication and reconstruction costs scale linearly with
+dandKfor fixedr, while DSHA maintains a fixed-size curvature representation per task regardless
+of the number of participating clients.
+32

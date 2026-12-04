@@ -1,0 +1,1348 @@
+[PDF page 1]
+JS2: Joint Scheduling and Speculative Decoding
+for Efficient Agentic LLM Inference
+Zijian Wen1, Liangkun Chen1, Jiamin Cao2, Ennan Zhai2, Songjun Huang1, Xu Chen1, Xiaoxi Zhang1
+1Sun Yat-sen University 2Alibaba Group
+Abstract
+LLM-poweredagentsexecutetasksthroughinterdependentLLMcallsinterleavedwithtoolexecutions,makingend-to-endJob
+Completion Time (JCT) a central serving objective. Our measurements reveal that the dominant LLM inference bottleneck shifts
+fromdecodinglatencyatlowconcurrencytoqueueingdelayathighconcurrency. SpeculativeDecoding(SD)acceleratesdecoding
+butmaydegradeperformanceunderheavyload. Dynamicarrivalsandintermittenttoolexecutionscausebatch-sizefluctuationsin
+online agent serving. Existing Adaptive Speculative Decoding (ASD) approaches rely on reactive feedback, incur overhead when
+speculation is disabled, and offer limited upper-layer control. Agent-level scheduling mitigates queueing delays but overlooks the
+load-dependenteffectivenessofSD.OurkeyinsightisthatprioritizingtaskswithfewerremainingLLMrequestsreducesqueueing
+delays and shortens high-batch periods, creating additional SD opportunities. We presentJS2, a bottleneck-aware LLM serving
+systemthatjointlyoptimizesSDandagent-levelscheduling.JS 2 enablesexternallycontrollable,iteration-levelswitchingbetween
+nativeSDandnon-SDpathsusingseparateCUDAGraphs,minimizingdisabled-SDoverheadwhilepreservingASDcompatibility.
+Itestimatesremainingstepsusingexplicitplans,prompt-derivedexecutionstates,andhierarchicalmatchingofhistoricaltrajectories.
+JS2 coordinates remaining-step-aware scheduling with load-adaptive SD selection based on offline profiling and near-future load
+estimation. We implementJS2 on vLLM and SGLang and evaluate it across three LLMs, four workloads, three workflows, two
+GPU platforms, and two real-world serving traces.JS2 achieves up to a 2.10×speedup in average JCT over the best baselines,
+while maintaining comparable tail latency and throughput. Our code is available athttps://github.com/Wenz0101/JS2.
+1 Introduction
+Large language models (LLMs) have evolved from chatbots
+into autonomous agents capable of solving complex tasks,
+such as programming [1], web search [2], and environment
+interaction [3]. Unlike conventional LLM requests, represen-
+tativeagenticworkflows[4–6]involvemultipleinterdependent
+LLM calls interleaved with tool executions. Consequently,
+users care about the end-to-end Job Completion Time (JCT)
+of the entire agent task rather than the latency of individual
+LLMrequests,posingsignificantchallengesforexistingLLM
+serving systems. LLM inference accounts for the majority
+of end-to-end agent latency (see Appendix A). Our mea-
+surements (Figure 3a) reveal that the dominant performance
+bottleneckshiftsfromdecodinglatencyatlowconcurrencyto
+queueing delay at high concurrency.
+Speculative Decoding (SD) accelerates LLM inference by
+generatingcandidatetokenswithalightweightdraftingmech-
+anismandverifyingtheminparallelusingthetargetmodel[7–
+9]. Agent workloads provide additional opportunities for SD
+duetotheirrepetitiveandstructuredgenerationpatterns,such
+as recurring intermediate outputs, tool calls, and schema-
+constrained responses [10–12]. However, SD speedup de-
+creases as the running batch size increases, potentially de-
+gradingperformanceunderhighload[13–15]. Thislimitation
+is particularly important in online agent serving, where dy-
+namic request arrivals and intermittent tool executions cause
+substantial fluctuations in running batch size.
+ExistingAdaptiveSpeculativeDecoding(ASD)approaches
+dynamicallyadjustspeculationbasedonruntimesignalssuch
+as batch size and token acceptance rate [15–17]. However,
+engine-level ASD implementations typically rely on reac-
+tive runtime feedback and retain substantial overhead even
+when speculation is disabled, limiting adaptation flexibility
+andinferenceefficiency. Morefundamentally,ASDpassively
+adapts to serving load without directly addressing the domi-
+nant queueing bottleneck under high concurrency.
+Meanwhile, existing LLM schedulers prioritize individual
+requests[18–20],whileagent-awareservingsystemsoptimize
+taskschedulingandresourcemanagement[21,22]. Although
+scheduling can mitigate queueing delays, it does not directly
+accelerate decoding or explicitly exploit the load-dependent
+effectiveness of SD. Our key insight is that prioritizing agent
+tasks with fewer remaining LLM requests can shorten high-
+batch periods, allowing the system to enter the SD-beneficial
+range earlier (Figure 3b). Therefore, scheduling not only
+reduces queueing delays but also creates additional opportu-
+nities for SD acceleration. This motivates jointly optimizing
+agentschedulingandSDratherthantreatingthemasindepen-
+dent techniques.
+Tothisend,weproposeJS 2,abottleneck-awareLLMserv-
+ing system that jointly optimizes SD and agent-level schedul-
+ing. As illustrated in Figure 1,JS2 comprises four compo-
+nents.Agent Tasksrepresent multi-step agent executions
+across diverse workloads and workflows.Task Schedul-
+ingestimates remaining agent steps using execution history
+and prompt-derived states and prioritizes shorter tasks. The
+Adaptive SD Controllercombines offline profiling with on-
+1
+arXiv:2611.38629v1  [cs.AI]  28 Nov 2026
+[PDF page 2]
+Feature Extraction
+Workload, Workflow
+Current step
+Prompt keywords
+History-based Estimator
+Record running history
+Predicted remaining steps
+Priority Scheduler
+Shortest remaining steps first
+Figure 1.System overview ofJS2, combining remaining-step-aware agent scheduling with load-adaptive SD switching.
+line serving load estimation to adaptively select SD. TheIn-
+ferenceEnginesupportsexternallycontrolled,iteration-level
+switching between native SD and non-SD execution paths
+while remaining compatible with existing ASD policies. To-
+gether, these components address shifting performance bot-
+tlenecks and exploit the synergy between scheduling and SD.
+Our main contributions are summarized as follows:
+Externally Controllable SD Switching.We design an
+iteration-levelswitchinginterfacethatenablesexternalcontrol
+over native SD and non-SD execution paths while remaining
+compatiblewithexistingASDpolicies. Thisreducesnon-SD
+overhead from 4.9%-34.9% to only 0.6%-3.7%.
+Lightweight Agent Remaining-Step Prediction.We de-
+velopaunifiedhistory-basedestimatorthatpredictsremaining
+agentstepsusingprompt-derivedexecutionstatesandhistori-
+calpatterns,achieving84.1%pairwiseorderingaccuracyand
+82.2% top-10% recall across diverse agent workloads.
+Joint Agent Scheduling and SD Optimization.We co-
+ordinate remaining-step-aware agent scheduling with load-
+adaptive SD selection. By prioritizing tasks with fewer fu-
+tureLLMrequests,JS 2 mitigatesqueueingdelaysandcreates
+additional SD acceleration opportunities, jointly addressing
+queueing and decoding bottlenecks.
+Extensive evaluations across three LLMs, four agent work-
+loads, three workflows, two GPU platforms, and two real-
+world online serving traces demonstrate thatJS2 achieves up
+toa2.10×speedupinaverageJCTunderresource-constrained
+settings.
+2 Background and Motivation
+2.1 Adaptive Speculative Decoding
+Speculative Decoding (SD) accelerates autoregressive LLM
+inference by generating candidate tokens with a lightweight
+draft model and verifying them in parallel using the target
+model. However, its effectiveness depends on both token ac-
+ceptance rate and serving load. As batch size increases, the
+speedup of SD decreases and may eventually turn into per-
+formance degradation [13]. Appendix B provides detailed
+measurements across hardware platforms, model configura-
+tions, and draft lengths.
+To address this limitation, existing Adaptive Speculative
+Decoding (ASD) approaches mainly explore two directions.
+One direction adjusts drafting parameters, particularly draft
+length, based on runtime signals such as token acceptance
+rate, batch size, system load, and SLOs [15–17, 23–25]. An-
+other direction optimizes verification by dynamically allocat-
+ingorpruningverificationworkloadsacrossrequests[26–29].
+Similar adaptation mechanisms are implemented in vLLM’s
+Dynamic SD [30] and SGLang’s Adaptive SD [31].
+However,existingengine-levelASDimplementationshave
+two limitations. First, their adaptation logic is tightly cou-
+pled with the inference engine and typically configured at
+startup, limiting the flexibility of upper-layer control. More-
+over, switching decisions primarily rely on reactive runtime
+feedback, such as current running batch size and historical
+token acceptance rate. Such feedback-driven adaptation has
+limited foresight and may lag behind rapidly changing serv-
+ing conditions, particularly in agent workloads with dynamic
+arrivals and intermittent tool executions. Without an external
+control interface, upper-layer schedulers cannot proactively
+adjust SD based on workload information and scheduling de-
+cisions. Second, existing implementations are confined to
+Table 1.Execution path support and overhead relative to native
+non-SD execution across adaptive SD approaches.
+Approach non-SD Path SD Path Overhead
+vLLM-DSD×✓13.7%-34.9%
+SGLang-ASD×✓4.9%-13.2%
+JS2 ✓ ✓0.6%-3.7%
+2
+[PDF page 3]
+the SD execution path rather than supporting direct switch-
+ing between native SD and non-SD paths. Even when the
+draft length is reduced to zero, SD-specific execution logic
+still remains, as evidenced by the detailed token consistency
+analysis in Appendix C, introducing non-negligible overhead
+compared with native non-SD execution.
+As shown in Table 1, vLLM-DSD and SGLang-ASD in-
+cur13.7%-34.9%and4.9%-13.2%non-SDoverhead,respec-
+tively,comparedtoonly0.6%-3.7%forJS 2. Theselimitations
+motivate an externally controllable, low-overhead switching
+mechanism between native SD and non-SD execution paths.
+2.2 Agent Task Execution Prediction
+Althoughagenttasksexhibitdynamicexecutionpatterns,their
+future execution demands are not entirely unpredictable. Re-
+centstudieshaveexploitedworkflowcharacteristics,historical
+execution patterns, and runtime information to predict future
+computational demands for efficient agent serving [32–34].
+These studies suggest that agent execution patterns provide
+useful information for anticipating future resource demands.
+Inspiredbytheseobservations,weinvestigatethepredictabil-
+ityofagentexecutionsteps,whichdirectlyreflectfutureLLM
+request demands.
+Toinvestigatethepredictabilityofagentexecutionsteps,we
+measurethedistributionsoftotalexecutionstepsacrossdiffer-
+ent workflows and workloads. As shown in the first two rows
+ofFigure2,stepdistributionsdiffersubstantiallyacrosswork-
+loads under the same workflow, as well as across workflows
+under the same workload. In contrast, the last row shows that
+threedifferentsubsetsunderthesameworkflow–workloadset-
+ting exhibit similar distributions. These observations suggest
+that agent execution steps are strongly associated with work-
+flow and workload and exhibit statistical regularities within
+the same setting. This motivates constructing workflow- and
+workload-specificstepdistributionsfromhistoricalexecution
+records to estimate the execution steps of future agent tasks.
+Beyond historical execution patterns, the remaining steps
+5 7 9 11 13 15 17
+0%
+20%
+40%
+60%Percentage
+AgentFlow, Web Search
+2 3 4 5 6 7 8 9 10
+ReAct, Bash Task
+2 3 4 5 6 7 8 9 10
+ReAct, SQL Task
+5 7 9 11 13 15 17
+0%
+20%
+40%
+60%Percentage
+AgentFlow, Coding
+2 4 6 8 10 12 14 16
+Plan-and-Solve, Bash Task
+4 5 6 7 8 9 10 11
+Plan-and-Solve, SQL Task
+2 3 4 5 6 7 8 9 10
+Number of Steps
+0%
+20%
+40%
+60%Percentage
+ReAct, Bash Task, Subset-1
+2 3 4 5 6 7 8 9 10
+Number of Steps
+ReAct, Bash Task, Subset-2
+2 3 4 5 6 7 8 9 10
+Number of Steps
+ReAct, Bash Task, Subset-3
+Figure 2.Step distributions across workflows and workloads.
+16 32 64 128
+Concurrency level
+0
+50
+100Time Ratio (%)
+Queue Prefill Decode
+(a)LLMbottleneckanalysisin
+agent tasks.
+0 20 40 60 80
+Time (seconds)
+0
+20
+40
+60
+80
+100
+120
+Batch Size
+Origin SRTF SD Threshold
+(b) Running batch size under different
+scheduling policies.
+Figure 3.Performance bottlenecks and scheduling opportunities in
+agentic LLM serving.
+of an agent task also depend on its current execution state.
+Intuitively, a failed execution step often requires additional
+retries or corrective actions compared with a successful one,
+resulting in more remaining steps. Such execution states are
+typically reflected in the agent’s interaction context through
+signals such as errors, retries, completion, and termination.
+Thismotivatesincorporatingprompt-derivedexecutionstates
+intohistoricalstepestimationtorefineremaining-steppredic-
+tions at runtime.
+2.3 Agentic LLM Serving
+LLM agents execute tasks through interdependent LLM calls
+interleavedwithtoolexecutions,makingend-to-endJobCom-
+pletion Time (JCT) a primary performance metric. Existing
+LLMschedulersimproveservingefficiencythroughpredicted
+output lengths or relative length rankings [18, 35], online re-
+maining length estimation [19], preemptive scheduling [20],
+and estimated future resource demands [36, 37]. However,
+these methods primarily operate at the granularity of individ-
+ual LLM requests, without explicitly considering subsequent
+agent steps. Prioritizing individual LLM requests does not
+necessarily align with minimizing the end-to-end JCT of en-
+tire agent tasks.
+Recent agent-aware serving systems further exploit appli-
+cation dependencies [38], attained service [21], historical ex-
+ecution states and predicted future stages [39], program-level
+executionandresourcestates[22],andworkflowstructureand
+cacheinformation[40]. Theseapproachesimproveagentserv-
+ing efficiency by incorporating upper-layer execution infor-
+mation into scheduling decisions. However, their scheduling
+policies do not explicitly account for the batch-size sensitiv-
+ity of SD. Moreover, while scheduling can mitigate queueing
+delays, it does not directly accelerate token generation, lim-
+iting its effectiveness when decoding becomes the dominant
+bottleneck.
+AsshowninFigure3a,thedominantbottleneckshiftsfrom
+decoding to queueing as concurrency increases. This moti-
+vates using SD to accelerate decoding under low load and
+scheduling to reduce queueing delays under high load. How-
+ever, independently applying these techniques overlooks the
+impact of scheduling decisions on the effectiveness of SD.
+As shown in Figure 3b, intermittent tool executions cause
+3
+[PDF page 4]
+sawtooth-like fluctuations in running batch size. Prioritizing
+shorteragenttasks,asillustratedbyShortestRemainingTime
+First (SRTF) scheduling, completes them earlier and short-
+ens subsequent high-batch periods. This allows the running
+batch size to fall sooner into the SD-beneficial range (below
+the SD Threshold), creating additional acceleration opportu-
+nities. Therefore, agent-level scheduling not only mitigates
+queueing delays but also creates favorable conditions for SD,
+whichcanfurtheracceleratethedecodingofremainingtasks.
+These observations motivate jointly optimizing SD switch-
+ing and agent-level scheduling rather than treating them as
+independent techniques.
+However,predictingexactremainingexecutiontimeisdiffi-
+cultduetovariableLLMgenerationandtoolexecutioncosts.
+Instead,remainingagentstepsprovidealightweightproxyfor
+future LLM requests, which directly influence serving load.
+Leveraging the statistical regularities and execution-state in-
+formation discussed in subsection 2.2, remaining-step-aware
+schedulingcanapproximatetheprioritizationofshorteragent
+tasks without requiring precise execution-time prediction.
+2.4 Design Challenges
+The above observations motivate jointly optimizing agent-
+level scheduling and SD to address shifting performance bot-
+tlenecks and exploit their synergy. Realizing this joint opti-
+mization raises three key challenges:
+1.Flexible and Low-Overhead SD Switching.How can
+upper-layer policies control SD at runtime while minimiz-
+ing switching and disabled-SD overhead?
+2.Lightweight Agent Remaining-Step Prediction.How
+can we estimate an agent task’s remaining steps across di-
+verse workflows and workloads using historical execution
+records and lightweight runtime information?
+3.Bottleneck-Aware Joint Optimization.How can agent-
+levelschedulingandSDselectionbecoordinatedtoaddress
+shiftingbottlenecksandmaximizetheircombinedbenefits?
+3 Method
+To address the three challenges,JS 2 integrates three key
+components. First, externally controllable SD switching en-
+ableslow-overheadtransitionsbetweennativeSDandnon-SD
+paths. Second,alightweighthistory-basedpredictorestimates
+remaining agent steps to guide scheduling. Finally,JS2 coor-
+dinates remaining-step-aware scheduling with load-adaptive
+SD selection, reducing high-load queueing delays while cre-
+ating more SD opportunities under low load.
+3.1 Externally Controllable SD Switching
+To address the limitations of existing ASD approaches dis-
+cussedinsubsection2.1,JS 2decouplesSDswitchingpolicies
+from inference engine execution and enables iteration-level
+switching between native SD and non-SD paths, reducing
+non-SD overhead as shown in Table 1. As illustrated in Fig-
+ure 4, this design consists of three components:
+External Control Interface.JS2 exposes a control interface
+that receives SD switching requests and forwards them to the
+scheduler to update the target execution path. This design
+allows upper-layer switching policies to be customized or re-
+placed without modifying the inference engine.
+Iteration-Level State Transition.Serving conditions can
+change while a continuous batch remains active, so coarse-
+grained reconfiguration may delay a needed switch.JS 2
+therefore applies path changes at inference-iteration bound-
+aries, allowing controller decisions to take effect at the next
+iteration without disrupting the current one. The scheduler
+tracks the current and target paths, applying the requested
+transition at the next iteration.
+Path-Specific Worker Execution.JS 2 prepares separate
+CUDA Graphs for native SD and non-SD paths during ini-
+tialization, and the worker executes the corresponding path
+in each iteration. Within the SD path, ASD policies can still
+dynamicallyadjustspeculativedecodingconfigurations, such
+as draft length. Thus,JS 2 is orthogonal to and compatible
+with existing ASD policies that operate within the SD path.
+3.2 Agent Remaining-Step Prediction
+Predictingagentremainingtimeischallengingduetovariable
+LLM and tool execution costs under dynamic system condi-
+tions. Instead, we estimate remaining steps as a proxy for
+futureLLMrequests,eachofwhichcontributestotheserving
+load regardless of its execution time. Prioritizing tasks with
+fewerremainingstepsthushelpsreducefuturebatchsizesand
+creates more opportunities for SD acceleration. To this end,
+JS2 develops a unified history-based estimator that combines
+historical execution patterns with runtime state information.
+Request-Level Information Extraction.As illustrated
+in Figure 5,JS2 extracts three types of information for each
+agent task. First, the agent application provides its workflow
+𝑓, workload𝑤, and current execution step𝑘as metadata.
+Second,JS 2 incrementally parses only the interaction content
+added since the previous LLM request, avoiding interference
+fromhistoricalprompts. Alightweightkeyword-basedparser
+identifies four categories of signals:error, retry, completion,
+and termination, which are encoded into a four-dimensional
+binary state vector𝑠 𝑘 =(𝑒 𝑘,𝑟𝑘,𝑐𝑘,𝑡𝑘). Each dimension
+independently indicates the presence of its signal, allowing
+multiple signals to coexist. The previous state𝑠𝑘−1 is re-
+tainedtocapturerecentexecutiontransitions. Third,whenan
+explicit execution plan is available,JS2 extracts and retains
+its planned step count𝑃; otherwise,𝑃is marked as unavail-
+able. Together,thesefeaturesformaunifiedexecutioncontext
+𝑥𝑘𝑗 =(𝑤, 𝑓,𝑘,𝑠 𝑘−1,𝑠𝑘,𝑃)for task𝑗at step𝑘.
+Offline History Profiling.JS 2 collects the execution steps
+and per-step execution contexts of completed agent tasks.
+Theserecordsareorganizedbyworkflow,workload,execution
+progress,andexecutionstatestosupportstatisticalestimation.
+4
+[PDF page 5]
+Figure 4.Illustration of iteration-level SD switching inJS2. At iteration𝑗, heavy load triggers a switch to the non-SD path, effective at
+iteration𝑗+1. As the batch size decreases, the controller switches back to the SD path at iteration𝑗+101, while preserving compatibility
+with existing ASD policies.
+Unified Remaining-Step Estimation.When a plan is avail-
+able,JS 2 directly uses𝑃−𝑘as the remaining-step estimate.
+Otherwise, it estimates remaining steps for each agent task𝑗
+from historical tasks with similar execution contexts:
+Φ𝑗 = 1|H(𝑥 𝑘𝑗)| ∑︁𝑖∈H(𝑥 𝑘𝑗)(𝑁𝑖−𝑘),(1)
+whereΦ 𝑗 denotesthepredictednumberofremainingstepsof
+task𝑗,𝑁 𝑖 is the total number of steps in historical task𝑖, and
+H(𝑥 𝑘𝑗)contains matching historical tasks. Historical records
+arematchedhierarchically,firstusing(𝑤, 𝑓,𝑘,𝑠 𝑘−1,𝑠𝑘),then
+falling back to(𝑤, 𝑓,𝑘,𝑠 𝑘)and(𝑤, 𝑓,𝑘)until a nonempty
+matching set is found.
+3.3 Load-Adaptive Agent Scheduling and SD
+Selection
+Optimization Objective.An agent task𝑅𝑖 =⟨𝑆 1𝑖,...,𝑆 𝐾𝑖𝑖 ⟩
+consists of𝐾𝑖 dependent steps, each involving an LLM call
+Figure 5.Illustration of request-level information extraction inJS2.
+Task metadata, incremental execution states, and optional planning
+information form a unified execution context.
+followedbyanoptionaltoolexecution. Underajointschedul-
+ing and SD selection policy𝜋, its end-to-end JCT is
+JCT𝜋(𝑅𝑖)=
+𝐾𝑖∑︁
+𝑘=1
+
+𝑇 Queue𝜋 (𝑆𝑘𝑖)+𝑇 LLM𝜋 (𝑆𝑘𝑖)
++
+𝐾𝑖−1∑︁
+𝑘=1
+𝑇 Tool(𝑆𝑘𝑖),
+(2)
+where𝑇 Queue,𝑇 LLM, and𝑇 Tool denote queueing, LLM infer-
+ence, and tool execution times, respectively. Given a set of
+agent tasksR, our objective is to minimize average JCT:
+𝜋∗=arg min
+𝜋∈Π
+1
+|R|
+∑︁
+𝑅𝑖∈R
+JCT𝜋(𝑅𝑖),(3)
+whereΠdenotes policies satisfying step dependencies and
+capacity constraints. This optimization is challenging due
+to inter-step dependencies and resource contention; a related
+agentschedulingproblemhasbeenshowntobeNP-hard[39].
+Therefore,JS 2 adopts heuristics that jointly prioritize agent
+tasks and adapt SD execution paths to serving load.
+OfflineSDSpeedupProfiling.Foreachmodelandhardware
+configuration,JS 2 profiles SD speedup across different batch
+sizesbeforeenginestartup. Thebreak-evenload𝐵 ∗ isdefined
+as the largest batch size at which SD achieves a speedup of
+at least 1. SD is beneficial below𝐵∗, while its overhead may
+degrade performance above this threshold.
+Future-Load Estimation.Since SD switching takes effect
+at the next inference iteration, the current running batch size
+alone may not reflect the future serving load.JS2 therefore
+considers both the current running batch size𝐵 running and
+the number of agent requests scheduled to resume from the
+router-proxy𝐵 resume:
+ˆ𝐵=𝐵 running+𝐵 resume.(4)
+Load-Adaptive SD Selection.JS 2 compares the estimated
+load ˆ𝐵withtheprofiledthreshold𝐵 ∗andselectstheexecution
+5
+[PDF page 6]
+Figure 6.Illustrative scheduling comparison.JS 2 achieves the
+lowest average JCT by increasing opportunities for SD acceleration.
+Green segments indicate SD-eligible intervals.
+path through the external control interface:
+Path=
+(
+SD, ˆ𝐵≤𝐵 ∗,
+Non-SD, ˆ𝐵> 𝐵∗. (5)
+This enables SD acceleration under low load while avoiding
+its overhead under high load.
+AgentTaskScheduling.Whenagenttasksaccumulateinthe
+router-proxyqueueunderhighload,JS 2 prioritizestaskswith
+fewer predicted remaining steps:
+𝑗∗=arg min
+𝑗∈Q
+Φ𝑗,(6)
+whereQdenotes the queued tasks andΦ𝑗 is estimated by the
+predictor (see Equation 1). By completing tasks with fewer
+LLM requests earlier, this strategy helps shorten high-batch
+periods and creates more opportunities for SD acceleration.
+AsshowninFigure6,LLM-levelSRTFprioritizesindivid-
+ualrequests,whileThunderAgentfavorsconcurrency. Incon-
+trast,JS 2prioritizestaskswithfewerremainingsteps,shorten-
+ing high-batch periods and increasing SD-eligible execution
+from 1.0–1.5s to 4.5s. Despite comparable JCT without
+SD,JS 2 achieves the lowest average JCT (11.88s) with SD.
+AlthoughJS 2 has a longer makespan in this finite example,
+continuous online arrivals and SD acceleration help mitigate
+taildelays. Ourexperimentsconfirmcomparableorlowertail
+latency (see Figure 8).
+4 Experiments
+4.1 Experimental Setup
+Hardware and Models.We evaluateJS 2 on two 4-GPU
+servers: NVIDIA RTX 4090 (24GB, PCIe 4.0) with an Intel
+Xeon Gold 6338N CPU, and NVIDIA A100-SXM4 (80GB,
+NVLink 3.0) with an Intel Xeon Platinum 8369B CPU, both
+with 128 CPU cores. We use Qwen3-14B, Qwen3-32B [41],
+andLlama-3.3-70B-Instruct[42]. Detailedhardwareresource
+configurations are provided in Appendix E.
+Agent Workloads.We evaluate three workflows: ReAct [4],
+Plan-and-Solve [5], and AgentFlow [6], across four datasets:
+MBPP [1], 2WikiMultihopQA [43], NL2Bash [44], and Spi-
+der [45], covering coding, web search, Bash, and SQL tasks.
+Detailed workload statistics are provided in Appendix E.
+Online Traces.We use request arrival timestamps from
+two real-world traces: Qwen-Bailian [46] and Microsoft
+Azure [47]. Qwen-Bailian exhibits smoother load variation,
+whereas Azure shows more pronounced fluctuations (see de-
+tails in Appendix D).
+Baselines.WecompareJS 2againstThunderAgentwithnative
+non-SD,fixedSD,vLLMDynamicSD,andSGLangAdaptive
+SD configurations.
+Implementation.We implementJS 2 by extending vLLM
+and SGLang with the runtime SD-switching interface (sub-
+section 3.1) and ThunderAgent’s scheduler with remaining-
+step-aware scheduling (subsection 3.3).
+Metrics.We evaluate average JCT, P95 JCT, and system
+throughput, with average JCT as the primary metric for end-
+to-end agent latency.
+4.2 End-to-End Performance
+Figure 7 compares the average JCT ofJS2 and four baselines
+across seven configurations. All speedups in this subsection
+are relative to the best baseline in each configuration.
+Different Request Traces.Under Azure’s fluctuating load,
+JS2 adaptively switches between SD and non-SD paths,
+achieving1.18–1.64×speedup across configurations. Under
+Qwen-Bailian’s sustained high load, SD offers fewer benefits
+and may increase JCT, making agent scheduling more criti-
+cal. Inthissetting,JS 2 achieves1.88×and2.10×speedupson
+Qwen3-14B and Qwen3-32B, respectively. Prioritizing tasks
+with fewer remaining steps also reduces subsequent batch
+sizes, creating more SD opportunities.
+Different Models and Hardware Platforms.On RTX 4090
+GPUs, we deploy Qwen3-14B and Qwen3-32B with TP=2
+andTP=4,respectively,representingresource-constrainedset-
+tings with limited KV-cache capacity, concurrency, compute
+power,andinter-GPUbandwidth. OnA100GPUs,wedeploy
+Qwen3-14B, Qwen3-32B, and Llama-3.3-70B-Instruct with
+TP=1, TP=2, and TP=4, respectively, representing resource-
+abundant settings with larger KV-cache capacity, higher con-
+currency, stronger compute capability, and NVLink intercon-
+nects. Detailed workload statistics and resource profiling re-
+sults are provided in Appendix E.
+•Underresource-constrainedsettings,limitedcomputecapa-
+bility and memory resources introduce two challenges that
+JS2 addresses through its SD switching and completion-
+aware scheduling.JS2 achieves1.31–2.10×speedup.
+–Thesystembecomescompute-boundatsmallbatchsizes,
+resulting in a low break-even point𝐵∗ beyond which SD
+no longer provides acceleration. Consequently, non-SD
+(see ThunderAgent in Figure 7) is preferred for a large
+fraction of execution. Existing dynamic SD baselines
+retain SD-related overhead and can perform worse than
+6
+[PDF page 7]
+0
+200
+400Average JCT (s)
+1.64×
+(a) Qwen3-14B, Azure
+4090 (24GB), TP=2
+0
+200
+400
+1.88×
+(b) Qwen3-14B, QwenBailian
+4090 (24GB), TP=2
+0
+500
+1000
+1500
+1.31×
+(c) Qwen3-32B, Azure
+4090 (24GB), TP=4
+0
+500
+1000
+1500
+2.10×
+(d) Qwen3-32B, QwenBailian
+4090 (24GB), TP=4
+0
+50
+100Average JCT (s)
+1.27×
+(e) Qwen3-14B, Azure, A100 (80GB), TP=1
+0
+50
+100
+1.25×
+(f) Qwen3-32B, Azure, A100 (80GB), TP=2
+0
+25
+50
+75
+1.18×
+(g) Llama-3.3-70B-Instruct, Azure, A100 (80GB), TP=4
+ThunderAgent ThunderAgent + SD ThunderAgent + vLLM DSD ThunderAgent + SGLang ASD JS2
+Figure 7.Average end-to-end JCT across different serving configurations.
+purenon-SD.Incontrast,JS 2 performsaruntimeswitch
+and incurs lower overhead in non-SD mode, reducing
+inference overhead and average JCT.
+–LimitedKV-cachecapacityconstrainstherunnablebatch
+size and causes more requests to remain queued. Thun-
+derAgent optimizes spatial utilization by admitting as
+many requests as possible within the memory to max-
+imize throughput, whereasJS 2 considers the temporal
+dimensionbyprioritizingjobswithshorterpredictedre-
+maining steps. This allowsJS2 to complete jobs earlier
+and reduce average JCT.
+•Under the resource-abundant setting, abundant KV-cache
+capacity reduces queueing, while its stronger compute ca-
+pability increases the break-even load𝐵∗ (defined in sub-
+section3.3),allowingSDtoremainbeneficialunderhigher
+serving loads. Consequently, there is less room for both
+scheduling and SD switching optimizations. Neverthe-
+less,JS 2 achievesthelowestaverageJCT,with1.18–1.27×
+speedup,demonstratingitseffectivenessevenwhentheop-
+timization headroom is limited.
+0
+100
+200P95 JCT (s)
+210.0
+171.2 159.3
+Qwen3-14B
+A100(80G)-TP1
+215.2
+185.7 177.6
+Qwen3-32B
+A100(80G)-TP2
+206.1
+187.0 176.2
+Llama-3.3-70B
+A100(80G)-TP4
+0
+2
+Throughput
+(job/s)
+2.79 2.78 2.80 2.68 2.75 2.78 2.79 2.75 2.76
+ThunderAgent+vLLM DSD ThunderAgent+SGLang ASD JS2
+Figure 8.P95 JCT and throughput on A100 GPUs.
+4.3 Tail Latency and Throughput
+WhileJS 2reducesaverageJCTthroughremaining-step-aware
+scheduling, prioritizing shorter tasks may delay longer ones,
+potentially increasing tail latency. However, under contin-
+uous online workloads, earlier completion of shorter tasks
+creates additional SD opportunities, which can also acceler-
+ate the decoding of long-running tasks and compensate for
+their additional queueing delays. To evaluate this trade-off,
+we measure P95 JCT and system throughput across different
+models and tensor-parallel configurations. As shown in Fig-
+ure 8,JS 2 achieves comparable or lower P95 JCT than the
+baselines, indicatingthatitsschedulingpolicydoesnotintro-
+duce additional tail-latency degradation. Moreover, although
+JS2 prioritizes average JCT rather than maximizing through-
+put, it maintains comparable throughput across all evaluated
+configurations. This suggests that prioritizing tasks based on
+remaining steps can improve completion efficiency without
+compromising overall resource utilization.
+4.4 Ablation Study
+We conduct an ablation study on the A100 platform using
+Qwen3-14B with TP=1 to evaluate the effectiveness of each
+component inJS2, following the setup of Figure 7(e).
+Remaining-Step Prediction Accuracy.Since our scheduler
+relies on queue ranking, we evaluate the predictor in subsec-
+tion 3.2 using Pair Accuracy and Top-10% Recall, measuring
+pairwiseorderingaccuracyandrecallofthetrueshortest10%
+of tasks, respectively. As shown in Table 2, Plan-and-Solve
+achieves100%accuracyandrecallbyleveragingexplicitplan-
+ning information. In contrast, AgentFlow and ReAct exhibit
+moredynamicexecutionpatterns,makingremaining-steppre-
+dictionmorechallenging,althoughhistoricalexecutionstates
+still provide useful signals. The Mixed setting jointly eval-
+uates tasks from all three workflows. Overall,JS2 achieves
+84.1% Pair Accuracyand82.2% Top-10% Recall, provid-
+ing reliable signals for scheduling.
+Impact of Adaptive SD Mechanisms.We first compare
+differentimplementationsofadaptiveSD.ReplacingAdaptive
+7
+[PDF page 8]
+Table 2.Remaining-step prediction performance.
+Plan-and-Solve AgentFlow ReAct Mixed
+#Items 2167 3504 1611 7282
+Pair Accuracy 1.000 0.748 0.756 0.841
+Top-10% Recall 1.000 0.630 0.673 0.822
+SD withJS2’s SD switching reduces average JCT from 72.0s
+to 64.6s (Figure 9, 2 vs 3). This improvement mainly comes
+fromJS 2’sloweroverheadinnon-SDmode,whilepreserving
+comparable performance in SD mode.
+Impact of Scheduling.We next evaluate the impact ofJS2’s
+completion-aware scheduling. Compared with ThunderA-
+gent (Figure 9, 1), adding theJS2 scheduler (Figure 9, 4)
+reducesaverageJCTfrom82.5sto55.1s,correspondingtoa
+1.50×speedup. Compared with using onlyJS2’s SD switch-
+ing mechanism (Figure 9, 3), further incorporatingJS 2’s
+scheduler (Figure 9, 5) reduces average JCT from 64.6s to
+44.5s, corresponding to a1.45×speedup. This improvement
+demonstrates that remaining-step-aware scheduling provides
+complementary benefits, especially under high serving load
+where queueing becomes a major bottleneck, by prioritizing
+jobs with shorter predicted remaining steps to complete them
+earlier and reduce queueing delay.
+Gap to Oracle.Finally, we compareJS 2 with an oracle
+configuration that uses oracle remaining-step information for
+scheduling. The oracle configuration achieves an average
+JCT of 43.0s, compared with 44.5s forJS 2, leaving only
+a3.5%gap (Figure 9, 5 vs 6). This small gap indicates
+that the predicted remaining steps are sufficient to achieve
+performanceclosetoschedulingwithground-truthremaining
+steps. Appendix F further demonstrates that the prediction
+and scheduling overheads are negligible.
+5 Conclusion
+In this work, we presentJS2, a bottleneck-aware serving sys-
+tem that jointly optimizes speculative decoding (SD) and
+agent-level scheduling to minimize end-to-end job comple-
+tion time (JCT).JS 2 enables low-overhead, iteration-level
+switching between native SD and Non-SD execution paths
+and employs lightweight remaining-step prediction to guide
+agent scheduling. By prioritizing tasks with fewer predicted
+remaining steps,JS 2 reduces queueing delays and shortens
+high-batch periods, creating more opportunities for SD ac-
+celeration. Together with load-adaptive SD selection, these
+mechanisms address shifting performance bottlenecks under
+dynamic serving loads. Extensive evaluations across three
+LLMs,twoGPUplatforms,fouragentworkloads,threework-
+flows, and two real-world serving traces demonstrate thatJS2
+achieves 1.18×–2.10×speedups in average JCT over the best
+baselines, while maintaining comparable or lower P95 JCT
+and comparable throughput.
+82.5
+72.0
+64.6
+55.1
+44.5
+43.0
+1. ThunderAgent
+2. 1 + Adaptive SD
+3. 1 + JS2 [SD Switching]
+4. 1 -> JS2 [Scheduler]
+5. JS2
+6. JS2 (Oracle)
+Baseline
+↓12.7%
+↓21.6%
+↓33.2%
+↓46.0%
+3.5% gap
+         Method Average JCT(s)↓ Gain
+Figure 9.Ablation study ofJS2.
+6 Limitations and Future Work
+Compatibility with More SD Methods.The current imple-
+mentationofJS 2supportsiteration-levelswitchingforexisting
+SD methods in vLLM and SGLang. However, emerging SD
+methods,suchasDFlash[48]andDSpark[29],introducedif-
+ferent drafting and verification mechanisms. Extending our
+switching mechanism to accommodate these methods is an
+important direction for future work, enabling broader com-
+patibility and potentially greater acceleration benefits.
+Generalization of Agent Execution Prediction.Our
+remaining-step estimator relies on historical execution
+records, requiring sufficient data accumulation for new work-
+flows and workloads. Moreover, the current prediction
+and scheduling mechanisms primarily target sequential agent
+tasks, where LLM requests follow a serial execution pattern.
+Future work will explore prediction with limited historical
+data and extend our approach to parallel agent workflows
+by incorporating task dependencies, execution graphs, and
+critical-path information.
+More Comprehensive SD Selection.The current SD se-
+lection policy primarily relies on near-future serving load,
+estimated from the running batch size and the number of re-
+quests scheduled to resume. However, the effectiveness of
+SD also depends on workload characteristics, token accep-
+tance rates, and drafting and verification costs. Future work
+willincorporateadditionalsignals,suchastask-specifictoken
+acceptance rates and expected SD speedups, to enable more
+fine-grained and accurate switching decisions under dynamic
+serving conditions.
+8
+[PDF page 9]
+References
+[1] J. Austin, A. Odena, M. Nye, M. Bosma, H. Michalewski,
+D. Dohan, E. Jiang, C. Cai, M. Terry, Q. Leet al., “Pro-
+gram synthesis with large language models,”arXiv preprint
+arXiv:2108.07732, 2021.
+[2] R. Nakano, J. Hilton, S. Balaji, J. Wu, L. Ouyang, C. Kim,
+C. Hesse, S. Jain, V. Kosaraju, W. Saunderset al., “Webgpt:
+Browser-assisted question-answering with human feedback,”
+arXiv preprint arXiv:2112.09332, 2021.
+[3] J.Yang,A.Prabhakar,K.Narasimhan,andS.Yao,“Intercode:
+Standardizing and benchmarking interactive coding with exe-
+cution feedback,”Advances in Neural Information Processing
+Systems, vol. 36, pp. 23826–23854, 2023.
+[4] S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. R.
+Narasimhan, and Y. Cao, “ReAct: Synergizing Reasoning
+and Acting in Language Models,” inInternational Conference
+on Learning Representations, 2023. [Online]. Available:
+https://mlanthology.org/iclr/2023/yao2023iclr-react/
+[5] L. Wang, W. Xu, Y. Lan, Z. Hu, Y. Lan, R. K.-W. Lee, and
+E.-P. Lim, “Plan-and-solve prompting: Improving zero-shot
+chain-of-thoughtreasoningbylargelanguagemodels,” inPro-
+ceedings of the 61st annual meeting of the association for
+computational linguistics (volume 1: Long papers), 2023, pp.
+2609–2634.
+[6] Z. Li, H. Zhang, S. Han, S. Liu, J. Xie, Y. Zhang, Y. Choi,
+J. Zou, and P. Lu, “In-the-flow agentic system optimization for
+effective planning and tool use,” inInternational Conference
+on Learning Representations (ICLR), 2026.
+[7] Y. Leviathan, M. Kalman, and Y. Matias, “Fast inference from
+transformersviaspeculativedecoding,”inInternational confer-
+ence on machine learning. PMLR, 2023, pp. 19274–19286.
+[8] C. Chen, S. Borgeaud, G. Irving, J.-B. Lespiau, L. Sifre, and
+J. Jumper, “Accelerating large language model decoding with
+speculativesampling,”arXiv preprint arXiv:2302.01318,2023.
+[9] Y. Li, F. Wei, C. Zhang, and H. Zhang, “EAGLE:
+Speculative sampling requires rethinking feature uncertainty,”
+inProceedings of the 41st International Conference on
+Machine Learning, ser. Proceedings of Machine Learning
+Research, R. Salakhutdinov, Z. Kolter, K. Heller, A. Weller,
+N. Oliver, J. Scarlett, and F. Berkenkamp, Eds., vol.
+235. PMLR, 21–27 Jul 2024, pp. 28935–28948. [Online].
+Available: https://proceedings.mlr.press/v235/li24bt.html
+[10] G. Oliaro, Z. Jia, D. Campos, and A. Qiao, “Suffixdecoding:
+Extreme speculative decoding for emerging ai applications,”
+inAdvances in Neural Information Processing Systems,
+D. Belgrave, C. Zhang, H. Lin, R. Pascanu, P. Koniusz,
+M. Ghassemi, and N. Chen, Eds., vol. 38, Main Conference.
+Curran Associates, Inc., 2025, pp. 126326–126354. [Online].
+Available: https://proceedings.neurips.cc/paper_files/paper/2
+025/file/b7aea253ab34a773967f1e4cdea9e4fb-Paper-Confere
+nce.pdf
+[11] H. Xia, Y. Li, C. Du, M. Song, and W. Li, “Toolspec: Accel-
+erating tool calling via schema-aware and retrieval-augmented
+speculativedecoding,”arXiv preprint arXiv:2604.13519,2026.
+[12] X. Wang, Z. Miao, Y. Zhu, H. Shen, Z. Wan,
+F. Yang, and M. Zhang, “Agentspec: Speculative
+decoding for batch inference of llm agents,” inEMNLP
+2026. EMNLP, August 2026. [Online]. Available: https:
+//www.microsoft.com/en-us/research/publication/agentspec-s
+peculative-decoding-for-batch-inference-of-llm-agents/
+[13] X. Liu, J. Yu, J. Park, I. Stoica, and A. Cheung, “Speculative
+decoding: Performance or illusion?”Proceedings of Machine
+Learning and Systems, vol. 8, pp. 1719–1741, 2026.
+[14] M. Marzollo, J. Zhuang, N. Roemer, N. Zwingenberger, L. K.
+Muller, and L. Cavigelli, “Sssd: Simply-scalable speculative
+decoding,” inProceedings of the 64th Annual Meeting of the
+Association for Computational Linguistics (Volume 1: Long
+Papers), 2026, pp. 33123–33139.
+[15] X. Liu, J. Park, L. Hu, W. Kwon, Z. Li, C. Zhang, K. Du,
+X. Mo, K. You, A. Cheunget al., “Turbospec: Closed-loop
+speculationcontrolsystemforoptimizingllmservinggoodput,”
+arXiv preprint arXiv:2406.14066, 2024.
+[16] K. Huang, X. Guo, and M. Wang, “Specdec++: Boosting
+speculative decoding via adaptive candidate lengths,” in
+Second Conference on Language Modeling, 2025. [Online].
+Available: https://openreview.net/forum?id=Y131N9fUbU
+[17] R.Li,Z.Zhang,L.Zhang,H.Wang,X.Fu,andZ.Lai,“Night-
+jar: Dynamicadaptivespeculativedecodingforlargelanguage
+models serving,”Journal of Systems Architecture, p. 103889,
+2026.
+[18] H. Qiu, W. Mao, A. Patke, S. Cui, S. Jha, C. Wang, H. Franke,
+Z.T.Kalbarczyk,T.Başar,andR.K.Iyer,“Efficientinteractive
+llm serving with proxy model-based sequence length predic-
+tion,”inThe 5th International Workshop on Cloud Intelligence
+/ AIOps at ASPLOS 2024, vol. 5. San Diego, CA, USA:
+Association for Computing Machinery, 2024, pp. 1–7.
+[19] R. Shahout, E. Malach, C. Liu, W. Jiang, M. Yu, and
+M. Mitzenmacher, “Don’t stop me now: Embedding based
+scheduling for llms,” inInternational Conference on Learning
+Representations, Y. Yue, A. Garg, N. Peng, F. Sha, and R. Yu,
+Eds., vol. 2025, 2025, pp. 63345–63368. [Online]. Available:
+https://proceedings.iclr.cc/paper_files/paper/2025/file/9eb8b5
+ccb0de594a16548f7c058fdadf-Paper-Conference.pdf
+[20] B. Wu, Y. Zhong, Z. Zhang, S. Liu, F. Liu, Y. Sun,
+G. Huang, X. Liu, and X. Jin, “FastServe: Iteration-Level
+preemptive scheduling for large language model inference,”
+in23rd USENIX Symposium on Networked Systems Design
+and Implementation (NSDI 26). Renton, WA: USENIX
+Association, May 2026, pp. 57–74. [Online]. Available:
+https://www.usenix.org/conference/nsdi26/presentation/wu-b
+ingyang
+[21] M.Luo,X.Shi,C.Cai,T.Zhang,J.Wong,Y.Wang,C.Wang,
+Y.Huang,Z.Chen,J.E.Gonzalez,andI.Stoica,“Agentix: An
+efficient serving engine for LLM agents as general programs,”
+in23rd USENIX Symposium on Networked Systems Design
+and Implementation (NSDI 26). Renton, WA: USENIX
+Association, May 2026, pp. 2443–2459. [Online]. Available:
+https://www.usenix.org/conference/nsdi26/presentation/luo
+[22] H. Kang, Z. Li, W. Xu, X. Yang, Y. Chen, J. Wang, B. Chen,
+T. Krishna, C. Xu, and S. Arora, “Thunderagent: A fast,
+simple, and program-aware agentic inference system,” in
+Forty-third International Conference on Machine Learning,
+2026. [Online]. Available: https://openreview.net/forum?id=
+kR4iOTaAOJ
+[23] Y. Hou, F. Zhang, C. Du, X. Zhang, J. Pan, T. Pang,
+C. Du, V. Tan, and Z. Yang, “BanditSpec: Adaptive
+speculative decoding via bandit algorithms,” inProceedings
+of the 42nd International Conference on Machine Learning,
+ser. Proceedings of Machine Learning Research, A. Singh,
+M. Fazel, D. Hsu, S. Lacoste-Julien, F. Berkenkamp,
+T. Maharaj, K. Wagstaff, and J. Zhu, Eds., vol. 267. PMLR,
+13–19 Jul 2025, pp. 24045–24079. [Online]. Available:
+https://proceedings.mlr.press/v267/hou25h.html
+9
+[PDF page 10]
+[24] K. Huang, H. Wu, Z. Shi, H. Zou, M. Yu, and Q. Shi,
+“Adaspec: Adaptive speculative decoding for fast, slo-aware
+large language model serving,” inProceedings of the
+2025 ACM Symposium on Cloud Computing, ser. SoCC
+’25. ACM, Nov. 2025, p. 361–374. [Online]. Available:
+http://dx.doi.org/10.1145/3772052.3772239
+[25] J. Zhang, Z. Yu, L. Wang, N. Yang, E. Yu, Z. Li, Y. Song,
+D. Zhu, X. Zhang, F. Weiet al., “Learning to draft: Adaptive
+speculative decoding with reinforcement learning,” inInter-
+national Conference on Learning Representations, vol. 2026,
+2026, pp. 30798–30819.
+[26] Z. Li, Z. Chen, R. Delacourt, G. Oliaro, Z. Wang, Q. Chen,
+S. Lin, A. Yang, Z. Zhang, Z. Chenet al., “Adaserve: Accel-
+erating multi-slo llm serving with slo-customized speculative
+decoding,”inProceedings of the 21st European Conference on
+Computer Systems, 2026, pp. 36–54.
+[27] T. Liu, Y. Shen, R. Cen, J. Shi, J. Zhang, G. Qin, H. Liu,
+S. Liu, G. Yu, and J. Zhu, “D-cut: Adaptive verification depth
+pruning for batched speculative decoding,”arXiv preprint
+arXiv:2607.14647, 2026.
+[28] X. Hu, Y. Shen, B. Zhang, H. Zhang, J. Dai, S. Ge, L. Chen,
+Y. Li, and M. Wan, “Echo: Elastic speculative decoding with
+sparse gating for high-concurrency scenarios,”arXiv preprint
+arXiv:2604.09603, 2026.
+[29] X. Cheng, X. Yu, C. Shao, J. Li, Y. Xiong, Y. Qian, J. Zhu,
+S. Ma, X. Zhang, J. Yeet al., “Dspark: Confidence-scheduled
+speculative decoding with semi-autoregressive generation,”
+arXiv preprint arXiv:2607.05147, 2026.
+[30] W. Kwon, Z. Li, S. Zhuang, Y. Sheng, L. Zheng, C. H. Yu,
+J. Gonzalez, H. Zhang, and I. Stoica, “Efficient memory man-
+agementforlargelanguagemodelservingwithpagedattention,”
+inProceedings of the 29th symposium on operating systems
+principles, 2023, pp. 611–626.
+[31] L. Zheng, L. Yin, Z. Xie, C. Sun, J. Huang, C. H. Yu, S. Cao,
+C.Kozyrakis,I.Stoica,J.E.Gonzalez,C.Barrett,andY.Sheng,
+“Sglang: Efficient execution of structured language model
+programs,” inAdvances in Neural Information Processing
+Systems, A. Globerson, L. Mackey, D. Belgrave, A. Fan,
+U. Paquet, J. Tomczak, and C. Zhang, Eds., vol. 37. Curran
+Associates,Inc.,2024,pp.62557–62583.[Online].Available:
+https://proceedings.neurips.cc/paper_files/paper/2024/file/72
+4be4472168f31ba1c9ac630f15dec8-Paper-Conference.pdf
+[32] S. Yu, J. Shu, Y. Ni, K. Qian, X. Li, Y. Wang, J. Zhang, Z. Xu,
+S. Yang, L. Zhu, E. Zhai, Q. Lu, J. Xing, Y. Lu, X. Jin, X. Liu,
+and H. Xu, “Pythia: Exploiting workflow predictability for
+efficient agent-native llm serving,” 2026. [Online]. Available:
+https://arxiv.org/abs/2604.25899
+[33] K. Ni, W. Hua, X. Shi, J. Guo, S. Chang, and T. Chen,
+“Chimera: Latency- and performance-aware multi-agent
+serving for heterogeneous llms,” 2026. [Online]. Available:
+https://arxiv.org/abs/2603.22206
+[34] C. Ouyang, L. Yue, L. Zheng, H. Guo, S. Xu, Y. Wang,
+R. Li, J. Yin, S. Pan, and S. Di, “Tokencast: Forecasting token
+consumption during llm agent execution,” 2026. [Online].
+Available: https://arxiv.org/abs/2609.35760
+[35] Y. Fu, S. Zhu, R. Su, A. Qiao, I. Stoica, and H. Zhang, “Effi-
+cient llm scheduling by learning to rank,”Advances in Neural
+Information Processing Systems, vol. 37, pp. 59006–59029,
+2024.
+[36] R. Gong, S. Bai, S. Wu, Y. Fan, Z. Wang, X. Li, H. Yang, and
+X. Liu, “Past-future scheduler for llm serving under sla guar-
+antees,” inProceedings of the 30th ACM International Con-
+ference on Architectural Support for Programming Languages
+and Operating Systems, Volume 2, 2025, pp. 798–813.
+[37] W. Zhang, Z. Wu, Y. Mu, R. Ning, B. Liu, N. Sarda,
+M. Lee, and F. Lai, “JITServe: SLO-aware LLM serving with
+imprecise request information,” in23rd USENIX Symposium
+on Networked Systems Design and Implementation (NSDI 26).
+Renton, WA: USENIX Association, May 2026, pp. 825–848.
+[Online]. Available: https://www.usenix.org/conference/nsdi
+26/presentation/zhang-wei
+[38] C. Lin, Z. Han, C. Zhang, Y. Yang, F. Yang, C. Chen,
+and L. Qiu, “Parrot: Efficient serving of LLM-based
+applications with semantic variable,” in18th USENIX
+Symposium on Operating Systems Design and Implementation
+(OSDI 24). Santa Clara, CA: USENIX Association,
+Jul. 2024, pp. 929–945. [Online]. Available: https:
+//www.usenix.org/conference/osdi24/presentation/lin-chaofan
+[39] H.Ni,J.Zhang,G.Li,Z.Wang,R.Wu,C.Zhang,andH.Tan,
+“Astraea: A state-aware scheduling engine for llm-powered
+agents,”arXiv preprint arXiv:2512.14142, 2025.
+[40] N. Wadlom, J. Shen, and Y. Lu, “Efficient llm serving for
+agentic workflows: A data systems perspective,”Proc. ACM
+Manag. Data, vol. 4, no. 3, May 2026. [Online]. Available:
+https://doi.org/10.1145/3802046
+[41] Qwen Team, “Qwen3 technical report,” 2025. [Online].
+Available: https://arxiv.org/abs/2505.09388
+[42] A. Grattafiori, A. Dubey, A. Jauhri, A. Pandey, A. Ka-
+dian, A. Al-Dahle, A. Letman, A. Mathur, A. Schelten,
+A.Vaughanet al.,“Thellama3herdofmodels,”arXiv preprint
+arXiv:2407.21783, 2024.
+[43] X. Ho, A.-K. D. Nguyen, S. Sugawara, and A. Aizawa, “Con-
+structing a multi-hop qa dataset for comprehensive evaluation
+of reasoning steps,” inProceedings of the 28th International
+Conference on Computational Linguistics, 2020, pp. 6609–
+6625.
+[44] X.V.Lin,C.Wang,L.Zettlemoyer,andM.D.Ernst,“Nl2bash:
+A corpus and semantic parser for natural language interface
+to the linux operating system,” inProceedings of the eleventh
+international conference on language resources and evaluation
+(LREC 2018), 2018.
+[45] T.Yu,R.Zhang,K.Yang,M.Yasunaga,D.Wang,Z.Li,J.Ma,
+I. Li, Q. Yao, S. Romanet al., “Spider: A large-scale human-
+labeleddatasetforcomplexandcross-domainsemanticparsing
+andtext-to-sqltask,”inProceedings of the 2018 conference on
+empirical methods in natural language processing, 2018, pp.
+3911–3921.
+[46] J. Wang, J. Han, X. Wei, S. Shen, D. Zhang,
+C. Fang, R. Chen, W. Yu, and H. Chen, “Kvcache
+cache in the wild: Characterizing and optimizing kvcache
+cache at a large cloud provider,” in2025 USENIX
+Annual Technical Conference (USENIX ATC 25). USENIX
+Association, Jul. 2025. [Online]. Available: https:
+//www.usenix.org/conference/atc25/presentation/wang-jiahao
+[47] P. Patel, E. Choukse, C. Zhang, A. Shah, Í. Goiri, S. Maleki,
+andR.Bianchini,“Splitwise: Efficientgenerativellminference
+using phase splitting,” in2024 ACM/IEEE 51st Annual Inter-
+national Symposium on Computer Architecture (ISCA). IEEE,
+2024, pp. 118–132.
+[48] J. Chen, Y. Liang, and Z. Liu, “Dflash: Block diffusion
+for flash speculative decoding,” 2026. [Online]. Available:
+https://arxiv.org/abs/2602.06036
+[49] O. Press, M. Zhang, S. Min, L. Schmidt, N. Smith, and
+M. Lewis, “Measuring and narrowing the compositionality
+10
+[PDF page 11]
+gap in language models,” inFindings of the Association
+for Computational Linguistics: EMNLP 2023, H. Bouamor,
+J. Pino, and K. Bali, Eds. Singapore: Association for
+Computational Linguistics, Dec. 2023, pp. 5687–5711.
+[Online]. Available: https://aclanthology.org/2023.findings-e
+mnlp.378
+[50] Z. Yang, P. Qi, S. Zhang, Y. Bengio, W. Cohen,
+R. Salakhutdinov, and C. D. Manning, “HotpotQA:
+A dataset for diverse, explainable multi-hop question
+answering,” inProceedings of the 2018 Conference
+on Empirical Methods in Natural Language Processing,
+E. Riloff, D. Chiang, J. Hockenmaier, and J. Tsujii,
+Eds. Brussels, Belgium: Association for Computational
+Linguistics, Oct.-Nov. 2018, pp. 2369–2380. [Online].
+Available: https://aclanthology.org/D18-1259/
+11
+[PDF page 12]
+A LLM Inference Time Ratio
+Table 3.LLM inference time ratio across different agent tasks.
+Task Dataset LLM Time Ratio
+Web Search
+2WikiMultihopQA 60.46%
+Bamboogle [49] 66.95%
+HotpotQA [50] 71.56%
+Coding MBPP 99.87%
+We measure the fraction of end-to-end execution time spent
+onLLMinferenceacrossdifferentagenttasksanddatasets,as
+shown in Table 3. LLM inference accounts for the majority
+of the end-to-end latency across all evaluated settings, rang-
+ing from 60.46% to 99.87%. Coding and Web Search tasks
+represent two contrasting cases. In Coding tasks, tool execu-
+tion mainly consists of running generated code and is usually
+very fast, whereas in Web Search tasks, agents often need to
+retrieveandaccessmultiplewebpages,makingtoolexecution
+more sensitive to network latency. Despite this difference,
+LLM inference remains the dominant latency component in
+both types of tasks.
+As discussed in the motivation andillustrated in Figure 3a,
+the dominant bottleneck within LLM inference shifts from
+decoding to queueing as concurrency increases, while prefill
+latencyremainsrelativelysmall. Theseobservationsmotivate
+accelerating decoding under low serving loads and reducing
+queueingdelaysthroughschedulingunderhighservingloads.
+B ImpactofBatchSizeonSDSpeedup
+To understand how serving load affects the effectiveness of
+speculativedecoding,wemeasuretheSDspeedupacrossdif-
+ferent batch sizes, GPU platforms, model configurations, and
+draft lengths, as shown in Figure 10. Across all evaluated
+configurations,thebenefitofSDconsistentlydecreasesasthe
+batch size increases and eventually becomes negative under
+sufficiently high serving loads.
+Our experiments further reveal substantially different SD
+break-even points across hardware and model configurations.
+Specifically, the break-even batch sizes are 36 for 4090-14B-
+TP2 and 28 for 4090-32B-TP4, compared with 52 for A100-
+14B-TP1, 40 for A100-32B-TP2, and 64 for A100-70B-TP4.
+These results show that the serving load at which SD ceases
+to provide a performance benefit varies considerably across
+deploymentconfigurations,highlightingtheneedtodetermine
+when SD should be enabled based on the specific serving
+environment.
+Wefurtherobservethatthespeedupdecreasesmorerapidly
+onRTX4090GPUsthanonA100GPUs. Inparticular,A100
+GPUs maintain positive SD speedup at larger batch sizes, re-
+sultinginahigherbreak-evenbatchsizebetweenSDandnon-
+SD execution. This observation suggests that the effective
+operating range of SD depends on the underlying hardware
+capability: morepowerfulGPUscansustainthebenefitofSD
+4 16 32 48 64
+0.8
+1.0
+1.2
+1.4
+1.6
+1.8
+(a) RTX 4090
+14B-TP2
+32B-TP4
+4 16 32 48 64
+(b) A100
+14B-TP1
+32B-TP2
+70B-TP4
+4 8 16 32 64
+0.8
+1.0
+1.2
+1.4
+1.6
+1.8
+(c) Different Draft Lengths
+K = 1
+K = 2
+K = 3
+K = 4
+K = 5
+SD Speedup
+Batch Size
+Figure10.SDspeedupunderdifferentservingloads,modelconfig-
+urations,anddraftlengths. AcrossbothRTX4090andA100GPUs,
+the benefit of SD generally decreases as batch size increases and
+can eventually become negative, while the optimal draft length also
+varies with serving load.
+under higher serving loads, whereas less powerful GPUs en-
+ter the negative-speedup regime earlier. Consequently, adap-
+tive SD selection has greater optimization opportunities on
+resource-constrainedGPUs,wherechoosingbetweenSDand
+non-SDexecutionismorecriticalastheservingloadchanges.
+Different draft lengths exhibit the same overall trend. At
+low batch sizes, more aggressive configurations with longer
+draft lengths can achieve higher speedup, while increasing
+the batch size favors more conservative configurations with
+shorter draft lengths. This load-dependent behavior mo-
+tivates existing adaptive SD approaches to adjust the draft
+length according to the current serving load. However, draft-
+length adaptation alone is insufficient at high loads: once the
+batch size becomes sufficiently large, even the most conser-
+vative configuration with a draft length of 1 can incur nega-
+tivespeedup. Therefore,aneffectiveadaptiveSDmechanism
+shouldnotonlyadaptthedraftlength,butalsobeabletocom-
+pletely disable SD and switch to the native non-SD execution
+path when speculative decoding is no longer beneficial.
+C Execution Path Verification
+Onlineinferenceenginestypicallyemploydifferentexecution
+paths for SD and non-SD generation to improve efficiency,
+with different kernels used for key computations such as at-
+tention. As a result, even under deterministic decoding set-
+tings (i.e., temperature=0and top-𝑘=1), SD and non-SD
+execution may generate slightly different token sequences for
+the same prompt due to differences in their underlying com-
+12
+[PDF page 13]
+Table 4.Token consistency across adaptive SD approaches.
+Inference
+Engine Engine A Engine B TokenConsistency
+vLLM
+Dynamic SD (draft_len=0) non-SD×
+Dynamic SD (draft_len=0) SD✓
+JS2 non-SD non-SD✓
+JS2 SD SD✓
+SGLang
+Adaptive SD (draft_len=0) non-SD×
+Adaptive SD (draft_len=0) SD✓
+JS2 non-SD non-SD✓
+JS2 SD SD✓
+putation paths, although the generated contents are usually
+semantically similar. Therefore, token-level consistency pro-
+vides a practical indicator of whether two execution paths
+follow the same underlying computation. We evaluate this
+behavior for vLLM Dynamic SD and SGLang Adaptive SD,
+asshowninTable4. Forbothapproaches,whenSDisdisabled
+bysettingdraft_len=0,thegeneratedtokensareinconsistent
+with those of the native non-SD engine but remain consistent
+with those produced by the native SD engine. This indicates
+thatsettingdraft_len=0doesnotfullyswitchexecutionback
+to the native non-SD path. In contrast,JS2’s non-SD and SD
+paths produce tokens consistent with their respective native
+execution paths. These results provide evidence thatJS2 per-
+forms a complete runtime switch between the native SD and
+non-SD execution paths.
+As discussed in the motivation, retaining the SD execution
+path even when draft_len=0introduces additional overhead
+compared with native non-SD execution. In contrast,JS 2
+minimizes this overhead by directly switching to the native
+non-SD execution path.
+D Online Serving Trace Analysis
+We further examine the request-volume dynamics of the two
+online inference traces used in our end-to-end evaluation, as
+showninFigure11, andsummarizetheirstatisticsinTable5.
+Azure Trace.The Azure trace exhibits highly bursty traf-
+fic, with frequent alternations between low-load periods and
+sharp traffic spikes. Its average arrival rate is 152.05 request-
+s/min, while the peak reaches 632 requests/min, about 4.16×
+0 20 40
+Time since trace start (minutes)
+0
+100
+200
+300
+400
+500
+600
+Azure
+0 25 50 75 100
+Time since trace start (minutes)
+0
+100
+200
+300
+400
+500
+Qwen-Bailian
+# Requests / minute
+Figure 11.Request arrival patterns of the Azure and Qwen-Bailian
+traces, measured as the number of requests per minute over time.
+Table 5.Statistics of the Azure and Qwen-Bailian traces.
+Metric Azure Qwen-Bailian
+# Requests 8,819 43,058
+Duration (min) 57.27 119.99
+Avg. Req./min 152.05 358.82
+Peak Min. 14 113
+Peak Req. 632 488
+the average. Such rapid load fluctuations make SD beneficial
+during low-load periods, but may cause performance degra-
+dation when sudden bursts push the serving system into a
+high-loadregime. Therefore,thistraceiswellsuitedforeval-
+uating whether adaptive SD methods can effectively adapt
+their SD decisions to rapidly changing serving loads.
+Qwen-Bailian Trace.In contrast, the Qwen-Bailian trace
+is considerably smoother and remains under sustained high
+load for most of its duration. Its average arrival rate reaches
+358.82requests/min,morethantwicethe152.05requests/min
+observedintheAzuretrace,whileitspeakis488requests/min.
+Undersuchconsistentlyhighload,thebenefitofSDislimited
+and can even cause performance degradation, while a large
+number of requests may accumulate in the waiting queue.
+Thistraceisthereforewellsuitedforevaluatingboththenon-
+SD overhead introduced by adaptive SD mechanisms under
+high load and the effectiveness of task scheduling strategies
+in reducing queueing delay.
+E Workload and Resource Analysis
+Agent Request Analysis.We summarize the characteris-
+tics of the agent execution traces used in our experiments
+in Table 6. In total, the traces contain 1,000 execution traces
+across six workload–workflow combinations, with an aver-
+age of 1,504 prompt tokens per request and 6.492 execution
+steps per task. The request characteristics vary substantially
+acrossdifferentcombinations. AgentFlowexhibitsthelargest
+average number of execution steps, reaching 12.84 steps on
+Web Search and 10.21 steps on Coding. In contrast, ReAct
+requires only 3.315 and 4.785 steps on Bash and SQL re-
+spectively, while having relatively long prompts of more than
+2,000 tokens per request. Plan-and-Solve lies between these
+twoworkflowsintermsofexecutionsteps,whileproducingthe
+shortest prompts among the evaluated combinations. These
+Table 6.Agent workload statistics.
+Workflow Workload #Traces Avg. PromptTokens/Req. Avg.Steps
+AgentFlow Web Search 100 1,502 12.84Coding 100 2,133 10.21
+Plan-and-Solve Bash 200 786 6.63SQL 200 627 6.21
+ReAct Bash 200 2,293 3.32SQL 200 2,422 4.79
+Overall All 1,000 1,504 6.49
+13
+[PDF page 14]
+Table 7.GPU memory usage and serving capacity.
+Configuration Weights(GiB/GPU) KV Cache(GiB/GPU) KVTokens SupportedRequests
+4090-14B-TP2 15.25 4.45 56,944 38
+4090-32B-TP4 16.33 3.38 54,544 36
+A100-14B-TP1 30.12 36.72 234,768 156
+A100-32B-TP2 32.08 33.96 275,632 183
+A100-70B-TP4 33.93 32.10 415,525 276
+statistics demonstrate the diversity of request lengths and ex-
+ecution patterns covered by our experimental workloads.
+HardwareResourceConfigurationAnalysis.Wefurther
+profiletheinference-engineresourcecharacteristicsunderthe
+five experimental configurations, as shown in Table 7. The
+number of supported requests is estimated by dividing the
+KV token capacity by the average prompt length reported
+in Table 6. On the RTX 4090 platform, the two configu-
+rations support only 36–38 concurrent requests, mainly due
+to the limited KV-cache capacity under the relatively tight
+GPU memory budget. These configurations therefore repre-
+sent a resource-constrained serving environment. In contrast,
+the A100 configurations support approximately 156–276 re-
+quests, benefiting from their substantially larger GPU mem-
+ory and KV-cache capacity, and thus represent a resource-
+abundant serving environment. Overall, these measurements
+are consistent with our experimental design, where the RTX
+4090servesasaresource-constrainedconfiguration,whilethe
+A100 serves as a resource-abundant configuration.
+F Overhead Analysis
+ToevaluatetheruntimeoverheadintroducedbyJS 2’sschedul-
+ingmechanism,wecompareJS 2 withThunderAgentinterms
+of per-request processing overhead and paused-queue sort-
+ing overhead. The former measures the additional cost of
+remaining-step prediction, while the latter evaluates the over-
+headofpriority-basedschedulingunderdifferentqueuesizes.
+Table 8 compares the per-request scheduling overhead of
+ThunderAgentandJS 2. ThunderAgentrequiresanaverageof
+0.05086ms per request, whileJS 2 requires0.13189ms be-
+cause it additionally estimates the remaining execution steps.
+The absolute increase is only0.08103ms per request. Com-
+paredwithagentinferenceandtool-executionlatencies,which
+typically range from hundreds of milliseconds to several sec-
+onds, this additional overhead is negligible.
+Table9reportsthesortingoverheadunderdifferentpaused-
+queue sizes.JS 2 is slightly more expensive than ThunderA-
+gent because it prioritizes programs according to their pre-
+Table 8.Per-request scheduling overhead.
+Method Time(ms/request) Increase(ms)
+ThunderAgent 0.05086 –
+JS2 0.13189 0.08103
+Table 9.Paused-queue sorting overhead.
+Queue
+Size
+ThunderAgent
+(ms)
+JS2
+(ms)
+Increase
+(ms)
+10 0.0059 0.0084 0.0024
+100 0.0482 0.0706 0.0224
+1,000 0.4815 0.7855 0.3040
+10,000 5.8395 9.0944 3.2549
+dicted remaining steps. With 1,000 paused programs,JS 2
+adds only0.304ms over ThunderAgent. Even with 10,000
+pausedprograms,theadditionalsortingtimeisapproximately
+3.25ms. Since ThunderAgent performs periodic scheduling
+ataconfigurableinterval,thissortingoverheadremainssmall
+relative to typical scheduling intervals.
+14

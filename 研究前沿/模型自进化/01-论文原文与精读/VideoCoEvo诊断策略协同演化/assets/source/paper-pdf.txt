@@ -1,0 +1,1388 @@
+[PDF page 1]
+VideoCoEvo: Co-Evolving Diagnostic Policies and Solver Harnesses for
+Long-Video Understanding
+Yuelin Zhang1,2†, Li Zhao2, ShuaiHang Sun1, Yihao Sun1, Xingyu Qian1,
+Yuanxing Xu2, Ruijin Jin2, Han Zhu2, Wenbing Huang1
+1 Renmin University of China
+2 Taobao & Tmall Group of Alibaba
+zhangyuelin@ruc.edu.cn
+Abstract
+Long-video question answering often requires locating rel-
+evant events and connecting information across video seg-
+ments. An agent can make mistakes when searching for,
+retaining, or interpreting that information. As the execu-
+tion harness improves, the causes of the remaining errors
+can change, making fixed diagnostic guidance less effective.
+We introduce VideoCoEvo, a framework that co-evolves the
+Solver harness and its diagnostic policy with frozen model
+weights. The Diagnostic Agent diagnoses individual failures
+from traces, groups them into issue cards by hypothesized
+mechanism, and provides guidance for targeted harness revi-
+sions. Paired validation measures error repairs, regressions,
+and inference API cost to select revisions. When harness
+evolution stalls, this feedback guides diagnostic policy refine-
+ment. Candidate policies are compared under matched con-
+ditions based on the harness revisions they produce. Across
+five long-video benchmarks, VideoCoEvo achieves 80.28%
+mean accuracy, improving over the initial harness, evolution
+with a fixed diagnostic policy, and direct editing from raw
+traces by 3.80, 1.30, and 2.05 percentage points, respectively.
+Over the first ten rounds, policy evolution yields more fo-
+cused issue cards with stronger trace support and reduces
+the mean validation regression rate by 21.7% relative to a
+fixed policy at a similar repair rate on targeted failures.
+1 Introduction
+Long-video understanding requires agents to locate relevant
+events, reason about their temporal order, and integrate infor-
+mation across video segments [2, 22, 25, 34, 36]. Under lim-
+ited observation budgets, agents must decidewhereto search,
+whatto inspect,whichobservations to retain, andwhenthey
+have enough evidence to answer [ 7, 9]. To improve per-
+†This work was done during the internship at Taobao & Tmall Group of
+Alibaba.
+formance on these tasks, recent work on self-improving
+video agents has explored two main directions. Figure 1(a)
+illustratesHarness evolution, which uses execution feed-
+back to revise prompts, tool workflows, observation sched-
+ules, and memory mechanisms while keeping model weights
+frozen [10, 28]. Figure 1(b) illustratesJoint weight evolution,
+in which a Questioner directly generates targeted training
+data to address the Solver’s weaknesses, and both models
+are trained under a fixed harness [32].
+Joint weight evolution requires access to trainable models,
+training data, and substantial computational resources [32].
+With a fixed harness, parameter updates leave bottlenecks
+in how the agent retrieves, manages, and verifies evidence
+unresolved. Harness evolution requires no training, but
+an incorrect answer often gives little indication of what to
+change [10]. An event-localization error, for example, may
+result from searching the wrong interval, inspecting too few
+frames, losing retrieved evidence, or ending the search too
+early. These causes call for different revisions. Without
+a clear diagnosis of the underlying execution mechanism,
+editing from raw traces can lead to superficial or redundant
+patches.
+Moreover, the diagnostic policy that guides these revi-
+sions must adapt as the Solver improves, since harness up-
+dates can change the causes of residual failures. An early
+version of the Solver may miss the relevant event. Once
+retrieval improves, a similar error may arise because the
+Solver misinterprets, discards, or ignores evidence it has
+already found. A fixed diagnostic policy may continue to
+recommend retrieval changes even after retrieval stops being
+the bottleneck. Diagnostic policies therefore need to evolve
+with the harness.
+To this end, we propose VideoCoEvo, which co-evolves
+the Solver harness and its diagnostic policy while keeping
+model weights frozen (Fig. 1(c)). The Solver answers ques-
+tions and records tool calls and observations. For each failed
+question, the Diagnostic Agent examines the execution trace
+and identifies plausible failure mechanisms. It groups re-
+1
+arXiv:2612.01732v1  [cs.AI]  1 Dec 2026
+[PDF page 2]
+(b) Joint weight evolution
+Video context
+QQuestionerGenerate training data
+SSolverGenerate answers
+Data
+Answers + traces
+Interaction rollouts
+Video / question / answer
+Joint weight training
+Training signals + optimization
+Train both models with a fixed harness
+(a) Harness evolution (c) Joint harness evolution (Ours)
+Failure traces
+Editor
+✓Paired evaluationAccuracy + cost
+Harness updates
+✓Paired evaluationAccuracy + cost
+Measured
+feedback
+Measured outcomes
+Editor
+</>  Solver harness
+Prompts
+“ Analyze the video... “
++ "Inspect, then verify."
+Skills
+Locate evidence
+Validate answer
+Tool code
+def inspect():
+  return evidence
+Sampling & memory
+temp:
+memory:
+</>  Solver harness
+Prompts
+“ Analyze the video... “
++ “Diagnose … "
+Skills
+Locate evidence
+Validate answer
+Tool code
+def inspect():
+  return evidence
+Sampling & memory
+temp:
+memory:
+Edit how the Solver executes Coevolve diagnosis policy and execution harness
+Failure traces
+Trigger
+Issue Card
+ Guidance
+Wsol=(Wsol)new old𝓣Wques=(Wques)new old𝓣
+Reflector
+Failure Traces
+Diagnosis Agent
+Diagnosis
+Identify the issue only.
+Aggregation
+Summarize the causes …
+Editor guidance
+Provide a generic fix.
++ Diagnose and check evidence.
++ Analyze faliure cases in ...
++ Give targeted edits.
+Policy updates
+Figure 1.Approaches to evolving video QA agents. (a) Harness evolution.The Editor proposes revisions based on failure traces. The
+system applies these revisions to update the Solver harness.(b) Joint weight evolution.The Questioner directly generates training data
+targeting the Solver’s weaknesses. The system updates the Questioner and Solver weights under a fixed harness.(c) Harness and diagnostic
+policy co-evolution (ours).The Diagnostic Agent uses failure traces to identify causes and groups related diagnoses into issue cards that
+guide the Editor’s targeted harness edits. Evaluation guides the evolution of both the Solver harness and the diagnostic policy.
+lated diagnoses across questions into issue cards and pro-
+vides editing guidance for the selected card. The Harness
+Editor uses the card and its guidance to propose targeted
+revisions. When harness updates stall, the Reflector uses
+feedback from paired evaluation to propose changes to the
+diagnostic policy.
+The Diagnostic Agent examines how the Solver acquired,
+retained, and used evidence to identify plausible execution-
+level causes for each failure. It preserves uncertainty when
+the evidence is inconclusive. It groups diagnoses that point
+to a shared execution gap into anissue card. For instance,
+counting, temporal-ordering, and action-recognition errors
+may all arise when the Solver fails to gather more evidence
+after the checker flags insufficient evidence. The card identi-
+fies the control flow after the check as a modification target
+and records representative cases, supporting traces, and po-
+tential regression risks. The Editor uses the card, editing
+guidance, and past attempts to propose edits targeting the
+shared mechanism.
+VideoCoEvo compares each candidate revision with the
+current harness on the same held-out validation questions,
+measuring which errors are repaired, which previously cor-
+rect answers become incorrect, and how inference API cost
+changes. These results determine whether to adopt the revi-
+sion and provide feedback on the policy that identified the
+editing target. When harness evolution stalls, the system
+reviews the current harness, prior issue cards, and earlier
+editing outcomes to propose changes to failure attribution,
+aggregation, or editing guidance. It compares candidate poli-
+cies by the harness revisions they produce under the same
+starting harness, editing budget, and validation questions.
+The Solver then runs with the retained harness, generating
+new traces that expose the remaining failures for the next
+round of diagnosis.
+We evaluate VideoCoEvo on five long-video understand-
+ing benchmarks, including held-out videos from datasets
+used for evolution and external test sets. Our main contribu-
+tions are as follows.
+• We formulate long-video agent self-improvement as the co-
+evolution of the diagnostic policy and the Solver harness,
+allowing both to adapt while all model weights remain
+frozen.
+• We develop VideoCoEvo, which uses execution evidence
+to identify shared failure mechanisms and turn them into
+concrete editing targets. Paired validation guides both
+harness updates and diagnostic-policy refinement.
+• VideoCoEvo achieves 80.28% mean accuracy across five
+long-video understanding benchmarks, outperforming the
+initial harness, evolution with a fixed diagnostic policy,
+and direct editing from raw traces by 3.80, 1.30, and 2.05
+percentage points, respectively. Further analyses show
+that diagnostic-policy evolution yields more focused is-
+sue cards, better-grounded failure attributions, and fewer
+validation regressions.
+2 Related Work
+2.1 Agentic Long-Video Understanding
+Agentic approaches to long-video understanding acquire
+question-relevant evidence through selective observation
+and tool use [ 7, 9, 12]. VideoAgent [ 23] uses an LLM to
+2
+[PDF page 3]
+coordinate visual retrieval and reasoning; VideoTree [ 24]
+constructs query-adaptive hierarchical video representations;
+and VideoXAgent [29] integrates online planning, special-
+ized tools, and evidence aggregation within a budget-aware
+harness. Building on these studies, we investigate how feed-
+back from failures on different questions can guide suc-
+cessive improvements to the video agent’s harness. In our
+framework, a Diagnostic Agent analyzes recurring problems
+in the Solver’s execution and uses that analysis to identify
+the specific parts of the harness that need to be revised.
+2.2 Self-Evolving Agents and Harness Opti-
+mization
+Agent optimization and self-evolution use execution feed-
+back to improve prompts, workflows, and program imple-
+mentations. GEPA [ 1] combines reflection on execution
+traces with evolutionary prompt search. AFlow [30] searches
+over agent workflows expressed as code. DGM [ 31] sup-
+ports open-ended exploration by modifying agent code and
+archiving earlier variants. In video understanding, Video-
+RSI [10] diagnoses failures through active video inspection
+and selects harness revisions based on accuracy and visual
+processing cost. VideoEvoHarness [28] generates questions
+from unlabeled videos to drive Solver harness evolution and
+uses the Solver’s execution traces to guide subsequent ques-
+tion generation.
+However, harness self-evolution requires pinpointing
+which execution mechanisms contributed to observed fail-
+ures before making targeted revisions. We therefore investi-
+gate how diagnostic guidance can adapt as the Solver evolves.
+VideoCoEvo treats the diagnostic policy and the Solver har-
+ness as joint optimization targets. The diagnostic policy
+governs failure attribution, diagnosis aggregation, and edit-
+ing guidance. Issue cards link execution evidence to specific
+revision targets, and the accuracy gains, regressions, and
+inference costs measured during candidate validation guide
+diagnostic policy selection and refinement.
+3 VideoCoEvo
+3.1 Problem Formulation and Overview
+Given a long-video question-answering input x= (v, q, o)
+consisting of a video, a question, and answer options, the
+Solver produces an answerˆyand an execution traceτ.
+(ˆy, τ) =Sθ,h(x).(1)
+Here, θ denotes frozen model weights and h denotes the
+editable execution harness. The harness specifies decision
+prompts, retrieval and observation settings, tools and their
+invocation, evidence memory, and checking and stopping
+rules. It can also be extended with new tools. The trace
+records tool actions, observations, and the answering process
+for failure analysis.
+The Diagnostic Agent analyzes failures and guides har-
+ness revisions using the policy
+ϕ=
+ 
+ϕdiag, ϕagg, ϕedit ,(2)
+whereϕ diag determines how to diagnose individual failures
+and attribute them to execution mechanisms, the diagno-
+sis aggregation policy ϕagg determines how to group per-
+question diagnoses by shared failure mechanism and turn
+each group into an issue card, and ϕedit specifies the editing
+instructions in the selected card. The Solver, Diagnostic
+Agent, and Editor use frozen weights throughout evolution.
+At round t, the system maintains the harness ht, diagnos-
+tic policy ϕt, and attempt history Ht. The Diagnostic Agent
+analyzes the current Solver’s failures on the evolution set and
+groups related cases intoissue cards. Each card records a
+shared mechanism hypothesis, representative questions with
+diagnoses and traces, a target behavior, a possible revision,
+editing guidance, and regression risks. The Editor uses ht,
+the selected card ct, and Ht to propose candidate revisions.
+Validation determines whether to update the harness and
+informs policy selection and refinement. Accepted revisions
+change the Solver’s behavior and the failures examined in
+later rounds.
+3.2 Policy-Guided Failure Diagnosis and
+Issue-Card Construction
+Evaluating the current Solver on the evolution set yields the
+failure set
+Ft ={(x i, yi, τi)|x i ∈ Devo,ˆyi ̸=y i},(3)
+where yi is the reference answer. The Diagnostic Agent
+examines these failure traces to identify possible mechanism-
+level causes and organizes related cases into issue cards that
+guide harness modification.
+Failure diagnosis and attribution.Per-question diagno-
+sis identifies execution mechanisms that may have caused
+an incorrect answer. The diagnosis policy ϕdiagt determines
+how the Diagnostic Agent uses the question, reference an-
+swer, and available evidence annotations to examine how
+the Solver acquires, retains, and uses evidence and to iden-
+tify gaps between its behavior and the task requirements.
+For example, event localization can fail when the Solver
+misses the relevant segment or overlooks evidence it has
+already obtained. These causes suggest different revisions.
+The Diagnostic Agent grounds its mechanism hypotheses
+in execution traces and flags uncertainty when evidence is
+inconclusive. To support grouping across questions, each
+3
+[PDF page 4]
+Next round
+Issue card
+Train& Val
+Videos +QA
+Q
+Validation
+1  Solver Execution
+</>
+Current harness Hₜ
+Frozen
+model
+weights
+Solver
+Retrieve Inspect Answer
+A
+Actions · Observations · Answer · Cost
+Failed
+traces
+2  Failure Diagnosis
+Diagnostic Policy & Solver HarnessCo-Evolution
+3  Harness Editing 4  CandidateValidation 5  Harness Update
+Editor
+</>
+H′₁
+</>
+H′₂
+</>
+H′₃
+Editor →Candidate harnesses
+Q
+Validation
+</> </>
+Parent
+Hₜ
+Candidate
+H′
+vs
+gain = fixed − broken
+fixed: wrong →correct broken: correct →wrong
+Accept Hₜ₊₁	=	H′
+Reject keepHₜ
+6Diagnosis
+Update
+Score
+outcomes
+Reflect & update
+new policies
+Select
+strategyPₜ₊₁
+Compare 
+parent&
+candidates
+Retained harness
+for next round
+Diagnosis
+Issue card
+Cause
+Evidence
+Target behavior
+Diagnose failed
+trajectories
+Group and summarize
+by cause
+Provide editing
+instructions
+Aggregation Editor guidance
+Q
+Train
+Identify 
+Solver 
+flaws
+Figure 2.Overview of VideoCoEvo.The Solver answers questions from the evolution set and records execution traces. The Diagnostic
+Agent groups failures by shared execution mechanism into issue cards with trace evidence and editing guidance. The Editor proposes patches
+from the selected card. Each tested patch is compared with its parent harness on the same validation questions, and repairs, regressions, and
+inference cost guide acceptance. When harness updates stall, validation feedback prompts reflection, and diagnostic policies are compared
+through the patches they guide. The retained harness and selected policy carry forward with model weights frozen.
+diagnosis records a mechanism hypothesis, supporting evi-
+dence, and a possible correction.
+Diagnosis aggregation and card selection.The diagno-
+sis aggregation policy ϕaggt determines how the Diagnostic
+Agent groups per-question diagnoses that point to a shared
+execution gap and turns each group into an issue card that
+guides a reusable revision. For example, if the Solver an-
+swers both counting and action-recognition questions im-
+mediately after receiving an insufficient-evidence warning,
+the Diagnostic Agent can group these failures into one is-
+sue card. The agent constructs up to five cards per round.
+Card selection considers the number of failures covered and
+prior editing outcomes, with a cooldown for recently unsuc-
+cessful targets. The selected card ct includes representative
+questions, diagnoses, and execution traces so the Editor can
+check how the proposed mechanism relates to each case.
+Editing guidance.The editing policy ϕeditt determines
+which instructions the Diagnostic Agent provides to the Ed-
+itor in the selected card ct. The Editor uses these instruc-
+tions to translate the mechanism hypothesis into concrete
+revisions, considering the current harness, prior attempts,
+expected behavioral changes, and execution costs. The same
+policy can guide multiple cards, each with its own mecha-
+nism hypothesis and supporting cases. For example, if the
+Solver overlooked available evidence, the guidance can di-
+rect the Editor to examine evidence retention and subsequent
+decision making.
+3.3 Diagnosis-Guided Harness Modification
+and Validation
+Candidate proposal with attempt history.The Harness
+Editor proposes candidate revisions using the current harness
+ht, the selected issue cardc t, and the attempt historyH t.
+n
+h(j)t
+oK
+j=1
+=E(h t, ct,H t).(4)
+Each round requests K candidates, subject to validity and
+duplication checks. Each candidate includes a modification
+hypothesis and a concrete patch. The Editor can inspect
+supporting traces, run bounded local trials to check the patch,
+and consult previous revisions and results to avoid repeating
+failed attempts.
+Candidate ranking and paired validation.Candidates
+that pass the checks are evaluated on up to 12 questions
+from the evolution set. Net repairs and cost determine the
+validation order. Acceptance is decided by paired evaluation
+on a separate validation set.
+4
+[PDF page 5]
+On the n questions in Vt,j evaluated by both candidate
+h(j)t and parent ht, let Ft,j count incorrect-to-correct tran-
+sitions and Bt,j count correct-to-incorrect transitions. The
+accuracy change and cost ratio are
+b∆t,j = Ft,j −B t,jn , ρ t,j = CVt,j (h(j)t )CVt,j (ht) .(5)
+Here, CV (h) is the total cost of running harness h on V, in-
+cluding nominal API charges and amortized indexing costs.
+Standard validation uses up to 500 questions, with checks
+after 50 questions and at subsequent multiples of 100. We
+normalize net repairs by the scale of the changed outcomes
+to obtain the paired scorez t,j.
+St,j = max
+n
+1,
+p
+Ft,j +B t,j
+o
+, z t,j = Ft,j −B t,jSt,j .
+(6)
+A candidate can be accepted on either of two grounds. Ac-
+curacy improvement requires at least 200 evaluated ques-
+tions, zt,j ≥2.5 , and ρt,j ≤1.5 . Cost reduction is as-
+sessed at the question cap and requires ρt,j ≤0.9 and
+Ft,j −B t,j ≥ −0.5St,j. An accepted candidate replaces the
+current harness.
+Early rejection.The system checks cost and regressions
+before applying the acceptance criteria. Evaluation stops
+if the cost ratio exceeds a preset threshold. The reference
+regression rate p0 is the fraction of questions whose answers
+change from correct to incorrect when the initial Solver is
+rerun on the same questions. Evaluation also stops if the
+candidate’s regression rate exceeds this baseline by more
+than two binomial standard errors. We omit the subscripts
+t, jbelow.
+B
+n > p0 + 2
+r
+p0(1−p 0)
+n .(7)
+Evaluation also stops when F−B <−S . For candidates
+with ρ >0.9, two additional stopping conditions apply. The
+first is n≥200 with negative net repairs. The second is
+200≤n < N max with z
+p
+Nmax/n <1 , where Nmax is
+the current question cap.
+Extended evaluation and patch composition.If no new
+candidate is accepted, we revisit candidates that reached the
+question cap with positive net repairs but inconclusive re-
+sults. Among those that share the current parent and have
+not undergone extended evaluation, we select the candidate
+with the highest z score. We reuse its existing results and
+extend the evaluation to up to 1,000 questions. If extended
+evaluation yields no harness update and at least two candi-
+dates are eligible, we apply the two highest-ranked patches
+in sequence to their common parent and evaluate the com-
+bined harness directly. Both evaluations follow the same
+acceptance rules. We record the issue card, modification
+hypothesis, patch, and evaluation outcomes for subsequent
+editing and policy refinement.
+3.4 Co-Evolving Diagnostic Policies and
+Solver Harnesses
+Diagnostic policies receive feedback through the harness
+revisions they guide. We maintain an active diagnostic policy
+and use reflection to propose candidates. We compare the
+revisions guided by the active and candidate policies under
+matched conditions and use the observed gains to decide
+whether to replace the active policy.
+Reflection from modification feedback.During evolu-
+tion, reflection is triggered after three consecutive valid
+rounds without an accepted harness update. The reflection
+module examines the current harness mechanisms, prior is-
+sue cards, modification hypotheses, and validation outcomes
+to identify mismatches between diagnostic guidance and the
+Solver. For example, cards may revisit problems addressed
+by existing mechanisms or fail to group cases around an
+actionable revision target. When the evidence supports a
+change, the module proposes a candidate by revising failure
+attribution, diagnosis aggregation, or editing guidance while
+keeping the three components consistent.
+Paired evaluation of diagnostic policies.Each compar-
+ison uses the same parent harness, attempt history, Editor
+configuration, and editing budget. Each policy analyzes
+failures, constructs issue cards, and guides the Editor in
+proposing patches. Each side selects one patch using the
+same screening rule and evaluates it against the parent on
+the same held-out validation questions. Questions used for
+screening by either side are excluded from validation.
+In comparison k, policy ϕ is scored by the paired accuracy
+gain of its selected revision over the parent.
+sk(ϕ) = 100
+h
+Acc(hϕk ;V k)−Acc(h k;V k)i.(8)
+Here, hk is the shared parent harness, hϕk is the harness
+proposed under policy ϕ and selected by screening, and Vk
+is the shared validation set. The score accounts for both
+repairs and regressions. Among candidates within the cost
+limit, the larger accuracy gain wins, with lower cost breaking
+ties. A comparison is valid only when both sides complete
+the required number of validation questions.
+Diagnostic policy selection.A candidate replaces the ac-
+tive policy if it wins its first two valid comparisons. If it wins
+one and loses one, a third comparison is conducted, and the
+candidate is adopted only if it wins a majority. The active
+5
+[PDF page 6]
+policy is retained when neither side has a clear advantage.
+The comparison determines which diagnostic policy guides
+subsequent editing. Each patch must still meet the validation
+and cost requirements in Section 3.3 to update the Solver
+harness.
+Co-evolution with the Solver.The diagnostic policy
+shapes the issue cards and editing guidance used to propose
+harness revisions. Validation outcomes determine whether a
+candidate revision updates the Solver harness and provide
+feedback for diagnostic-policy selection and refinement. An
+updated harness changes the Solver’s execution behavior
+and residual failures, providing new evidence for subsequent
+diagnosis and reflection. This feedback loop couples the
+evolution of diagnostic guidance with changes to the Solver
+harness while keeping all model weights frozen.
+4 Experiments
+4.1 Experimental Setup
+Datasets and splits.We construct evolution, validation,
+and held-out test sets from LongVideoBench [ 25], Video-
+MME [4], LVBench [22], and MLVU-Dev [ 36], contain-
+ing 646, 1,938, and 3,915 QA pairs, respectively. Test
+videos are disjoint from those used for evolution and val-
+idation. Detailed split statistics are provided in Table 5
+(Appendix A). To assess generalization beyond the evolution
+data, we also evaluate on two external test sets, MLVU-Test
+and MMVU [ 35]. Our main evaluation comprises 3,269
+questions from the held-out LongVideoBench, Video-MME,
+and LVBench splits and the two external test sets. Official
+subtitles are provided when available for LongVideoBench
+and Video-MME. No subtitles are provided for LVBench,
+MLVU-Test, or MMVU.
+Implementation Details.The Solver uses Qwen3.7-
+Max [16] for decision making and Qwen3.6-Plus [ 15] for
+visual perception. The Diagnostic Agent and Harness Editor
+use DeepSeek-V4-Pro [26]. The Diagnostic Agent performs
+failure diagnosis, diagnosis aggregation, and policy reflec-
+tion. The Editor uses the open-source DeepSeek Harness
+(DSH) [3] to edit the Solver’s harness. The Solver’s primi-
+tive interfaces use Qwen3.6-Flash [14] for caption retrieval
+and auxiliary text reasoning, and RapidOCR [ 21] for text
+recognition in video frames. During evolution, the Editor
+can compose these primitives into custom tools. All model
+weights remain frozen. Exact model identifiers and primitive
+interface implementations are provided in Tables 7 and 8
+(Appendix B).
+Evolution settings.Each run starts from the same initial
+harness; our evolution analyses cover the first 10 rounds
+(r0–r9). Each Editor invocation proposes up to 3 candi-
+date patches. Acceptance decisions are based on evaluation
+results from the validation pool. Candidates are evaluated
+against the parent harness on matched validation questions
+using sequential evaluation, with up to 500 questions in an
+ordinary evaluation. Evaluation can be extended to 1,000
+questions for candidates with positive but inconclusive gains.
+To prevent excessive inference costs during evolution, accep-
+tance additionally requires an inference API cost no greater
+than 1.5 times that of the parent harness. Evaluation may
+stop early for unpromising or excessively costly candidates.
+Model API prices are provided in Table 8 (Appendix B.4).
+Baselines.We compare against direct video models, tool-
+using video agents, and self-evolving agents. Direct video
+models receive 256 frames on the first four benchmarks and
+64 frames on MMVU, while agent baselines retain their re-
+spective observation procedures. We prioritize open-source
+implementations of the agent baselines and align their back-
+bone models with ours where the implementations permit.
+All measured baselines use the same test splits and subtitle
+availability. Baseline implementations and configurations
+are detailed in Section B.5. Scores quoted from prior work
+are marked separately and retain their original backbones
+and evaluation scopes. Unavailable benchmark results are
+marked with a dash (–). We also report the starting harness
+as VideoCoEvo (Initial).
+4.2 Main Results
+Table 1 shows that VideoCoEvo improves accuracy over its
+initial harness on all five benchmarks, raising the unweighted
+mean from 76.48% to 80.28%, a gain of 3.80 percentage
+points. On MLVU-Test and MMVU, two external bench-
+marks excluded from evolution, accuracy increases by 6.57
+and 4.43 percentage points, respectively. With the same
+decision and visual perception models, the initial VideoCo-
+Evo harness trails the hand-designed video agent LensWalk
+(78.77%). From this starting point, harness evolution takes
+VideoCoEvo from trailing LensWalk to leading it by 1.51
+points in mean accuracy. This shows that, with a fixed model
+configuration, harness evolution can further improve overall
+performance from an already competitive starting point and
+even enable the evolved harness to surpass a recent hand-
+designed baseline.
+We also evaluated the Editor’s DeepSeek Harness (DSH)
+directly as the Solver harness. Across the four bench-
+marks evaluated with DSH, the initial VideoCoEvo Solver
+trailed the DSH-based Solver in unweighted mean accuracy
+(74.29% vs. 74.91%). After evolution, VideoCoEvo outper-
+formed the DSH-based Solver on all four benchmarks by an
+6
+[PDF page 7]
+Table 1. Video understanding accuracy (%) on five benchmarks. The first three are evolution-source benchmarks evaluated on held-out
+videos, while MLVU-Test and MMVU provide external evaluation. Avg. is the unweighted mean across all five benchmarks and is reported
+when all five scores are available. Bold and underlined values denote the highest and second-highest displayed accuracies, respectively.
+Evolution-source benchmarks External evaluation
+Model / method LongVideoBench Video-MME LVBench MLVU-Test MMVU Avg.
+API models
+Gemini 2.0 Flash [5]P 45.7L – 48.3 – – –
+GPT-5 [17]P 64.5L 78.1 60.1 77.7 – –
+Qwen3.8-Flash [13] 71.65 76.94 60.84 67.93 83.25 72.12
+Open-source models
+Qwen3.6-27B [20] 71.13 76.30 56.44 72.71 79.80 71.27
+Qwen3.8-27B [19] 66.09 73.80 47.19 64.54 77.34 65.79
+Kimi-VL-A3B-Instruct [18] 59.83 64.54 51.05 58.96 63.55 59.58
+GLM-4.6V-Flash [6] 57.74 69.91 48.40 56.97 68.97 60.40
+GLM-4.6V [6] 65.22 76.76 50.94 66.73 73.89 66.71
+Video-Zero-8B [32] 65.91 72.78 49.39 62.35 72.91 64.67
+Video agents
+MR. Video [12]P 61.6L 63.4 60.8 – – –
+LensWalk [7] 76.52 82.6970.85 78.0985.71 78.77
+VideoSeek [9] 76.00 77.78 64.25 68.53 82.76 73.86
+DrVideo [11] 58.78 67.69 51.93 60.76 72.41 62.31
+DSH as Solver harness [3] 73.04 79.91 70.41 76.29 – –
+Self-evolving agents
+VideoHarness-RSI [27] 64.87 70.28 56.66 61.95 – –
+Video-RSI [10] 72.52 74.44 53.03 68.73 – –
+VideoCoEvo (Initial) 76.35 80.00 69.31 71.51 85.22 76.48
+VideoCoEvo79.8381.02 72.83 78.09 89.66 80.28
+PScores reported in prior work under the original evaluation settings. VFull LongVideoBench val. LLongVideoBench long val.
+Table 2. Ablation of the Diagnostic Agent and policy evolution in VideoCoEvo. We report accuracy (%) on the five benchmarks. One variant
+edits the harness directly from failure traces, another keeps the Diagnostic Agent’s policy fixed, and the full method evolves that policy. Avg.
+is the unweighted mean across benchmarks. Subscripts show changes from VideoCoEvo (Initial) in percentage points.
+Evolution-source benchmarks External evaluation
+Variant LongVideoBench Video-MME LVBench MLVU-Test MMVU Avg.
+VideoCoEvo (Initial) 76.35 80.00 69.31 71.51 85.22 76.48
+VideoCoEvo w/o Diagnostic Agent81.04 +4.70 80.83+0.83 70.19+0.88 71.91+0.40 87.19+1.97 78.23+1.76
+VideoCoEvo w/o Policy Evolution82.09 +5.74 80.65+0.65 71.07+1.76 75.90+4.38 85.22+0.00 78.98+2.51
+VideoCoEvo79.83 +3.48 81.02+1.02 72.83+3.52 78.09+6.57 89.66+4.43 80.28+3.80
+average of 3.03 percentage points. This illustrates that an
+Editor running on a general-purpose harness can evolve a
+specialized Solver harness that outperforms the Editor’s own
+harness on the target task.
+4.3 Ablation Studies
+Table 2 compares three evolution variants against the same
+initial harness. VideoCoEvo w/o Diagnostic Agent gives
+raw failure traces directly to the Editor. VideoCoEvo w/o
+Policy Evolution uses a fixed diagnostic policy to generate
+structured diagnoses and issue cards for the current Solver
+in each round. Full VideoCoEvo uses harness modification
+outcomes to refine the diagnostic policy, whose editable com-
+ponents are per-question failure diagnosis and attribution,
+diagnosis aggregation, and editing guidance. All three vari-
+ants share the same initial Solver, editable harness space,
+and acceptance rules.
+4.3.1 Component Contributions
+Structured diagnostic guidance increases mean accuracy
+from 78.23% to 78.98%, a gain of 0.75 percentage points
+over direct editing from raw failure traces. Evolving the
+diagnostic policy further raises mean accuracy to 80.28%,
+a gain of 1.30 percentage points over the fixed policy and
+2.05 points over raw-trajectory editing. Among the three
+evolution variants, the evolving-policy variant performs best
+on four of the five benchmarks, and the fixed-policy variant
+scores highest on LongVideoBench.
+7
+[PDF page 8]
+Metric Fixed policy Evolving policy
+Members per card46.4→53.4 39.4→17.6
+Question types per card22.4→24.6 19.8→10.4
+Normalized type entropy0.767→0.796 0.686→0.550
+Table 3. Scope of the selected issue cards. Arrows show changes
+from the first five rounds to the last five rounds. Each value is an
+equal-weight mean over the rounds in its phase.
+4.3.2 Diagnostic Outputs and Editing Outcomes
+We compare the first ten rounds of VideoCoEvo w/o Policy
+Evolution (Fixed) and full VideoCoEvo (Evolving). We
+average rounds equally within the early phase (r0–r4) and
+the late phase (r5–r9). The card analyses use the issue card
+selected for editing in each round.
+More focused issue cards.Table 3 shows how the selected
+cards change during evolution. With policy evolution, the
+mean number of members per card decreases from 39.4 to
+17.6, the number of represented question types falls from
+19.8 to 10.4, and normalized question-type entropy drops
+from 0.686 to 0.550. All three measures increase under the
+fixed policy. The narrower scope gives the Editor a more
+clearly defined set of failures to target in each round, with
+the aim of limiting the impact of edits on other questions.
+Better-grounded failure attributions.We use GPT-6-
+Astra to assess whether each sampled question’s execution
+trace provides sufficient evidence for the failure mechanism
+proposed in its issue card. The reviewer receives the card,
+question, and saved Solver trajectory, including tool calls,
+observations, checks, and the final answer. We randomly
+audit up to 15 members per selected card, yielding 285 card–
+question pairs across 20 cards. For each card, we compute
+the fraction of sampled questions with sufficient trace evi-
+dence and average these fractions equally across rounds. As
+shown in Figure 3, the rate of trace-grounded attributions
+rises from 48.0% to 62.0% with policy evolution and falls
+from 53.3% to 36.0% under the fixed policy, a late-phase
+gap of 26.0 percentage points. Together with Table 3, these
+results show that issue cards become more focused as the di-
+agnostic policy evolves, with stronger trace support for their
+proposed failure mechanisms. Audit counts and aggregation
+details are provided in Section C.
+Fewer validation regressions.Across the first ten rounds,
+the fixed-policy and evolving-policy runs have similar mean
+target repair rates, 21.67% and 21.97%, respectively. Their
+mean validation-pool regression rates are 8.36% and 6.55%,
+a 21.7% relative reduction with policy evolution. The
+evolving-policy run has a lower regression rate in eight of
+First 5 rounds
+(r0–r4)
+Last 5 rounds
+(r5–r9)
+0%
+20%
+40%
+60%
+80%
+53.3%
+36.0%
+Fixed policy
+First 5 rounds
+(r0–r4)
+Last 5 rounds
+(r5–r9)
+48.0%
+62.0%
+Evolving policy
+Trace-grounded attributions (%)
+Figure 3. GPT-6-Astra evaluation of failure-mechanism attributions
+in selected issue cards.
+the ten rounds. These results suggest that edits guided by
+the evolving policy better preserve the Solver’s previously
+correct behavior while repairing a similar share of targeted
+failures. Per-round rates and metric definitions are reported
+in Table 11 (Appendix C).
+The three analyses provide complementary evidence for
+the benefits of diagnostic-policy evolution. More focused
+issue cards give the Editor clearer revision targets, while
+stronger trace support provides a firmer basis for the pro-
+posed failure mechanisms. At similar target repair rates,
+fewer validation regressions indicate that the resulting ed-
+its better preserve the Solver’s previously correct behavior.
+Together, these findings suggest that evolving diagnostic
+guidance helps turn failure feedback into targeted harness
+revisions with fewer unintended regressions, and support the
+value of co-evolving.
+4.4 Evolution Analysis
+We evaluate the shared initial harness and the final harnesses
+under fixed and evolving diagnostic policies on 1,496 held-
+out test questions to examine changes in Solver behavior.
+Both evolved harnesses average one global overview call
+per question, up from 0.51 initially. Under the fixed policy,
+the Editor builds the custom zoom tool zoom_inspect
+from the provided primitive interfaces. The Solver averages
+0.30 calls per question, illustrating the Editor’s ability to
+construct specialized tools. The evolving-policy harness re-
+tains the original six external tool types but changes their
+use: inspect_interval calls increase to 1.64 per ques-
+tion, with more frequent segment scans for finer visual detail
+and fewer OCR and transcript requests to balance resource
+use and limit overhead. As Table 4 shows, both evolved
+harnesses make more tool requests and process more frames
+per question than the initial harness. At similar nominal API
+costs, the evolving-policy harness processes 61.70 frames
+per question versus 55.64 under the fixed policy. These
+changes suggest that the evolving-policy harness adjusts
+tool scheduling to devote more of its inference budget to
+locating and inspecting visual evidence, helping the Solver
+answer long-video questions. Tool-level request statistics
+8
+[PDF page 9]
+Metric Initial Fixed Evolving
+External tool types used 6 7 6
+Total tool requests 5,661 6,884 7,079
+Tool requests per question 3.78 4.60 4.73
+Tool request increase (%) — 21.60 25.05
+Visual frames per question 34.17 55.64 61.70
+Relative nominal API cost1.00×1.51×1.53×
+Table 4. Tool use and inference resources on 1,496 held-out test
+questions. Nominal API costs are reported relative to the initial
+harness.
+are provided in Table 12 (Appendix C).
+5 Conclusion
+We introduced VideoCoEvo, a framework that co-evolves
+the Solver harness and diagnostic policy for long-video un-
+derstanding with frozen model weights. Paired validation
+determines which harness revisions to adopt and provides
+feedback for adapting the diagnostic policy as the harness
+changes. Across five benchmarks, VideoCoEvo achieves
+80.28% mean accuracy, improving over the initial harness,
+the fixed-policy variant, and raw-trace editing by 3.80, 1.30,
+and 2.05 percentage points, respectively. Our analyses as-
+sociate diagnostic policy evolution with more focused issue
+cards, better-grounded failure attributions, and fewer valida-
+tion regressions at a similar target repair rate.
+Acknowledgments
+This work was supported by Alibaba Group through Alibaba
+Research Intern Program.
+LLM Usage Statement
+LLMs and VLMs are components of the proposed co-
+evolution framework. Qwen3.7-Max performs Solver de-
+cision making, Qwen3.6-Plus provides visual perception,
+and DeepSeek-V4-Pro supports the Diagnostic Agent and
+Harness Editor. Model-generated diagnoses, issue cards, di-
+agnostic policy texts, candidate patches, and executable tools
+are used in the harness evolution process. Model configura-
+tions and baseline models are documented in the experimen-
+tal setup and comparison tables. In the ablation analysis, we
+used GPT-6-Astra to evaluate failure-mechanism attributions
+in issue cards against the corresponding execution traces. We
+used OpenAI Codex to assist with code inspection, literature
+lookup, and manuscript polishing.
+The authors retain full responsibility for the scientific
+claims, references, code, experimental results, and all AI-
+assisted content in this work.
+References
+[1] Lakshya A Agrawal, Shangyin Tan, Dilara Soylu, Noah
+Ziems, Rishi Khare, Krista Opsahl-Ong, Arnav Singhvi,
+Herumb Shandilya, Michael J Ryan, Meng Jiang, et al. Gepa:
+Reflective prompt evolution can outperform reinforcement
+learning. InInternational Conference on Learning Represen-
+tations, pages 8479–8565, 2026.
+[2] Guo Chen, Yicheng Liu, Yifei Huang, Baoqi Pei, Jilan Xu,
+Yuping He, Tong Lu, Yali Wang, and Limin Wang. Cg-bench:
+Clue-grounded question answering benchmark for long video
+understanding. InInternational Conference on Learning
+Representations, pages 45647–45682, 2025.
+[3] DeepSeek-AI. Deepseek harness: Everything is a plugin.
+https://github.com/deepseek-ai/deepseek-
+harness, 2026.
+[4] Chaoyou Fu, Yuhan Dai, Yongdong Luo, Lei Li, Shuhuai
+Ren, Renrui Zhang, Zihan Wang, Chenyu Zhou, Yunhang
+Shen, Mengdan Zhang, et al. Video-mme: The first-ever
+comprehensive evaluation benchmark of multi-modal llms in
+video analysis. In2025 IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 24108–24118. IEEE,
+2025.
+[5] Google. Gemini 2.0 flash model card.https://storage.
+googleapis. com/model-cards/documents/gemini-2-flash. pdf,
+2025.
+[6] Wenyi Hong, Wenmeng Yu, Xiaotao Gu, Guo Wang, Guobing
+Gan, Haomiao Tang, Jiale Cheng, Ji Qi, Junhui Ji, Lihang Pan,
+et al. Glm-4.5 v and glm-4.1 v-thinking: Towards versatile
+multimodal reasoning with scalable reinforcement learning.
+arXiv preprint arXiv:2507.01006, 2025.
+[7] Keliang Li, Yansong Li, Hongze Shen, Mengdi Liu, Hong
+Chang, and Shiguang Shan. Lenswalk: Agentic video under-
+standing by planning how you see in videos.arXiv preprint
+arXiv:2603.24558, 2026.
+[8] Susan Liang, Jianmin Wu, and Daxiang Dong. Vidharness:
+Evolving agent harnesses for cost-efficient long video under-
+standing.arXiv preprint arXiv:2609.38413, 2026.
+[9] Jingyang Lin, Jialian Wu, Jiang Liu, Ximeng Sun, Ze Wang,
+Xiaodong Yu, Jiebo Luo, Zicheng Liu, and Emad Barsoum.
+Videoseek: Long-horizon video agent with tool-guided seek-
+ing.arXiv preprint arXiv:2603.20185, 2026.
+[10] Bingjun Luo, Jialin Guo, and Siqi Li. Video-rsi: Recursive
+self-improvement of video understanding agents via harness
+evolution.arXiv preprint arXiv:2609.37950, 2026.
+[11] Ziyu Ma, Chenhui Gou, Hengcan Shi, Bin Sun, Shutao Li,
+Hamid Rezatofighi, and Jianfei Cai. Drvideo: Document
+retrieval based long video understanding. In2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 18936–18946. IEEE, 2025.
+[12] Ziqi Pang and Yu-Xiong Wang. Mr. video:" mapreduce" is
+the principle for long video understanding.arXiv preprint
+arXiv:2504.16082, 2025.
+[13] Qwen Team. Qwen3.8-Flash-Next: A new architecture, to-
+wards ultimate cost-efficiency, 2026.
+[14] Qwen Team. Qwen3.6-35B-A3B: Agentic coding power, now
+open to all, 2026.
+9
+[PDF page 10]
+[15] Qwen Team. Qwen3.6-Plus: Towards real world agents, 2026.
+[16] Qwen Team. Qwen3.7: The agent frontier, 2026.
+[17] Aaditya Singh, Adam Fry, Adam Perelman, Adam Tart, Adi
+Ganesh, Ahmed El-Kishky, Aidan McLaughlin, Aiden Low,
+AJ Ostrow, Akhila Ananthram, et al. Openai gpt-5 system
+card.arXiv preprint arXiv:2601.03267, 2025.
+[18] Kimi Team, Angang Du, Bohong Yin, Bowei Xing, Bowen
+Qu, Bowen Wang, Cheng Chen, Chenlin Zhang, Chenzhuang
+Du, Chu Wei, et al. Kimi-vl technical report.arXiv preprint
+arXiv:2504.07491, 2025.
+[19] Qwen Team. Qwen3. 8-max: A new bar for coding and
+cowork.Qwen release announcement, 2026.
+[20] Qwen Team. Qwen3. 6-27b: Flagship-level coding in a 27b
+dense model, 2026.
+[21] RapidAI Team. Rapid OCR: Ocr toolbox. https://
+github.com/RapidAI/RapidOCR, 2021.
+[22] Weihan Wang, Zehai He, Wenyi Hong, Yean Cheng, Xiaohan
+Zhang, Ji Qi, Ming Ding, Xiaotao Gu, Shiyu Huang, Bin
+Xu, et al. Lvbench: An extreme long video understanding
+benchmark. In2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 22958–22967. IEEE, 2025.
+[23] Xiaohan Wang, Yuhui Zhang, Orr Zohar, and Serena Yeung-
+Levy. Videoagent: Long-form video understanding with
+large language model as agent. InEuropean Conference on
+Computer Vision, pages 58–76. Springer, 2024.
+[24] Ziyang Wang, Shoubin Yu, Elias Stengel-Eskin, Jaehong
+Yoon, Feng Cheng, Gedas Bertasius, and Mohit Bansal.
+Videotree: Adaptive tree-based video representation for llm
+reasoning on long videos. In2025 IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, pages 3272–3282.
+IEEE, 2025.
+[25] Haoning Wu, Dongxu Li, Bei Chen, and Junnan Li.
+Longvideobench: A benchmark for long-context interleaved
+video-language understanding.Advances in Neural Informa-
+tion Processing Systems, 37:28828–28857, 2024.
+[26] Anyi Xu, Bangcai Lin, Bing Xue, Bingxuan Wang, Bingzheng
+Xu, Bochao Wu, Bowei Zhang, Chaofan Lin, Chen Dong,
+Chenchen Ling, et al. Deepseek-v4: Towards highly ef-
+ficient million-token context intelligence.arXiv preprint
+arXiv:2606.19348, 2026.
+[27] Guoyang Xu and Hao Chen. Videoharness-rsi: Recur-
+sive harness self-improvement for long-video understand-
+ing with frozen vision-language models.arXiv preprint
+arXiv:2608.24302, 2026.
+[28] Weixin Xu, Yifan Liu, Yi Wang, Mingfei Rong, Zhenyu
+Yang, Zhisheng Zhong, Shengsheng Qian, and Changsheng
+Xu. Videoevoharness: Self evolving agent harness from
+unlabeled videos for video understanding.arXiv preprint
+arXiv:2610.15389, 2026.
+[29] Sen Yang, Boqiang Duan, Jing Yang, Weihao Bo, Jie Liu,
+Boyuan Tong, Ze Feng, Wenkang Zhang, Jingdong Wang,
+and Hua Wu. Online video agent harness for long video
+understanding.arXiv preprint arXiv:2609.12818, 2026.
+[30] Jiayi Zhang, Jinyu Xiang, Zhaoyang Yu, Fengwei Teng,
+Xionghui Chen, Jiaqi Chen, Mingchen Zhuge, Xin Cheng,
+Sirui Hong, Jinlin Wang, et al. Aflow: Automating agentic
+workflow generation. InInternational Conference on Learn-
+ing Representations, pages 34040–34077, 2025.
+[31] Jenny Zhang, Shengran Hu, Cong Lu, Robert Lange, and Jeff
+Clune. Darwin gödel machine: Open-ended evolution of self-
+improving agents. InInternational Conference on Learning
+Representations, pages 104223–104294, 2026.
+[32] Ruixu Zhang, Deyi Ji, Lanyun Zhu, Xuanyi Liu, Yuxin Meng,
+Ruihang Chu, and Yujiu Yang. Video-zero: Self-evolution
+video understanding.arXiv preprint arXiv:2605.14733, 2026.
+[33] Xiaoyi Zhang, Zhaoyang Jia, Zongyu Guo, Jiahao Li, Bin Li,
+Houqiang Li, and Yan Lu. Deep video discovery: Agentic
+search with tool use for long-form video understanding.Ad-
+vances in Neural Information Processing Systems, 38:89863–
+89895, 2026.
+[34] Yuelin Zhang, Sijie Cheng, Chen Li, Zongzhao Li, Yuxin
+Huang, Yang Liu, and Wenbing Huang. Recurrent reason-
+ing with vision-language models for estimating long-horizon
+embodied task progress. InProceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 41150–41159, 2026.
+[35] Yilun Zhao, Haowei Zhang, Lujing Xie, Tongyan Hu, Guo
+Gan, Yitao Long, Zhiyuan Hu, Weiyuan Chen, Chuhan Li,
+Zhijian Xu, et al. Mmvu: Measuring expert-level multi-
+discipline video understanding. In2025 IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition, pages
+8475–8489. IEEE, 2025.
+[36] Junjie Zhou, Yan Shu, Bo Zhao, Boya Wu, Zhengyang Liang,
+Shitao Xiao, Minghao Qin, Xi Yang, Yongping Xiong, Bo
+Zhang, et al. Mlvu: Benchmarking multi-task long video
+understanding. In2025 IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 13691–13701. IEEE,
+2025.
+10
+[PDF page 11]
+Appendix
+A Dataset Splits
+Table 5 summarizes the question counts for the evolution and
+evaluation data. Train is the evolution working set used for
+failure analysis and Editor trials, Valid is the validation parti-
+tion, and Test contains the held-out questions. MLVU-Test
+and MMVU are used exclusively for testing. For MMVU,
+we select the 203 multiple-choice questions whose videos are
+strictly longer than 60 seconds from the official validation
+set. Evolution and held-out evaluation use disjoint videos.
+Dataset Train Valid Test Total
+LVBench 160 480 909 1,549
+LongVideoBench (long) 100 301 575 976
+Video-MME (medium+long) 180 540 1,080 1,800
+MLVU-Dev (MC tasks 1–7) 206 617 1,351 2,174
+MLVU-Test 0 0 502 502
+MMVU (MC,>60s) 0 0 203 203
+Total 646 1,938 4,620 7,204
+Table 5. Dataset splits in number of QA pairs.
+The main evaluation in Table 1 combines the held-out
+LongVideoBench, Video-MME, and LVBench splits with
+MLVU-Test and the MMVU subset above, totaling 3,269
+questions. The additional 1,351 held-out MLVU develop-
+ment questions are included in the Test column above but
+excluded from that five-benchmark main evaluation. We will
+release our dataset splits to enable exact reproduction of our
+evaluation setup.
+B Implementation Details
+B.1 Model Call Configurations
+Table 6 lists the model choices, thinking settings, and con-
+figured output-token caps for the Solver, Diagnostic Agent,
+and Harness Editor. Table 8 reports the exact model version
+identifiers and inference API prices. Token caps apply per
+model request. All model weights remain frozen, and the
+main comparisons fix the Solver models and thinking set-
+tings. Optional answer verification is disabled in the initial
+harness. The Editor uses an external DSH profile, which
+controls its output-token cap. Models used by the primitive
+interfaces are listed separately in Table 7.
+B.2 Primitive Interface Implementations
+The Editor can compose five primitive operations into exe-
+cutable tools: look, ocr, captions, search, and ask.
+Table 7 summarizes their inputs and outputs, implementa-
+tions, and call configurations.
+Shared execution limits.Each custom-tool invocation al-
+lows at most 12 primitive calls within 240 seconds. Custom
+tool code is limited to 4,000 characters and checked before
+evaluation. The initial Solver allows 11 decision steps, with
+per-question limits of 256 observation frames and 64 percep-
+tion calls. OCR frames are counted separately. All LLM and
+VLM calls are included in the Solver’s inference cost.
+B.3 Execution Isolation
+We use Bubblewrap (bwrap) to restrict filesystem access
+during Editor sessions and custom-tool execution. The Edi-
+tor can access training examples and traces, while validation
+and test annotations and other experimental arms’ records are
+excluded from its filesystem view. Each arm maintains sepa-
+rate caches, caption indices, and DSH session histories. Cus-
+tom tools run in separate Python processes without access
+to project data, reference answers, or API credentials. They
+invoke primitive interfaces through a parent-process proxy
+that enforces call budgets and records API costs. Execution
+is refused if the required sandbox cannot be established.
+B.4 Model Versions and API Pricing
+We measure problem-solving cost as the total API cost of
+the model calls made by an agent to answer a question. This
+measure accounts for model-specific prices and token usage,
+providing a more direct measure of monetary expense than
+frame counts or model-call counts. Table 8 lists the exact
+model identifiers and API prices in USD per million tokens.
+B.5 Baseline Implementations and Configura-
+tions
+Shared settings.Our evaluations use the benchmark splits
+and subtitle settings described in Section A, covering 3,269
+questions in total. Unavailable scores are marked with a
+dash in Table 1. For MLVU-Test and MMVU, we compute
+accuracy by averaging the per-question scores over all 502
+and 203 questions, respectively, with 1 for a correct answer
+and 0 otherwise.
+Direct video models.We use released checkpoints with
+their native visual processors. We sample frames uniformly
+in time and retain their timestamps, using 256 frames for
+each of the first four benchmarks and 64 for MMVU. We
+run open-weight models in BF16 with thinking disabled and
+greedy decoding, allowing up to 1,024 output tokens. The
+pixel budget is capped at 262,144 per frame. We use the
+11
+[PDF page 12]
+Agent component / operation Model Thinking
+Max. output
+tokens
+Solver decision making Qwen3.7-Max On 8,000
+Diagnostic Agent: failure diagnosis DeepSeek-V4-Pro Off 500
+Diagnostic Agent: diagnosis aggregation DeepSeek-V4-Pro Off 3,000
+Diagnostic Agent: policy reflection DeepSeek-V4-Pro Off 2,500
+Harness Editor (DSH) DeepSeek-V4-Pro Profile: high –
+Table 6. Agent model choices and call configurations for the three-component diagnostic policy. Token limits apply per request. The DSH
+Editor usesreasoning_effort=highthrough its external profile, which also controls its output-token cap.
+Interface Input→output Implementation Call configuration / limits
+look Time interval, frame count, op-
+tional prompt → timestamps
+and visual observations.
+FFmpeg samples frames at uniform bin midpoints.
+Qwen3.6-Plus observes the frames with the ques-
+tion, options, and perception instructions.
+Thinking off. Up to 1,500 output
+tokens. 1–32 frames per call.
+ocr Time interval → recognized
+text, timestamps, and confi-
+dence scores.
+RapidOCR processes frames sampled at 1 fps
+through ONNX Runtime. Low-confidence and
+duplicate text is filtered.
+No LLM call. Confidence ≥0.5 .
+At most 80 detections. Initial pro-
+cessed span: 16 s.
+captions Optional time interval → over-
+lapping caption-index records.
+Qwen3.6-Plus describes 30-second segments using
+up to eight keyframes each. The index is cached
+per video and reused across questions.
+Thinking off. Up to 200 output to-
+kens per segment. Construction ex-
+cludes the question and answer la-
+bels.
+search Text query and result count k
+→ ranked segments, captions,
+and relevance explanations.
+Qwen3.6-Flash ranks the indexed captions. Re-
+turned segment identifiers are resolved and
+checked against the index.
+Thinking off. Up to 400 output to-
+kens. Query: 300 characters. k:
+1–8.
+ask Text prompt → auxiliary rea-
+soning response.
+Qwen3.6-Flash summarizes observations, com-
+pares events, or organizes results using only the
+supplied prompt.
+Thinking off, temperature 0. Up to
+800 output tokens. Prompt: 30,000
+characters.
+Table 7. Primitive interface implementations and their model dependencies. Limits refer to the initial configuration. Caption-index records
+contain visual descriptions rather than speech transcripts.
+Model identifier
+Input length
+per request Input Cached Output
+qwen3.7-max-2026-06-08(0,1M]1.65 0.33 4.95
+qwen3.6-plus-2026-04-02(0,256K]0.28 - 1.65
+(256K,1M]1.10 - 6.60
+qwen3.6-flash-2026-04-16(0,256K]0.17 - 0.99
+(256K,1M]0.66 - 3.96
+deepseek-v4-pro-0813(0,1M]1.65 0.14 3.30
+Table 8. Model identifiers and API prices in USD per million
+tokens. Input denotes cache misses; tiers depend on input length.
+A dash indicates unsupported implicit caching.
+released Video-Zero-8B v4 checkpoint. For Kimi-VL-A3B-
+Instruct, if the full input plus the 1,024-token output reserve
+exceeds the model’s context limit, we repeatedly halve the
+frame count until it fits. The question, subtitle text, and
+per-frame pixel budget remain unchanged.
+Video agents.For the video agents we evaluate, we re-
+tain the released observation procedures, prompts, and tools.
+Where feasible, we match the Solver’s backbones by using
+Qwen3.7-Max for reasoning and Qwen3.6-Plus for percep-
+tion. With this configuration, we enable thinking for rea-
+soning calls with a 4,096-token budget and disable it for
+visual calls. The LensWalk and VideoSeek adapters cap
+output at 8,192 tokens per request. VideoCoEvo (Initial)
+uses the shared starting harness and the settings described
+in Section B.2.
+Published results.The citations in Table 1 identify the
+sources of the models and methods. Scores marked with
+a superscript P come from the Video-RSI [ 10], VidHar-
+ness [8], VideoSeek [ 9], MR. Video [ 12], and DVD [ 33]
+papers. These scores reflect the original backbones and eval-
+uation scopes.
+12
+[PDF page 13]
+C Additional Evolution Analyses
+We analyze the fixed-policy and evolving-policy variants
+from Table 2 over rounds r0–r9. We use the card selected
+for editing in each round. The early phase covers r0–r4 and
+the late phase coversr5–r9.
+Issue card scope.Table 9 provides the complete card
+statistics. Member count measures the number of questions
+explicitly listed on a card, and question-type statistics de-
+scribe their composition. Lower type entropy indicates a
+more concentrated distribution of question types within the
+selected card.
+Fixed policy Evolving policy
+Metric Early Late Early Late
+Members per selected card 46.4 53.4 39.4 17.6
+Distinct question types 22.4 24.6 19.8 10.4
+Normalized type entropy 0.767 0.796 0.686 0.550
+Effective number of types 17.62 19.37 14.76 8.67
+Table 9. Complete statistics of selected issue cards. Early and late
+values average five rounds each.
+Failure-mechanism attribution analysis.We evaluate
+whether execution traces provide sufficient evidence for the
+failure mechanisms proposed in the issue cards. We ran-
+domly sample up to 15 questions from each selected card
+and evaluate all questions when a card contains fewer than
+15. We use GPT-6-Astra to assess these attributions, provid-
+ing it with the card’s mechanism description and revision
+suggestion, the question information, and both the saved
+full trace and its summary. The trace includes tool names,
+arguments, observations, checking behavior, and the final
+answer. We count an attribution as trace-grounded when
+GPT-6-Astra assignsfully supported, meaning that the trace
+provides sufficient evidence for the proposed failure mecha-
+nism. We also manually review a sample of GPT-6-Astra’s
+judgments and find a high level of agreement with human
+assessments.
+Table 10 reports evaluation counts and mean rates of
+trace-grounded attributions. For each card, we divide the
+number of trace-grounded attributions by the number of
+evaluated questions, then average the five card-level rates
+equally within each phase. With policy evolution, the mean
+support rate rises from 48.0% in the early phase to 62.0% in
+the late phase, whereas it falls from 53.3% to 36.0% under
+the fixed policy. The resulting 26.0-percentage-point late-
+phase gap indicates stronger trace support for the failure
+mechanisms proposed by the evolving policy.
+Policy / phase Cards Pairs Trace-grounded Rate (%)
+Fixed / early 5 75 40 53.3
+Fixed / late 5 75 27 36.0
+Evolving / early 5 75 36 48.0
+Evolving / late 5 60 34 62.0
+Table 10. GPT-6-Astra-based analysis of failure-mechanism attri-
+butions. The last column averages card-level rates equally within
+each five-round phase.
+Repair and regression.Target repair measures the frac-
+tion of targeted failures corrected by a candidate. Pool re-
+gression measures the fraction of validation questions that
+the parent answers correctly and the candidate answers in-
+correctly. Table 11 reports both metrics for each round and
+their equal-weight means over the ten rounds.
+Target repair (%) Pool regression (%)
+Round Fixed Evolving Fixed Evolving
+r0 16.7 20.8 5.60 4.33
+r1 11.1 27.8 5.42 4.89
+r2 16.7 16.7 8.58 6.50
+r3 25.0 19.4 4.42 4.44
+r4 19.4 30.6 9.92 5.61
+r5 27.8 16.7 8.67 6.50
+r6 27.8 11.1 5.17 5.69
+r7 27.8 13.3 12.00 7.33
+r8 22.2 33.3 10.33 8.33
+r9 22.2 30.0 13.50 11.83
+Mean 21.67 21.97 8.36 6.55
+Table 11. Target repair and validation-pool regression over rounds
+r0–r9. Mean values are calculated from the displayed round-level
+percentages.
+Tool use and inference resources.Table 4 summarizes
+tool use and inference resources on the 1,496-question test
+subset. Table 12 breaks down external requests by tool. Tool
+frequencies count external requests per question, including
+both harness-triggered and model-selected calls. Reported
+test costs are relative to the common initial harness.
+Tool Initial Fixed Evolving
+search_index1.00 1.00 1.00
+overview0.51 1.00 1.00
+scan_interval0.60 0.64 0.73
+inspect_interval1.08 1.07 1.64
+read_text0.20 0.22 0.15
+read_transcript0.41 0.37 0.21
+zoom_inspect0.00 0.30 0.00
+Table 12. Mean external tool requests per question for the initial
+and evolved harnesses.
+13
+[PDF page 14]
+D Solver Harness Evolution
+S Solver before update: two failures
+Q1. Where is the microphone of the second speaker?
+A. On the left side of the face B. On the right side of the face
+C. In the hand D. On the collar
+3758.62 s
+Targeted search
+3750-3766 s
+Answer D
+On the collar
+Keeps inspecting a late,
+different speaker.
+Q2. What is the brand of the vlogger's scented candle?
+A. London B. Cire Trudon
+C. Diptyque D. Jo Malone
+1180.88 s
+Targeted search
+1170-1320 s
+Answer C
+Diptyque
+Keeps inspecting a late,
+ambiguous candle/box
+scene.
+Diagnostic Agent: one shared issue card
+Incomplete Temporal Coverage
+Shared mechanism: fixation on one search region misses the relevant moment.
+Q1 + Q2 are members of the same 34-question card.
+Guidance: expand retrieval and verify earlier/later candidate regions before committing.
+Editor: one shared patch
+Preload: 5 -> 7 | Scan frames: 16 -> 20 | Min. span: 32 -> 24 s
+"inspect the earliest AND the latest candidate segment"
+Accepted: 15 repairs / 3 regressions on 200 paired validation questions.
+S Q1 after the same update
+249.38 s
+0-2000 s scan; 185-195 s
+and 240-256 s checks
+Answer B
+Right side of the face
+Returns to the second
+speaker and checks the
+headset boom.
+S Q2 after the same update
+225.00 s
+60-76 s and 210-226 s
+checks
+Answer D
+Jo Malone
+Finds earlier, more
+discriminative candle-label
+views.
+Figure 4.Failure diagnosis and harness revision.The Solver first answers video questions, and its incorrect answers and execution traces
+are passed to the Diagnostic Agent for analysis. The Diagnostic Agent groups 34 failures attributed to incomplete temporal coverage into one
+issue card and provides revision guidance to the Editor; two examples are shown here. The Editor produces a harness revision that broadens
+retrieval and temporal inspection. After the revision is validated and accepted, the Solver answers both illustrated questions correctly.
+14
+[PDF page 15]
+E Diagnostic Policy Evolution
+Q: What is the number of the student trainer that is further away from the camera compared to the 9772 student
+trainer?
+A. 9964 B. 9946
+C. 9679 D. 9619
+Inspected: 1733.00 s
+ Missed target: 1691.88 s
+ 9772 / 9619: same target frame
+Solver failure trace
+1. Index search points to 1710–1740 s because numbered tags are visible there.
+2. Repeated inspection reports 9723 and 9623, but never confirms the required reference person, 9772.
+3. The final reasoning rewrites the question: “9772” is likely a typo for “9723”.
+4. An additional check triggers more inspection of the same region; the answer remains A (9964).
+5. The target scene near 1693 s contains 9772 with 9619 behind him, but was not inspected.
+Same Solver harness and identical saved failure trace
+Diagnostic Agent
+Before evolution
+Issue card
+Premature Termination of Search
+Mechanism hypothesis
+The Solver stops scanning after finding one or a few instances of the
+target event, assuming the count is complete without verifying the
+remainder of the video.
+Suggested repair
+A conditional skill that, for count and localization questions,
+enforces a full-video scan completion check before the final answer
+is allowed.
+Diagnostic Agent
+After evolution
+Issue card
+Misalignment Between Retrieved Timestamp and Target Event
+Mechanism hypothesis
+The Solver retrieves a timestamp from an index or overview, but the
+inspected frames at that time show a different event, person, or a
+continuation of a prior scene, causing the Solver to miss the gold
+evidence window entirely.
+Suggested repair
+A conditional skill that, after an index hit, performs a localized scan
+around the hit to confirm the target's identity and temporal
+boundaries before accepting the evidence.
+Error analysis
+The earlier diagnosis broadly labels the failure as premature search termination but does not explain why repeated inspections remain
+unsuccessful. The later diagnosis identifies a mismatch between the retrieved segment and the question’s target. In this trace, the Solver never
+verifies 9772, substitutes 9723, and reasons about the wrong reference individual. The attribution thus becomes more specific and actionable,
+identifying target verification as the missing operation.
+Figure 5.Comparison of the Diagnostic Agent before and after evolution on the same Solver failure trace.The earlier issue card groups
+45 failed questions under the broad attribution of premature search termination. The evolved diagnostic policy identifies a mismatch between
+the retrieved segment and the question’s target as a more specific failure mechanism and groups 16 questions around it, recommending
+verification of the target’s identity before accepting evidence. The more focused attribution and repair objective provide the Harness Editor
+with more specific and actionable guidance, potentially limiting unintended changes to previously correct behavior. This is consistent with
+the lower mean validation regression rate, measured as the fraction of evaluated questions that change from correct to incorrect, under
+co-evolution compared with a fixed diagnostic policy in Table 11 (6.55% versus 8.36%).
+15

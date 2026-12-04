@@ -1,0 +1,739 @@
+SiftMax : Progressive MaxSim Reranking with Quantization Bounds for Multi-vector Retrieval
+
+Multi-vector retrieval captures fine-grained query–document interactions through MaxSim scoring, but evaluating these interactions remains expensive even after a dense retriever narrows the corpus to a candidate set.
+We present SiftMax , a progressive MaxSim reranking framework that uses quantization bounds to prune uncompetitive candidates and selectively refine token-level similarities. SiftMax composes RaBitQ inner-product bounds into token-level maximum similarity bounds and document-level MaxSim bounds.
+It first evaluates inexpensive 1-bit codes to filter candidates, then selectively accesses additional quantization bits for higher-precision scoring.
+To strengthen pruning, we derive a centroid optimization objective targeting expected squared inner-product error bounds, using the unit-norm property of ColBERT query vectors.
+We further introduce query bound propagation, which exploits similarities among query vectors to bound unevaluated token interactions and enable earlier document termination.
+Vector-pair skipping and early termination further reduce higher-precision computation, and final ranking uses quantized score estimates without retaining the original document vectors.
+On Science, at a MaxSim-ranking recall of 0.90, a pipeline with dense retrieval and SiftMax achieves $9.1\times$ and $10.1\times$ the QPS of PLAID and LEMUR, respectively.
+
+PVLDB Reference Format: PVLDB, 20(1): XXX-XXX, 2027. doi:XX.XX/XXX.XX † † This work is licensed under the Creative Commons BY-NC-ND 4.0 International License. Visit https://creativecommons.org/licenses/by-nc-nd/4.0/ to view a copy of this license. For any use beyond those covered by this license, obtain permission by emailing info@vldb.org . Copyright is held by the owner/author(s). Publication rights licensed to the VLDB Endowment. Proceedings of the VLDB Endowment, Vol. 20, No. 1 ISSN 2150-8097. doi:XX.XX/XXX.XX
+
+PVLDB Artifact Availability: The source code, data, and/or other artifacts have been made available at https://github.com/SimoneZeng/siftmax_repo .
+
+1. Introduction
+
+Figure 1. Search efficiency at a MaxSim-ranking recall of at least 0.90 on Science.
+
+Information retrieval is a fundamental component of search engines and retrieval-augmented generation systems ( Su et al., 2024 ; Pan et al., 2024 ; Ootomo et al., 2024 ; Huang et al., 2025 ) .
+Single-vector retrieval ( Wang et al., 2023 ; Wang et al., 2020 ; Wang et al., 2024 ) represents each query and document with a single vector and measures their similarity using a vector similarity function such as the inner product.
+To support token-level matching, ColBERT and ColBERTv2 ( Khattab and Zaharia, 2020 ; Santhanam et al., 2022b ) represent queries and documents with multiple vectors, one per token.
+By preserving token-level embeddings and measuring query–document similarity through late interaction, multi-vector retrieval can improve retrieval effectiveness over single-vector retrieval ( Jayaram, 2026 ; Li et al., 2023b ) . MaxSim is a widely used late-interaction scoring function for multi-vector retrieval ( Khattab and Zaharia, 2020 ; Lee et al., 2023 ; Li et al., 2023a ; Engels et al., 2023 ) .
+It measures the similarity between a query vector and a document vector using their inner product (IP).
+For each query vector, it takes the maximum inner product (MIP) over all vectors of a document.
+The MaxSim score is then computed as the sum of these MIPs over all query vectors ( Khattab and Zaharia, 2020 ; Faysse et al., 2025 ) .
+
+The retrieval effectiveness of MaxSim comes with substantial computational cost ( Santhanam et al., 2022a ; Santhanam et al., 2022b ) .
+A straightforward MaxSim evaluation compares every query vector with every vector in a document, which can contain dozens to hundreds of vectors ( Santhanam et al., 2022b ) .
+Existing multi-vector retrieval methods develop specialized indexes and filtering strategies to accelerate candidate 1 1 1 Throughout
+this paper, candidates refer to candidate documents. discovery and document scoring over the full corpus ( Santhanam et al., 2022a ; Scheerer et al., 2025 ; Bian et al., 2025 ; Tian et al., 2026 ; Dhulipala et al., 2024 ; Jääsaari et al., ) .
+PLAID ( Santhanam et al., 2022a ) indexes token vectors in an IVF index, storing each vector’s nearest centroid ID and scalar-quantized residual.
+It filters candidates by approximating MaxSim with centroids in place of document token vectors.
+For the remaining candidates, it reconstructs the vectors from their centroids and residuals, then computes MaxSim.
+WARP ( Scheerer et al., 2025 ) uses XTR representations ( Lee et al., 2023 ) and approximates document scores from token-level retrieval results.
+GEM ( Tian et al., 2026 ) discovers candidate documents through graph traversal.
+MUVERA ( Dhulipala et al., 2024 ) and LEMUR ( Jääsaari et al., ) map multi-vector representations into fixed-dimensional encodings for candidate retrieval, followed by exact MaxSim reranking.
+These approaches improve retrieval efficiency, but fine-grained candidate evaluation on MaxSim can remain costly, because it involves many query–document token-pair comparisons.
+
+Search systems such as Qdrant ( Qdrant, ) and Vespa ( Bergum, 2024 ) support MaxSim reranking over candidates from a single-vector dense retriever, yet scoring each candidate can require many token-pair comparisons.
+We focus on accelerating this reranking stage independently of the dense retriever.
+The central question is: given a candidate set, how can we efficiently approximate its MaxSim ranking while avoiding unnecessary token-pair comparisons?
+
+Vector quantization provides a promising foundation by reducing representation size and supporting inexpensive similarity estimation.
+However, simply replacing full-precision inner products with quantized estimates does not by itself eliminate unnecessary token-pair comparisons.
+Moreover, MaxSim combines a maximum over document tokens with a sum over query tokens.
+To support selective computation, uncertainty in individual inner-product estimates must be translated into decisions about which token-pairs to refine, which documents to discard, and when to stop evaluation.
+
+We present SiftMax , a progressive MaxSim reranking framework built on RaBitQ quantization ( Gao and Long, 2024 ; Gao et al., 2025b ) , which provides inner-product estimates with probabilistic error bounds for vector pairs.
+The central idea of SiftMax is to use quantization bounds to determine where additional computation is needed. Based on IVF-RaBitQ, we assign all vectors from all documents to centroids and quantize their residuals into quantization codes. SiftMax composes RaBitQ’s pairwise IP bounds into bounds on each query vector’s MIP
+to a document, and then sums these bounds to obtain document-level MaxSim bounds.
+It stores each vector’s quantization code
+in two parts: a 1-bit base code for inexpensive filtering and additional bits for higher-precision estimation.
+At query time, SiftMax first scans the base codes to prune uncompetitive candidates.
+It then selectively accesses additional bits for remaining candidates, producing approximate MaxSim scores without storing the original vectors.
+
+Effective progressive evaluation requires sufficiently tight bounds at low cost.
+In SiftMax , document vectors are grouped into clusters based on K-Means ,
+and RaBitQ quantizes each vector’s residual relative to its assigned centroid.
+The centroid therefore affects not only the quantized representation, but also the resulting IP error bound.
+In particular, this bound depends on both the document-to-centroid and query-to-centroid distances.
+Conventional K-Means clustering minimizes squared document-to-centroid distances alone, leaving the query-side factor unaccounted for.
+We therefore derive a centroid optimization objective that accounts for both factors.
+Using the unit-norm property of ColBERT vectors, we obtain a query-agnostic objective targeting the expected squared IP error bounds.
+We optimize this objective with fixed vector assignments to tighten the score bounds and improve pruning.
+
+We further address the loose bounds arising from partially evaluated query vectors.
+Before a query vector is evaluated against a document, its trivial MIP upper bound is one because both query and document vectors are unit-normalized.
+Summing these trivial bounds across unevaluated query vectors can prevent document pruning even when the evaluated interactions indicate a poor match.
+We introduce query bound propagation to exploit similarities among query vectors.
+Given an evaluated query vector’s MIP upper bound, we derive an upper bound for an unevaluated query vector without scanning the document’s codes again.
+The propagation is safe whenever its input bounds hold.
+
+SiftMax integrates these techniques into two stages.
+During 1-bit filtering , it uses document-level bounds and query bound propagation to prune candidates against an evolving top- $K$ lower-bound threshold.
+During higher-precision refinement , it uses the 1-bit bounds to skip vector pairs that cannot attain a query token’s MIP .
+A mixed-precision pruning score supports within-document early termination, while processing candidates in descending upper-bound order supports cross-document early termination.
+The remaining documents are ranked using higher-precision MaxSim estimates.
+Together, these mechanisms concentrate computation on candidates and token interactions that are more likely to affect the final results.
+
+We make the following main contributions:
+
+We develop SiftMax , a progressive MaxSim reranking framework that composes quantization bounds across token and document levels, combining inexpensive 1-bit filtering with selective higher-precision evaluation.
+
+We derive a centroid optimization objective that targets squared RaBitQ IP error bounds and optimize it efficiently with fixed vector assignments.
+Furthermore, we introduce query MIP bound propagation to enable earlier document termination.
+
+We evaluate SiftMax on four datasets ( Santhanam et al., 2022b ; Thakur et al., 2021 ) .
+The experiments demonstrate favorable accuracy–efficiency trade-offs of SiftMax .
+Experiments using a shared dense retriever further isolate its reranking efficiency.
+Fig. 1 illustrates the throughput advantage of a dense-retrieval pipeline incorporating SiftMax at comparable MaxSim recall on Science dataset, where SiftMax achieves an order of magnitude performance improvement.
+
+2. Preliminaries
+
+This section defines the multi-vector retrieval problem and introduces RaBitQ inner-product estimation and its error bound.
+
+2.1. Problem Definition
+
+A multi-vector is a set of vectors representing an object. The multi-vector of a query is represented as $Q=\{q_{i}\}_{i=1}^{|Q|}$ , where $q_{i}$ is the vector of its $i$ -th query token. Similarly, for the corpus denoted by $\mathbb{D}=\{D_{j}\}_{j=1}^{|\mathbb{D}|}$ , the multi-vector of a document $D_{j}$ is defined as $D_{j}=\{v_{k}\}_{k=1}^{|D_{j}|}$ .
+
+All query- and document-token vectors are generated by ColBERTv2 ( Santhanam et al., 2022b ) and are unit-norm vectors in the same $d$ -dimensional space $\mathbb{R}^{d}$ .
+For simplicity, we denote the query by $Q$ without an additional query index since we consider one query at a time.
+The main notations used in the paper are summarized in Table 1 .
+
+Given a query $Q$ and a document multi-vector $D_{j}$ , their similarity is measured by the MaxSim score ( Khattab and Zaharia, 2020 )
+
+(1) $\mathcal{F}(Q,D_{j})=\sum_{i=1}^{|Q|}\max_{1\leq k\leq|D_{j}|}\langle q_{i},v_{k}\rangle,$
+
+where $\langle q_{i},v_{k}\rangle$ denotes the inner product between $q_{i}$ and $v_{k}$ .
+A straightforward way to compute the MaxSim score for a given query $Q$ and a document $D_{j}$ is to match every query vector $q_{i}$ against every document vector $v_{k}$ exhaustively.
+
+We focus on MaxSim reranking in a cascaded retrieval pipeline ( Qdrant, ; Bergum, 2024 ; Gangi Reddy et al., 2025 ; Ma et al., 2024 ; Meng et al., 2024 ) .
+Given a query $Q$ , a dense retriever supplies a candidate set $\mathcal{D}_{\mathrm{cand}}(Q)\subseteq\mathcal{D}$ containing $N_{\mathrm{cand}}$ documents.
+The target ranking consists of the $K$ documents with the highest MaxSim scores within this set, where $K\leq N_{\mathrm{cand}}$ .
+We study how to approximate this ranking efficiently by avoiding unnecessary token comparisons and higher-precision computation.
+The dense retriever is interchangeable for SiftMax uses a supplied candidate set.
+
+Table 1. Key Notations
+
+Notation Definition
+
+$Q=\{q_{i}\}_{i=1}^{|Q|}$ The multi-vector of a query $Q$ .
+
+$D_{j}=\{v_{k}\}_{k=1}^{|D_{j}|}$ The multi-vector of a document $D_{j}$ .
+
+$\mathbb{D}=\{D_{j}\}_{j=1}^{|\mathbb{D}|}$ The corpus with $|\mathbb{D}|$ documents.
+
+$\mathbb{D}_{\text{cand}}(Q)\subseteq\mathbb{D}$ The candidate document set of query $Q$ .
+
+$s_{i,k}$ The inner product between $q_{i}$ and $v_{k}$ .
+
+$\mathcal{F}(Q,D_{j})$ The MaxSim score between $Q$ and $D_{j}$ .
+
+$C=\{c_{h}\}_{h=1}^{|C|}$ The centroids of all document vectors in $\mathbb{D}$ .
+
+$b,\beta$ The number of quantization bits and the precision $\beta\in\{1,b\}$ currently used.
+
+$l_{i,j}^{(\beta)},u_{i,j}^{(\beta)}$ Lower and upper bounds on the max similarity between $q_{i}$ and $D_{j}$ under $\beta$ -bit quantization.
+
+$\widehat{u}_{m},\widetilde{u}_{m}$ Safe and relaxed propagated 1-bit MIP upper bound of query vector $q_{m}$ on $D_{j}$ , respectively.
+
+$L_{j}^{(\beta)},U_{j}^{(\beta)}$ Lower and upper bounds on the MaxSim score between $Q$ and $D_{j}$ under $\beta$ -bit quantization.
+
+2.2. RaBitQ IP Estimation and Error Bounds
+
+RaBitQ is a randomized vector quantization method that provides unbiased distance estimates with probabilistic error bounds ( Gao and Long, 2024 ; Gao et al., 2025b ) .
+We adopt RaBitQ combined with an inverted file (IVF) index (i.e., IVF-RaBitQ ( Gao and Long, 2024 ) ), where document vectors are partitioned into clusters,
+each associated with a centroid. RaBitQ then quantizes the residual between each document vector and its assigned centroid after applying a shared random orthogonal rotation.
+We use its inner-product estimator and error bound
+for progressive MaxSim reranking.
+For notational simplicity, we use $v$ , $c$ , and $q$ to denote the document vector, its assigned centroid, and the query vector after applying the same random orthogonal rotation in RaBitQ ( Gao and Long, 2024 ) .
+Let $r=v-c$ and $\widetilde{r}=r/\lVert r\rVert$ be its residual and normalized residual direction, respectively. Let unit vector $\overline{r}$ be the quantization code of $\widetilde{r}$ . RaBitQ ( Gao and Long, 2024 ; Gao et al., 2025b ) estimates the centered inner product $\langle r,q-c\rangle$ by
+
+(2) $\widehat{\langle r,q-c\rangle}=\lVert r\rVert\frac{\langle\overline{r},q-c\rangle}{\langle\overline{r},\widetilde{r}\rangle}.$
+
+The inner product with the document vector is then
+estimated by adding back the exact centroid terms:
+
+(3) $\displaystyle\widehat{\langle v,q\rangle}$ $\displaystyle=\widehat{\langle r,q-c\rangle}+\langle r,c\rangle+\langle c,q\rangle.$
+
+Hence, the approximation error in $\langle v,q\rangle$ only comes from estimating the centered inner product.
+The error bound of this inner-product estimate can be factorized as
+
+(4) $\epsilon(v,q;c)=F(v,c)\,G(q,c),$
+
+where $G(q,c)=\lVert q-c\rVert$ is the query-side factor and
+
+(5) $F(v,c)=\lVert r\rVert\sqrt{\frac{1-\langle\overline{r},\widetilde{r}\rangle^{2}}{\langle\overline{r},\widetilde{r}\rangle^{2}}}\frac{\epsilon_{0}}{\sqrt{d-1}}$
+
+is the data-side factor. Here, $d$ is the vector dimension,
+and $\epsilon_{0}$ controls the confidence level of the RaBitQ error bound. Specifically, the bound holds with probability at least $(1-\delta)$ ,
+where $\delta=2e^{-c_{0}\epsilon_{0}}$ and $c_{0}$ is a constant.
+
+3. Building and Tightening Bounds
+
+To alleviate the computational bottleneck of multi-vector reranking, we develop a progressive pruning framework built on the RaBitQ IP bounds in Section 2.2 .
+Effective pruning requires sufficiently tight bounds.
+Since the RaBitQ IP error bound depends on the centroid through both the document- and query-side factors in Eq. ( 4 ), we optimize
+the centroids to tighten the IP bounds during indexing (Section 3.1 ) and quantize all document vectors using the optimized centroids.
+At query time, we compose the pairwise IP bounds into MIP bounds for individual query vectors and sum them to obtain MaxSim bounds for each query–document pair
+(Section 3.2 ).
+These bounds guide candidate pruning and selective computation during progressive reranking.
+
+3.1. Centroid Optimization for Tighter Bounds
+
+In SiftMax , we pool the vectors from all documents in the corpus and cluster vectors based on K-Means to construct the IVF index with centroids $C=\{c_{h}\}_{h=1}^{|C|}$ .
+Each document vector $v_{k}$ is assigned to a centroid $c(v_{k})$ , and RaBitQ quantizes the rotated residual between the vector and its centroid $r_{k}=v_{k}-c(v_{k})$ .
+Existing multi-vector retrieval methods (e.g., PLAID and GEM ( Santhanam et al., 2022a ; Tian et al., 2026 ) ) use unit-normalized centroids to approximate document vectors in MaxSim evaluation.
+In contrast, SiftMax uses centroids for residual quantization and IP estimation, without requiring them to be unit vectors.
+This flexibility allows us to revisit how centroids are chosen in IVF-RaBitQ.
+The original IVF-RaBitQ framework obtains centroids through conventional K-Means clustering ( Gao and Long, 2024 ) , which minimizes the within-cluster sum of squared distances rather than the RaBitQ error bounds in Eq. ( 4 ). Hence, we optimize the centroids to directly target the RaBitQ error bounds.
+For clarity, we omit the subscripts $i$ , $j$ , and $k$ when there is no ambiguity.
+
+Query-Agnostic Objective. Based on Eq. ( 4 ), we seek to minimize the expected squared error bounds.
+Since the query vector $q$ is independent of the rotation matrix in index construction, we obtain
+
+(6) $\mathbb{E}_{q,\mathrm{rot}}\!\left[\epsilon^{2}\,\middle|\,v,c\right]=\mathbb{E}_{\mathrm{rot}}\!\left[F(v,c)^{2}\,\middle|\,v,c\right]\mathbb{E}_{q}\!\left[G(q,c)^{2}\right],$
+
+where $\mathbb{E}_{\mathrm{rot}}$ denotes the expectation over a random rotation.
+Next, we derive the data-side and query-side factors separately.
+
+For the data-side factor, let $\rho=\langle\overline{r},\widetilde{r}\rangle$ denote the angular alignment between the quantized and original residual directions.
+The data-side squared expectation gives
+
+(7) $\mathbb{E}_{\mathrm{rot}}\!\left[F(v,c)^{2}\,\middle|\,v,c\right]=\kappa\lVert v-c\rVert^{2},\qquad\kappa=\frac{\epsilon_{0}^{2}}{d-1}\mathbb{E}_{\mathrm{rot}}\!\left[\frac{1-\rho^{2}}{\rho^{2}}\right].$
+
+Under a uniformly random orthogonal rotation, the distribution of $\rho$ is independent of the original residual direction and depends on the quantization precision and dimension.
+For example, the similarity $\rho$ of 1-bit RaBitQ is expected to be $0.8$ in high-dimensional vector space ( Gao and Long, 2024 ) .
+We therefore treat $\kappa$ as a constant with respect to $v$ and $c$ , making $\lVert v-c\rVert^{2}$ the data-side surrogate.
+
+For the query-side factor, let $\mu_{q}=\mathbb{E}_{q}[q]$ and $\nu_{q}=\mathbb{E}_{q}[\lVert q\rVert^{2}]$ denote the mean and second moment of the query-token distribution.
+The expected squared query-side factor is
+
+(8) $\mathbb{E}_{q}\!\left[G(q,c)^{2}\right]=\nu_{q}+\lVert c\rVert^{2}-2\mu_{q}^{\top}c.$
+
+Given that query vectors are unit-normalized in MaxSim evaluation ( Khattab and Zaharia, 2020 ; Faysse et al., 2025 ) , $\nu_{q}=1$ .
+Without a pre-specified query distribution, we adopt a zero-mean distribution of query vectors for centroid optimization, avoiding a preference for any mean query direction.
+Under this assumption, $\mu_{q}=\mathbf{0}$ and $\mathbb{E}_{q}[G(q,c)^{2}]=1+\lVert c\rVert^{2}$ .
+
+Now we combine the query- and data-side factors. Since $\kappa$ is independent of the centroid choice and can be omitted during centroid optimization, the expected squared error bound is proportional to $\lVert v-c\rVert^{2}(1+\lVert c\rVert^{2})$ . Hence, we formulate centroid optimization as minimizing the following query-agnostic objective:
+
+(9) $\mathcal{J}(C)=\sum_{h=1}^{\lvert C\rvert}\sum_{v\in\mathcal{X}_{h}}\lVert v-c_{h}\rVert^{2}\left(1+\lVert c_{h}\rVert^{2}\right),$
+
+where $\mathcal{X}_{h}$ contains the document vectors assigned to centroid $c_{h}$ .
+Hence, minimizing $\mathcal{J}(C)$ in Eq. ( 9 ) is equivalent to minimizing the total expected squared RaBitQ error bounds in Eq. ( 6 ) under the query-distribution assumptions above. Note that the proposed objective is an improvement for RaBitQ on unit-normalized vectors in general, which can be applied in both single-vector and multi-vector retrieval.
+
+Figure 2. Example of centroid optimization.
+
+Fixed-Assignment Optimization. We optimize centroids to reduce the expected squared IP error bounds. We refer to the set of document vectors assigned to a centroid as its cell. Fixing the assignment of document vectors to centroids, the objective in Eq. ( 9 ) is a sum of per-cell
+objectives, each depending only on its own centroid.
+Therefore, we can optimize each centroid independently while keeping its vectors in its cell.
+For a cell $\mathcal{X}_{h}$ , the objective in Eq. ( 9 ) becomes
+
+(10) $\mathcal{J}_{h}(c_{h})=(1+\lVert c_{h}\rVert^{2})\sum_{v\in\mathcal{X}_{h}}\lVert v-c_{h}\rVert^{2}.$
+
+This objective balances the total squared residual distance of the document vectors and the expected squared query-side factor $1+\lVert c_{h}\rVert^{2}$ .
+Moving the centroid towards the origin reduces the latter, but may increase the former.
+We obtain the optimized centroid $c_{h}$ by minimizing $\mathcal{J}_{h}(c_{h})$ .
+Specifically, for each cell $\mathcal{X}_{h}$ , let $m_{h}$ denote the mean of its assigned unit-normalized document vectors.
+For a fixed centroid norm, aligning the centroid with $m_{h}$ minimizes the total squared residual distance $\sum_{v\in\mathcal{X}_{h}}\lVert v-c_{h}\rVert^{2}$ in Eq. ( 10 ).
+For $m_{h}\neq\mathbf{0}$ , we therefore write $c_{h}=\delta_{h}m_{h}/\lVert m_{h}\rVert$ , where $\delta_{h}\geq 0$ is the centroid norm.
+With the direction fixed, we numerically minimize $\mathcal{J}_{h}(\delta_{h}m_{h}/\lVert m_{h}\rVert)$ over the single scalar $\delta_{h}$ .
+The optimal norm satisfies $\delta_{h}\leq\lVert m_{h}\rVert$ , where the optimized centroid lies between $m_{h}$ and the origin.
+If $m_{h}=\mathbf{0}$ , the optimal centroid is $\mathbf{0}$ . As illustrated in Fig. 2 , the optimized centroid would shift from the mean of the assigned document vectors towards the origin, as it would have a smaller $(1+\lVert c_{h}\rVert^{2})$ and thus achieve a better objective value. This optimization minimizes the expected squared IP error bound for each cell under the zero-mean query-distribution assumption.
+
+3.2. From IP Bounds to MIP and MaxSim Bounds
+
+With the optimized centroids, we construct RaBitQ IP bounds and compose them into MIP and MaxSim bounds.
+For a query vector $q_{i}$ and a document vector $v_{k}$ of document $D_{j}$ , let $s_{i,k}=\langle q_{i},v_{k}\rangle$ denote the inner product similarity.
+Based on the $\beta$ -bit RaBitQ quantization codes, RaBitQ ( Gao and Long, 2024 ; Gao et al., 2025b ) produces an estimated IP similarity $\widehat{s}_{i,k}^{(\beta)}$ and an error bound $\epsilon_{i,k}^{(\beta)}$ such that
+
+(11) $\Pr\left(\left|s_{i,k}-\widehat{s}_{i,k}^{(\beta)}\right|\leq\epsilon_{i,k}^{(\beta)}\right)\geq 1-\delta.$
+
+Here $\delta$ denotes the failure probability of the IP error bound over a random rotation.
+Accordingly, the lower and upper IP bounds are defined as
+
+(12) $\widehat{s}_{i,k}^{(\beta)}-\epsilon_{i,k}^{(\beta)}\leq s_{i,k}\leq\widehat{s}_{i,k}^{(\beta)}+\epsilon_{i,k}^{(\beta)}.$
+
+We first compose pairwise IP bounds into MIP bounds, and then sum the MIP bounds to obtain MaxSim bounds.
+For query vector $q_{i}$ and document $D_{j}$ , let $\mathrm{MIP}(q_{i},D_{j})=\max_{1\leq k\leq|D_{j}|}s_{i,k}$ .
+Taking the maximum of the pairwise lower and upper IP bounds gives
+
+(13) $l_{i,j}^{(\beta)}=\max_{1\leq k\leq|D_{j}|}(\widehat{s}_{i,k}^{(\beta)}-\epsilon_{i,k}^{(\beta)}),\\
+u_{i,j}^{(\beta)}=\max_{1\leq k\leq|D_{j}|}(\widehat{s}_{i,k}^{(\beta)}+\epsilon_{i,k}^{(\beta)}),$
+
+We clip both $l_{i,j}^{(\beta)}$ and $u_{i,j}^{(\beta)}$ into $[-1,1]$ since the query and document vectors have unit norm. Whenever all $|D_{j}|$ pairwise IP bounds for $q_{i}$ hold simultaneously, the resulting bounds contain $\mathrm{MIP}(q_{i},D_{j})$ .
+By summing the MIP bounds over all query vectors, we obtain the MaxSim bounds between $Q$ and $D_{j}$ as
+
+(14) $L_{j}^{(\beta)}=\sum_{i=1}^{|Q|}l_{i,j}^{(\beta)},\qquad U_{j}^{(\beta)}=\sum_{i=1}^{|Q|}u_{i,j}^{(\beta)}.$
+
+Consequently, whenever the pairwise IP bounds in Eq. ( 12 ) hold for all query–document vector pairs, $L_{j}^{(\beta)}\leq\mathcal{F}(Q,D_{j})\leq U_{j}^{(\beta)}$ .
+
+These bounds support two pruning decisions: document MaxSim upper bounds identify
+candidates that cannot enter the top- $K$ , while IP upper bounds and MIP lower bounds identify vector pairs that cannot improve a query vector’s MIP.
+We describe how these score bounds guide progressive evaluation in Section 4 .
+
+4. Progressive MaxSim Reranking
+
+We provide an overview of the index construction and progressive reranking pipeline in Fig. 3 . By default, we use a dense retriever to retrieve $N_{\mathrm{cand}}$ candidate documents for each query, then rerank them with SiftMax . The dense retriever can be replaced without changing the bound construction or reranking procedure.
+
+Figure 3. Framework overview of SiftMax .
+
+In this section, we first describe the multi-vector index construction and split-precision code storage (Sec. 4.1 ), and then illustrate how SiftMax progressively reranks the candidate documents of a query as follows.
+We filter candidates using the lightweight 1-bit MaxSim bounds (Sec. 4.2 ). We propose query MIP bound propagation to tighten the bounds for unevaluated query vectors (Sec. 4.3 ), which can help prune a document before all the query vectors are evaluated. After 1-bit filtering, the remaining
+candidates are processed in descending order of their 1-bit MaxSim upper bounds.
+In the $b$ -bit refinement step, we selectively access the extra $(b-1)$ -bit codes to obtain $b$ -bit estimates, while vector-pair skipping on IP computations, within-document early termination, and cross-document early termination further avoid unnecessary computation (Sec. 4.4 ).
+Finally, we rank the remaining documents by their $b$ -bit MaxSim estimated scores and return the top- $K$ results.
+
+4.1. Multi-Vector Index Construction
+
+Split-Precision Storage. The MaxSim bounds derived in Section 3.2 can be constructed using RaBitQ codes at different bit widths $\beta$ . Since we want to postpone high-precision calculation in MaxSim estimation, we use two precision levels: $\beta=1$ for candidate filtering and $\beta=b$ for high-precision IP estimation. Accordingly, we split each document vector’s $b$ -bit RaBitQ code into a 1-bit base code and $(b-1)$ refinement bits ( Gao and Long, 2024 ; Gao et al., 2025b ) , which are stored separately.
+This layout allows the 1-bit codes to be scanned without accessing the additional codes, which are read only when higher-precision IP estimation is needed.
+Within each document, we pack the 1-bit base codes into 32-vector SIMD FastScan batches ( André et al., 2017 ; André et al., 2016 ) , enabling the approximate similarities between one query vector and 32 document vectors to be accumulated in parallel.
+In contrast, the additional $(b-1)$ bits are stored individually per vector, allowing selective access only for vector pairs whose IP estimates require higher precision.
+Since RaBitQ provides accurate low-bit IP estimates ( Gao et al., 2025b ) and helps yield high MaxSim-ranking accuracy in our experiments (Section 5 ), we use $b$ -bit MaxSim estimates for final ranking without retaining the original document vectors.
+
+Algorithm 1 RaBitQ-Based Multi-Vector Index Construction
+
+Index Construction Procedure. Algorithm 1 summarizes the index construction process.
+We first use K-Means clustering to construct the centroid set $C$ and obtain the vector-to-centroid assignments (Line 3 ).
+Keeping the assignments fixed, we optimize each centroid according to Eq. ( 10 ) (Line 4 ).
+We then apply a random orthogonal rotation to all document vectors and optimized centroids, and initialize the index $\mathcal{I}$ with the rotated centroids and assignments (Lines 5 – 6 ).
+For each document vector, we encode its rotated residual using $b$ -bit RaBitQ (Lines 7 – 11 ).
+The encoder stores a 1-bit code, a $(b-1)$ -bit extra code, and the scalar metadata for RaBitQ estimation.
+Finally, we record document offsets and centroid IDs assigned to the vectors of each document (Line 10 ).
+
+4.2. 1-Bit MaxSim Filtering
+
+Algorithm 2 summarizes 1-bit candidate filtering,
+where the query MIP bound propagation that will be described in Section 4.3 is incorporated.
+We process candidates in descending order of their dense retrieval scores (Line 5 ). For each candidate document, we evaluate its MaxSim lower bound $L^{(1)}$ based on the 1-bit RaBitQ codes of its vectors. Let $\tau^{(1)}$ denote
+the current $K$ -th largest lower bound of the candidates we have evaluated so far. We evaluate the lower bounds of the first $K$ candidates to initialize $\tau^{(1)}$ .
+
+Specifically, for each candidate document $D_{j}$ ,
+we compute MIP bounds of query vectors sequentially. For a query vector $q_{i}$ ,
+we scan the document’s 1-bit codes and compute the MIP bounds $[l_{i,j}^{(1)},u_{i,j}^{(1)}]$ (Line 9 ). Let $Q_{\mathrm{eval}}$ be the set of query vectors for which we have computed the MIP bounds
+and $Q_{\mathrm{uneval}}$ be the set of remaining query vectors. Since query and document vectors are unit-normalized, for each query vector in $Q_{\mathrm{uneval}}$ ,
+its trivial MIP upper bound is 1. Therefore, we have the following MaxSim upper bound for $D_{j}$ .
+
+(15) $U_{j}^{(1)}=\sum_{q_{i}\in Q_{\mathrm{eval}}}u_{i,j}^{(1)}+|Q_{\mathrm{uneval}}|.$
+
+Each time we compute the MIP upper bound of a query vector,
+we can tighten the MaxSim upper bound of $D_{j}$ , i.e., $U_{j}^{(1)}$ ,
+by replacing the trivial bound with the computed MIP upper bound of the query vector. If $U_{j}^{(1)}<\tau^{(1)}$ , we discard $D_{j}$ and skip the remaining query vectors for computing the MIP upper bounds (Lines 14 – 15 ).
+Otherwise, we compute the MIP bounds of more query vectors until all query vectors have been processed,
+yielding the MaxSim bounds $[L_{j}^{(1)},U_{j}^{(1)}]$ .
+We then use $L_{j}^{(1)}$ to update $\tau^{(1)}$ (Line 19 ).
+After all candidates have been processed, we retain only candidates satisfying $U_{j}^{(1)}\geq\tau^{(1)}$ and use their $b$ -bit codes for refinement (Line 22 ).
+
+Algorithm 2 One-Bit Filtering of Candidate Documents
+
+4.3. Query MIP Bound Propagation
+
+The 1-bit filtering step in Sec. 4.2 assigns a trivial MIP upper bound (i.e., 1) for each query vector in $Q_{\mathrm{uneval}}$ .
+These bounds contribute $|Q_{\mathrm{uneval}}|$ to the MaxSim upper bound $U_{j}^{(1)}$ in Eq. ( 15 ).
+When many query vectors are unevaluated, $|Q_{\mathrm{uneval}}|$ can keep the MaxSim upper bound $U_{j}^{(1)}$ above the pruning threshold $\tau^{(1)}$ , preventing early termination in a document evaluation.
+To tighten the trivial MIP upper bound, we propagate the computed MIP upper bounds of query vectors in $Q_{\mathrm{eval}}$ to those in $Q_{\mathrm{uneval}}$ using their pairwise similarities.
+This propagation can potentially tighten the MIP upper bound for $Q_{\mathrm{uneval}}$ , allowing earlier termination once $U_{j}^{(1)}$ falls below $\tau^{(1)}$ . We present the MIP bound propagation technique in this subsection. For clarity, we omit the superscript $(1)$ and simplify subscripts when there is no ambiguity.
+
+Safe MIP Bound Propagation. Consider an evaluated query vector $q_{i}\in Q_{eval}$ with MIP upper bound $u_{i}$ over document $D_{j}$ , and an unevaluated query vector $q_{m}\in Q_{uneval}$ .
+Intuitively, if $q_{i}$ has a low MIP score against $D_{j}$ , the MIP of a sufficiently similar query vector $q_{m}$ would also be below $1$ , allowing the trivial MIP upper bound of $q_{m}$ to be tightened.
+Since $\mathrm{MIP}(q_{i},D_{j})\leq u_{i}$ , every document vector satisfies $q_{i}^{\top}v\leq u_{i}$ .
+As we illustrate in Fig. 4 , the green dashed curve marks the intersection of the unit hypersphere with the boundary hyperplane $u_{i}$ .
+To bound $\mathrm{MIP}(q_{m},D_{j})$ without evaluating $q_{m}$ against the document vectors, we ask: among all vectors satisfying $q_{i}^{\top}v\leq u_{i}$ , what is the largest possible inner product with $q_{m}$ ?
+Let $\theta=q_{i}^{\top}q_{m}$ denote the similarity between two query vectors.
+If $\theta\leq u_{i}$ , $q_{m}$ lies on the same side of the hyperplane $u_{i}$ as the document vectors, so the possible maximum IP of $q_{m}$ to $v$ is 1.
+Otherwise, $q_{m}$ lies on the other side.
+As shown in Fig. 4 , the closest vector would be on the boundary $u_{i}$ , and the MIP of $q_{m}$ is strictly below $1$ .
+This propagated MIP bound becomes tighter as $\theta$ increases or $u_{i}$ decreases.
+We present the resulting propagated MIP upper bound in Lemma 4.1 .
+
+Let $q_{i}$ , $q_{m}$ , and all vectors in $D_{j}$ be unit vectors.
+Suppose that $\mathrm{MIP}(q_{i},D_{j})\leq u_{i}$ , where $u_{i}\in[-1,1]$ , and let $\theta=q_{i}^{\top}q_{m}$ .
+Then $\mathrm{MIP}(q_{m},D_{j})\leq\widehat{u}_{m\leftarrow i}$ , where
+
+(16) $\widehat{u}_{m\leftarrow i}=\begin{cases}1,&\theta\leq u_{i},\\[2.84526pt]
+\theta u_{i}+\sqrt{1-\theta^{2}}\sqrt{1-\left(u_{i}\right)^{2}},&\theta>u_{i}.\end{cases}$
+
+For any vector $v\in D_{j}$ , let $s=q_{i}^{\top}v\leq u_{i}$ .
+The components of $q_{m}$ and $v$ orthogonal to $q_{i}$ have norms $\sqrt{1-\theta^{2}}$ and $\sqrt{1-s^{2}}$ , respectively.
+We decompose $q_{m}$ and $v$ into components parallel and orthogonal to $q_{i}$ as $q_{m}=\theta\cdot q_{i}+\sqrt{1-\theta^{2}}\,z$ and $v=s\cdot q_{i}+\sqrt{1-s^{2}}\,w$ ,
+where $q_{i}^{\top}z=q_{i}^{\top}w=0$ and $\lVert z\rVert_{2}=\lVert w\rVert_{2}=1$ .
+It follows that
+
+$q_{m}^{\top}v=\theta s+\sqrt{1-\theta^{2}}\sqrt{1-s^{2}}\,z^{\top}w.$
+
+By the Cauchy–Schwarz inequality, $z^{\top}w\leq 1$ , and hence
+
+$q_{m}^{\top}v\leq\theta s+\sqrt{1-\theta^{2}}\sqrt{1-s^{2}}=:f(s).$
+
+Thus, $\mathrm{MIP}(q_{m},D_{j})\leq\max_{-1\leq s\leq u_{i}}f(s)$ .
+The function $f(s)$ attains its maximum of $1$ at $s=\theta$ over $[-1,1]$ .
+If $\theta\leq u_{i}$ , this maximizer is feasible, yielding the upper bound of $1$ in the first case of Eq. ( 16 ).
+Otherwise, $f(s)$ is nondecreasing over $s\in[-1,u_{i}]$ and attains its maximum at $s=u_{i}$ , giving the second case of Eq. ( 16 ).
+∎
+
+Lemma 4.1 derives a propagated MIP upper bound for $q_{m}$ from a single evaluated query vector $q_{i}$ .
+When multiple query vectors have been evaluated, each $q_{i}\in Q_{\mathrm{eval}}$ provides a propagated bound using its MIP upper bound $u_{i}$ and similarity $\theta=q_{i}^{\top}q_{m}$ .
+Since every propagated bound constrains $\mathrm{MIP}(q_{m},D_{j})$ , we take their minimum to obtain the tightest propagated bounds:
+
+(17) $\widehat{u}_{m}=\min_{q_{i}\in Q_{\mathrm{eval}}}\widehat{u}_{m\leftarrow i}.$
+
+If $Q_{\mathrm{eval}}$ is empty, we set $\widehat{u}_{m}=1$ . Otherwise, $\widehat{u}_{m}<1$ if and only if at least one $q_{i}\in Q_{\mathrm{eval}}$ satisfies $q_{i}^{\top}q_{m}>u_{i}$ .
+Replacing the trivial bounds in Eq. ( 15 ) gives
+
+(18) $U_{j}^{(1)}=\sum_{q_{i}\in Q_{\mathrm{eval}}}u_{i,j}+\sum_{q_{m}\in Q_{\mathrm{uneval}}}\widehat{u}_{m,j}.$
+
+If $U_{j}^{(1)}<\tau^{(1)}$ , we discard $D_{j}$ and skip all remaining MIP evaluations in $Q_{\mathrm{uneval}}$ .
+The propagation of MIP upper bounds in Eq. ( 16 ) is deterministic, and taking the minimum of multiple propagated bounds in Eq. ( 17 ) still preserves a safe upper bound.
+
+Propagation introduces additional computation.
+Query-vector similarities are precomputed once and reused across candidate documents.
+Within each document, every newly evaluated $q_{i}\in Q_{\mathrm{eval}}$ adds one scalar bound calculation and a minimum update for $q_{m}\in Q_{\mathrm{uneval}}$ .
+When propagation enables early termination, it saves the scans of the document’s 1-bit codes required for MIP evaluations in $Q_{\mathrm{uneval}}$ , offsetting this overhead (as shown in Tables 5 and 6 ) .
+
+Figure 4. Example of safe query MIP bound propagation.
+
+Relaxed MIP Bound Propagation. The safe bound in Eq. ( 16 ) represents the maximum similarity to $q_{m}$ among all unit vectors satisfying $q_{i}^{\top}v\leq u_{i}$ .
+The document $D_{j}$ may contain no vector close to this maximizer, so the safe propagated bound can substantially exceed $\mathrm{MIP}(q_{m},D_{j})$ .
+To enable more aggressive early termination, we introduce a relaxation parameter $\alpha\in[0,1]$ to lower the propagated value when $\theta>u_{i}$ :
+
+(19) $\widetilde{u}_{m\leftarrow i}=\begin{cases}1,&\theta\leq u_{i},\\
+u_{i}+\alpha\left(\widehat{u}_{m\leftarrow i}-u_{i}\right),&\theta>u_{i},\end{cases}\qquad\alpha\in[0,1].$
+
+For $\theta>u_{i}$ , we have $\widehat{u}_{m\leftarrow i}\geq u_{i}$ . To lower the propagated value, Eq. ( 19 ) starts from $u_{i}$ and retains only a fraction ( $\alpha$ ) of the increment $\widehat{u}_{m\leftarrow i}-u_{i}$ .
+Setting $\alpha=1$ in Eq. ( 19 ) recovers the safe propagation exactly. As $\alpha$ decreases, the propagated value $\widetilde{u}_{m\leftarrow i}$ moves toward $u_{i}$ . This can skip more MIP evaluations via earlier termination in a document evaluation, but may underestimate the true MIP for $q_{m}$ .
+We show the effect of $\alpha$ in Section 5.4 . When $\theta\leq u_{i}$ , the constraint permits a possible IP value of 1 for $q_{m}$ , and thus we retain the trivial MIP bound of $1$ rather than applying relaxed propagation.
+
+Similar to Eq. ( 17 ), for each $q_{m}\in Q_{\mathrm{uneval}}$ , we take the minimum of the relaxed MIP propagation bounds from evaluated query vectors:
+
+(20) $\widetilde{u}_{m}=\min_{\begin{subarray}{c}q_{i}\in Q_{\mathrm{eval}}\end{subarray}}\widetilde{u}_{m\leftarrow i}.$
+
+We use these relaxed MIP propagation bounds $\widetilde{u}_{m}$ to form the relaxed MaxSim upper bound
+
+(21) $\widetilde{U}_{j}^{(1)}=\sum_{q_{i}\in Q_{\mathrm{eval}}}u_{i,j}+\sum_{q_{m}\in Q_{\mathrm{uneval}}}\widetilde{u}_{m,j}.$
+
+When $\alpha=1$ , the $\widetilde{U}_{j}^{(1)}$ is a safe MaxSim upper bound whenever the input MIP bounds hold.
+For $\alpha<1$ , it may underestimate the true MaxSim score, enabling more aggressive pruning at the risk of discarding documents whose scores exceed $\tau^{(1)}$ (as shown in Fig. 8 ).
+The performance of propagation depends on the query-vector evaluation order.
+Hence, we use a farthest-first order to encourage diversity among $Q_{\mathrm{eval}}$ early, which can help $Q_{\mathrm{uneval}}$ receive tighter bounds from similar evaluated vectors.
+We first select the query vector with the lowest average similarity to the others, then repeatedly select the remaining vector whose maximum similarity to the selected vectors is the smallest.
+
+Algorithm 2 integrates propagation into 1-bit filtering.
+We compute the order of query vectors once per query and reuse it for all candidate documents (Line 3 ).
+After computing the MIP bounds for $q_{i}$ , we propagate its upper bound $u_{i}$ for unevaluated query vectors using Eqs. ( 19 ) and ( 20 ) (Line 12 ).
+We then update the MaxSim bound $\widetilde{U}_{j}^{(1)}$ using Eq. ( 21 ) (Line 13 ).
+If $\widetilde{U}_{j}^{(1)}<\tau^{(1)}$ , we discard $D_{j}$ and skip the remaining MIP evaluations (Lines 14 – 15 ).
+Hence, the propagation accelerates pruning by skipping MIP evaluations on $Q_{\mathrm{uneval}}$ , while the threshold $\tau^{(1)}$ and final filtering follow Section 4.2 .
+
+4.4. Selective $b$ -Bit MaxSim Refinement
+
+For candidates retained after 1-bit filtering, we compute $b$ -bit IP estimates $\widehat{s}_{i,k}^{(b)}$ between $q_{i}$ and $v_{k}$ by combining the 1-bit base codes and the $(b-1)$ -bit codes.
+We aggregate the $b$ -bit IP estimates into approximate MaxSim scores for final ranking, without constructing $b$ -bit bounds.
+To save computation, we apply three strategies in the $b$ -bit step: vector-pair skipping, within-document early termination, and cross-document early termination.
+
+First , we skip vector pairs that cannot enhance MIP estimation according to the 1-bit bounds.
+For each query vector $q_{i}$ and document $D_{j}$ , Eq. ( 13 ) provides MIP lower bound $l_{i,j}^{(1)}=\max_{1\leq k\leq|D_{j}|}(\widehat{s}_{i,k}^{(1)}-\epsilon_{i,k}^{(1)})$ .
+Whenever the 1-bit bounds hold, a pair with $\widehat{s}_{i,k}^{(1)}+\epsilon_{i,k}^{(1)}<l_{i,j}^{(1)}$ cannot achieve $\mathrm{MIP}(q_{i},D_{j})$ .
+Hence, we access $(b-1)$ -bit codes and compute $b$ -bit IP estimates only for pairs satisfying $\widehat{s}_{i,k}^{(1)}+\epsilon_{i,k}^{(1)}\geq l_{i,j}^{(1)}$ .
+We define $\widehat{\mathrm{MIP}}^{(b)}(q_{i},D_{j})$ as the maximum $b$ -bit IP estimate over the selected vector pairs. Second , we use a mixed-precision pruning score to terminate MaxSim evaluation within a document.
+In the $b$ -bit refinement step, $Q_{\mathrm{eval}}$ denotes query vectors whose $b$ -bit MIP estimates have been computed, and $Q_{\mathrm{uneval}}$ denotes those with $1$ -bit precision.
+We combine the computed $b$ -bit MIP estimates with the 1-bit MIP upper bounds for $Q_{\mathrm{uneval}}$ :
+
+(22) $\widetilde{U}_{j}^{(b)}=\sum_{q_{i}\in Q_{\mathrm{eval}}}\widehat{\mathrm{MIP}}^{(b)}(q_{i},D_{j})+\sum_{q_{m}\in Q_{\mathrm{uneval}}}u_{m,j}^{(1)}$
+
+No additional query MIP bound propagation is performed during the $b$ -bit step, since $\widetilde{U}_{j}^{(b)}$ is a heuristic pruning score rather than a guaranteed MaxSim upper bound.
+We maintain $\tau^{(b)}$ as the $K$ -th largest estimated MaxSim score among candidates whose $b$ -bit MIP estimates have been computed for all query vectors.
+Once $\widetilde{U}_{j}^{(b)}<\tau^{(b)}$ , we discard $D_{j}$ and skip its remaining $b$ -bit MIP evaluations.
+Otherwise, after all query vectors have been processed at $b$ -bit precision, we compute the estimated MaxSim score
+
+(23) $\widehat{\mathcal{F}}(Q,D_{j})=\sum_{q_{i}\in Q}\widehat{\mathrm{MIP}}^{(b)}(q_{i},D_{j}),$
+
+and use it to update $\tau^{(b)}$ . Third , we enable cross-document early termination.
+Before $b$ -bit refinement begins, we sort the retained candidates in descending order of their 1-bit MaxSim upper bounds $U_{j}^{(1)}$ .
+Before processing each document, we compare $U_{j}^{(1)}$ with $\tau^{(b)}$ .
+If $U_{j}^{(1)}<\tau^{(b)}$ , every subsequent document also has a 1-bit upper bound below $\tau^{(b)}$ , and we stop without accessing their extra codes.
+Finally, we return the $K$ documents with the largest estimated MaxSim scores $\widehat{\mathcal{F}}(Q,D_{j})$ .
+
+5. Experiments
+
+5.1. Experimental Settings
+
+Datasets. We evaluate on four multi-vector retrieval datasets as listed in Table 2 .
+Specifically, we use the Science, Lifestyle, and Writing datasets from the LoTTE ( Santhanam et al., 2022b ) benchmark, and the Quora dataset from the BEIR ( Thakur et al., 2021 ) benchmark.
+
+Baselines. We compare a cascaded pipeline using SiftMax with five representative multi-vector retrieval methods.
+PLAID ( Santhanam et al., 2022a ) generates candidates through token-level retrieval and filters them using centroid interaction before MaxSim scoring with decompressed document vectors.
+WARP ( Scheerer et al., 2025 ) uses XTR embeddings ( Lee et al., 2023 ) and accelerates token-level retrieval, document aggregation, and approximate scoring.
+GEM ( Tian et al., 2026 ) builds a proximity graph over multi-vector documents and retrieves documents through graph traversal.
+MUVERA ( Dhulipala et al., 2024 ) constructs randomized fixed-dimensional encodings (FDEs) using SimHash partitioning and random projections, whereas LEMUR ( Jääsaari et al., ) learns dataset-specific FDEs to approximate MaxSim.
+Both FDE-based methods retrieve candidates using FDEs and then perform exact MaxSim scoring with the original multi-vector representations.
+
+Table 2. Dataset statistics.
+
+Dataset # Queries # Documents Avg. Doc Vectors
+
+Science 538 343,642 150.53
+
+Lifestyle 417 268,893 142.28
+
+Writing 497 277,072 151.92
+
+Quora 5,000 522,931 15.57
+
+Implementation Settings. Following prior works ( Santhanam et al., 2022a ; Dhulipala et al., 2024 ; Tian et al., 2026 ; Jääsaari et al., ) , all methods use 128-dimensional ColBERTv2 embeddings ( Santhanam et al., 2022b ) except WARP ( Scheerer et al., 2025 ) , which uses the XTR encoder ( Lee et al., 2023 ) .
+We cap the number of vectors per document and query at 256 and 32, respectively, following existing works ( Louis et al., 2025 ; Santhanam et al., 2022b ; Zeng et al., 2022 ) .
+For PLAID, we tune $nprobe$ and retain the defaults for all other search parameters.
+For GEM, we follow its graph construction settings, set $nprobe=4$ for query search, and tune $ef_{search}$ and the number of documents reranked by MaxSim.
+PLAID and GEM use $16\sqrt{\#vectors}$ centroids rounded to the nearest power of two, where $\#\mathrm{vectors}$ is the total number of document vectors in the corpus.
+Following common IVF practice ( Kuffo and Boncz, 2025 ) , SiftMax uses $|C|=4\sqrt{\#\mathrm{vectors}}$ centroids for residual quantization.
+For MUVERA, we follow the evaluation configuration reported in GEM ( Tian et al., 2026 ) : $R_{reps}=20$ , $K_{sim}=5$ , and $D_{proj}=32$ , yielding 20,480-dimensional FDEs that are compressed with $\mathrm{PQ}\text{-}256\times 8$ ( Jegou et al., 2010 ) .
+LEMUR stores 2,048-dimensional learned FDEs in float32.
+The proposed pipeline uses a Faiss flat index ( Johnson et al., 2019 ) over 384-dimensional MiniLM embeddings ( Wang et al., 2020 ) for candidate retrieval and SiftMax for MaxSim reranking.
+For SiftMax , we vary the propagation relaxation $\alpha$ over $[0.1,1.0]$ and the candidate-set size $N_{\text{cand}}$ from 200 to 4,000, keeping $N_{\text{cand}}$ fixed across queries within each configuration.
+We use the official RaBitQ implementation ( Gao et al., 2025a ) with its default error-bound parameter $\epsilon_{0}=1.9$ .
+Both SiftMax and PLAID use quantization bit width $b=4$ unless otherwise specified.
+All experiments are conducted on Intel(R) Xeon(R) GOLD 6526Y CPUs with 256 GB of RAM and no GPU acceleration.
+For dense and FDE-based retrieval, candidate generation is parallelized across queries using the corresponding ANN index.
+After candidate generation, queries are processed sequentially through reranking and final top- $K$ selection.
+All methods use a fixed budget of 32 CPU threads.
+We report the Pareto frontiers for all methods.
+
+Figure 5. End-to-end performance on multi-vector retrieval.
+
+Evaluation Metrics. We evaluate retrieval accuracy in terms of MaxSim-ranking fidelity and relevance-based accuracy .
+(1) For the MaxSim-ranking fidelity, we use the exact full-precision MaxSim ranking computed from ColBERTv2 embeddings over the entire corpus, and report $\mathrm{Recall}_{\mathrm{MaxSim}}$ , $\mathrm{MRR}_{\mathrm{MaxSim}}$ , and $\mathrm{nDCG}_{\mathrm{MaxSim}}$ .
+(2) For the relevance-based accuracy, we use the dataset-provided relevance labels (i.e., qrels) and report $\mathrm{Recall}$ , $\mathrm{MRR}$ , and $\mathrm{nDCG}$ .
+Given that each query has fewer than ten labeled documents, we set the result size $K=10$ by default.
+We primarily focus on MaxSim-ranking fidelity because our goal is to accelerate MaxSim retrieval while preserving the ranking on ColBERTv2 representations.
+We measure search efficiency using queries per second (QPS) and average per-query latency. We measure the search time of SiftMax from the precomputed query embeddings to the returned top- $K$ documents, including candidate retrieval with the dense retriever, online query preprocessing, and MaxSim reranking. Following prior work ( Santhanam et al., 2022a ; Dhulipala et al., 2024 ; Tian et al., 2026 ; Jääsaari et al., ) , we exclude query encoding time for all methods.
+
+5.2. End-to-End Performance
+
+Performance on MaxSim-Ranking Fidelity. We compare the trade-off between MaxSim-ranking fidelity and QPS in Fig. 5 , where the cascaded pipeline with SiftMax generally achieves a better accuracy–efficiency trade-off than the baselines.
+WARP uses XTR embeddings ( Lee et al., 2023 ) and exhibits low fidelity to the ColBERTv2-based reference ranking.
+For visual clarity, we omit WARP from the figure and report its results in Table 4 .
+
+Among the FDE-based baselines, LEMUR generally achieves higher MaxSim-ranking fidelity than MUVERA.
+This advantage may arise from its dataset-specific FDEs of MaxSim approximations, whereas MUVERA constructs FDEs using randomized SimHash partitioning and projections.
+LEMUR performs particularly well on Quora, possibly because its short documents (i.e., averaging 15.6 vectors per document) are easier to represent with FDEs.
+However, both LEMUR and MUVERA require exact MaxSim evaluation of the retrieved candidates, which adds substantial computation.
+In contrast, SiftMax reduces this cost through progressive MaxSim evaluation and bound-based pruning.
+At comparable or higher $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ , the pipeline with SiftMax achieves up to $8.2\times$ , $7.3\times$ , and $5.6\times$ higher throughput than LEMUR on Science, Lifestyle, and Writing, respectively.
+
+PLAID filters candidates using fixed document budgets: with $K=10$ , it retains 256 documents in centroid-interaction filtering and evaluates MaxSim on the top 64 using decompressed document vectors. SiftMax instead adaptively prunes candidates using score bounds and the evolving top- $K$ threshold.
+With 1,000 candidates and $\alpha=0.1$ on Science, 1-bit filtering in SiftMax prunes 93.3% of candidates, leaving only an average of 66.4 documents per query for $b$ -bit refinement.
+Moreover, cross-document early termination in SiftMax further skips candidates, reducing the average number of evaluated documents to 49.2 in the $b$ -bit step.
+Thus, only a small fraction of the initial candidates require $b$ -bit evaluation, and cross-document early termination further reduces the number of documents evaluated.
+At comparable or higher $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ , SiftMax achieves up to $10.8\times$ , $7.3\times$ , $11.1\times$ , and $16.9\times$ the QPS of PLAID on Science, Lifestyle, Writing, and Quora, respectively.
+GEM also provides competitive MaxSim-ranking fidelity but has lower throughput. SiftMax achieves up to $40.8\times$ , $39.2\times$ , $38.9\times$ , and $12.7\times$ the QPS of GEM on the same four datasets at comparable $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ , respectively.
+
+Table 3. Performance on relevance labels with $K=10$ .
+Best and second-best results are shown in bold and underlined, respectively.
+
+Method Science Lifestyle Writing Quora
+
+Recall MRR nDCG QPS Recall MRR nDCG QPS Recall MRR nDCG QPS Recall MRR nDCG QPS
+
+PLAID 0.596 0.608 0.526 90 0.510 0.599 0.466 113 0.698 0.682 0.619 101 0.930 0.841 0.849 132
+
+WARP 0.601 0.597 0.511 84 0.508 0.573 0.449 123 0.687 0.623 0.577 25 0.926 0.840 0.846 28
+
+GEM 0.604 0.607 0.528 14 0.504 0.584 0.457 15 0.685 0.675 0.609 21 0.927 0.839 0.847 95
+
+MUVERA 0.578 0.602 0.513 10 0.476 0.568 0.437 29 0.639 0.652 0.580 24 0.916 0.831 0.838 23
+
+LEMUR 0.605 0.614 0.531 21 0.512 0.591 0.464 10 0.707 0.687 0.625 24 0.934 0.844 0.852 200
+
+SiftMax 0.630 0.624 0.548 1221 0.537 0.595 0.478 1224 0.718 0.688 0.630 1423 0.937 0.845 0.854 2364
+
+Relevance-Based Accuracy and Throughput. We present the retrieval accuracy against the dataset-provided relevance and corresponding QPS in Table 3 , reporting high $\mathrm{Recall}@10$ for each method.
+All methods achieve relatively high relevance-based accuracy on Quora, possibly reflecting the strong semantic matching for its duplicate-question retrieval task ( Thakur et al., 2021 ) .
+As shown in Table 3 , the pipeline with SiftMax achieves the highest $\mathrm{Recall}@10$ on all four datasets while maintaining competitive $\mathrm{MRR}@10$ and $\mathrm{nDCG}@10$ .
+Across the baselines reported in the table, the QPS speedup of SiftMax ranges from $13.6\times$ to $122.1\times$ on Science, $10.0\times$ to $122.4\times$ on Lifestyle, $14.1\times$ to $67.8\times$ on Writing, and $11.8\times$ to $102.8\times$ on Quora.
+These results show that the cascaded pipeline with SiftMax provides substantially higher throughput while maintaining competitive relevance-based retrieval accuracy.
+
+Table 4. $\mathrm{Recall}_{\mathrm{MaxSim}}$ /QPS at different $K$ (top/bottom).
+
+Method Science Writing
+
+$K=10$ $K=50$ $K=100$ $K=10$ $K=50$ $K=100$
+
+PLAID 0.895 [-2pt]110 0.883 [-2pt]84 0.819 [-2pt]87 0.833 [-2pt]90 0.817 [-2pt] 85 0.716 [-2pt] 93
+
+WARP 0.500 [-2pt]97 0.490 [-2pt]73 0.493 [-2pt]70 0.490 [-2pt]25 0.440 [-2pt]21 0.426 [-2pt]15
+
+GEM 0.894 [-2pt]24 0.867 [-2pt]26 0.811 [-2pt]18 0.843 [-2pt]36 0.793 [-2pt]18 0.705 [-2pt]17
+
+MUVERA 0.859 [-2pt]16 0.694 [-2pt]15 0.598 [-2pt]16 0.803 [-2pt]17 0.618 [-2pt]18 0.521 [-2pt]18
+
+LEMUR 0.887 [-2pt] 125 0.795 [-2pt] 91 0.718 [-2pt] 91 0.846 [-2pt] 181 0.768 [-2pt]74 0.694 [-2pt]74
+
+SiftMax 0.905 [-2pt] 919 0.885 [-2pt] 489 0.820 [-2pt] 444 0.858 [-2pt] 1070 0.822 [-2pt] 458 0.721 [-2pt] 446
+
+Results of Varying Settings of $K$ . We report $\mathrm{Recall}_{\mathrm{MaxSim}}@K$ and QPS for $K\in\{10,50,100\}$ on Science and Writing to assess performance across different result sizes in Table 4 .
+For a fixed set of evaluated candidates in SiftMax , increasing $K$ lowers the $K$ -th largest score threshold, potentially reducing pruning and requiring more MaxSim computation.
+Across all tested values of $K$ , the cascaded pipeline with SiftMax achieves higher QPS while maintaining higher $\mathrm{Recall}_{\mathrm{MaxSim}}@K$ .
+Relative to the baselines, the QPS speedups of SiftMax on Science are $7.4\times$ – $57.4\times$ , $5.4\times$ – $32.6\times$ , and $4.9\times$ – $27.8\times$ for $K=10$ , $50$ , and $100$ , respectively.
+The corresponding speedups on Writing are $5.9\times$ – $62.9\times$ , $5.4\times$ – $25.4\times$ , and $4.8\times$ – $29.7\times$ , respectively.
+These results demonstrate the advantage of SiftMax across different values of $K$ .
+
+Index Size and Construction Time. We compare the total index size and index construction time of SiftMax and baselines in Fig. 6 .
+With 4-bit residual quantization, the pipeline with SiftMax requires more index space than PLAID, mainly due to its additional index for the dense retriever in obtaining the candidate documents.
+However, the pipeline with SiftMax builds its index $18.3\times$ – $24.1\times$ faster than PLAID, since using fewer centroids reduces clustering cost.
+MUVERA and LEMUR store both high-dimensional FDEs for candidate retrieval and the original multi-vectors required for exact MaxSim scoring, resulting in substantially larger indexes than SiftMax .
+On Quora, the small average number of vectors per document makes FDE storage large relative to multi-vector storage.
+This results in the total indexes of MUVERA and LEMUR being $20.0\times$ and $24.0\times$ larger than the pipeline with SiftMax , respectively.
+Although LEMUR uses lower-dimensional FDEs than MUVERA (2,048 versus 20,480 dimensions), it stores them in float32, whereas MUVERA applies PQ compression.
+Hence, LEMUR requires a larger index size despite its lower FDE dimension than MUVERA.
+
+Figure 6. Index build time and index size.
+
+5.3. MaxSim Reranking Performance
+
+To compare reranking efficiency, we supply SiftMax , PLAID, LEMUR, and an Exact method with the same dense-retrieval candidates via a shared dense retriever.
+We exclude WARP and GEM because evaluating them on a candidate set (provided by a dense retriever) would require modifying or bypassing their core retrieval mechanisms.
+WARP derives document scores from token-level retrieval results, while GEM performs document scoring during graph traversal to discover candidates (and thus a graph needs to be rebuilt on the candidates for each query).
+The Exact method exhaustively computes exact MaxSim scores for every candidate from the dense retriever.
+For LEMUR, we rank the given candidates using the FDE similarity scores and apply exact MaxSim scoring to the top-ranked documents.
+Following PLAID’s configuration for $K=10$ , we set the final MaxSim scoring to 64 documents for LEMUR.
+
+Figure 7. Latency breakdown on shared candidate sets ( $N_{\mathrm{cand}}=1{,}000$ ) on Science and Writing. “DR” stands for “Dense Retrieval”. Bar labels show QPS ( $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ ).
+Dense retrieval’s latency is 0.28ms on Science and 0.24ms on Writing.
+
+Performance on MaxSim Rankings. We compare latency on Science and Writing with $K=10$ , supplying all methods with the same $N_{\mathrm{cand}}=1{,}000$ candidates from the dense retriever.
+Recall is measured against the full-corpus exact MaxSim top- $K$ , reflecting both candidate coverage and reranking accuracy.
+Fig. 7 breaks down dense retrieval and reranking latency. SiftMax achieves total retrieval latencies of 1.16 ms on Science and 1.01 ms on Writing, compared with 6.18–21.85 ms and 6.18–37.51 ms for the baselines, yielding overall speedups of $5.3\times$ – $18.7\times$ and $6.1\times$ – $37.2\times$ , respectively.
+The latency gains mainly come from faster reranking, which dominates the baselines’ total retrieval time.
+
+Reranking Latency Breakdown. Table 5 reports the latency breakdown of SiftMax in the MaxSim reranking stage with $N_{\mathrm{cand}}=1{,}000$ , $K=10$ , and $\alpha=0.1$ .
+Query-to-centroid precomputation
+and 1-bit filtering are the two largest components, together accounting for 78.2% and 80.7% of the total reranking time on Science and Writing, respectively.
+Selective $b$ -bit refinement accounts for only 11.3% and 11.8% of the total latency on two datasets, respectively, making it a small fraction of the reranking cost.
+
+Table 5. Search-time breakdown of SiftMax in the MaxSim reranking
+with $N_{\mathrm{cand}}=1{,}000$ , $K=10$ , and $\alpha=0.1$ .
+
+Component Science (ms) Writing (ms)
+
+query-similarity computation 0.083 0.049
+
+query-to-centroid computation 0.414 0.373
+
+1-bit filtering 0.274 0.247
+
+$b$ -bit refinement 0.099 0.091
+
+other overhead 0.010 0.008
+
+total reranking time 0.880 0.768
+
+5.4. Ablation and Sensitivity Analysis
+
+Component Ablation. For component ablation, we evaluate SiftMax on Science with $K=10$ , $\alpha=0.1$ , and $N_{\mathrm{cand}}=1{,}000$ .
+We evaluate variants of SiftMax in Table 6 that disable one component or replace one document-ordering strategy at a time.
+All variants increase latency in the MaxSim reranking stage.
+Disabling query MIP bound propagation causes the largest latency increase of $58.6\%$ and improves $\mathrm{Recall}_{\mathrm{MaxSim}}$ through less aggressive pruning under the relaxed setting $\alpha=0.1$ .
+Removing $b$ -bit vector-pair skipping increases latency by $19.2\%$ .
+Without centroid optimization, latency increases by $13.0\%$ , while $\mathrm{Recall}_{\mathrm{MaxSim}}$ improves.
+This improvement results from looser bounds retaining more candidates for $b$ -bit estimation under the relaxed setting $\alpha=0.1$ .
+Randomizing the 1-bit document order or using dense retrieval scores for the $b$ -bit document order increases latency by $11.5\%$ and $4.1\%$ , respectively, and disabling cross-document early termination increases it by $4.8\%$ .
+
+Table 6. Ablation of SiftMax : relative changes in MaxSim reranking latency and absolute changes in $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ .
+
+Configuration $\Delta$ Latency $\Delta\mathrm{Recall}_{\mathrm{MaxSim}}$
+
+w/o query bound propagation $+58.6\%$ $+0.0271$
+
+w/o $b$ -bit vector pair skipping $+19.2\%$ $+0.0009$
+
+w/o centroid optimization $+13.0\%$ $+0.0147$
+
+random 1-bit doc order $+11.5\%$ $-0.0028$
+
+dense-score $b$ -bit doc order $+4.1\%$ $-0.0006$
+
+w/o cross-doc early termination $+4.8\%$ $-0.0002$
+
+Table 7. Comparison of centroid construction strategies.
+
+Method Mean proposed objective Mean centroid norm Docs entering $b$ -bit stage
+
+PLAID-style 0.6585 1.0000 216.8
+
+K-Means 0.4963 0.8279 146.1
+
+SiftMax 0.4579 0.6806 132.6
+
+Lloyd-style 0.4516 0.6940 130.0
+
+Effect of Centroid Configuration. We compare four centroid construction strategies on Science in Table 7 : PLAID-style normalized centroids, K-Means centroids, our fixed-assignment optimization, and a Lloyd-style variant.
+The Lloyd-style variant runs four iterations of alternating vector reassignment and centroid optimization under the same objective in Eq. ( 9 ).
+We set $\alpha=1.0$ to disable relaxation in query MIP bound propagation.
+Our optimization reduces the expected squared RaBitQ IP error bound in Eq. ( 9 ) (omitting the common factor $\kappa$ in Eq. ( 7 )) by 30.46% relative to PLAID-style normalized centroids and 7.74% relative to K-Means. SiftMax also reduces the average number of documents entering $b$ -bit refinement by $38.9\%$ compared to PLAID-style centroids.
+The Lloyd-style variant further reduces the objective by 1.38% and the refinement count to 130.0.
+Given these small gains, we use fixed assignments to avoid reassignment costs.
+
+Effect of Propagation Relaxation $\alpha$ . We vary the relaxation parameter $\alpha$ to examine the trade-off between pruning effectiveness and retrieval accuracy on Science with $N_{\mathrm{cand}}=1{,}000$ .
+As shown in Fig. 8 , decreasing $\alpha$ makes query bound propagation more aggressive, thereby reducing the number of documents entering $b$ -bit refinement.
+Specifically, this number decreases from $132.6$ at $\alpha=1.0$ to $66.4$ at $\alpha=0.1$ , a reduction of $49.9\%$ .
+This stronger pruning also reduces retrieval accuracy: $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ and $\mathrm{nDCG}_{\mathrm{MaxSim}}@10$ decrease from $0.918$ and $0.946$ to $0.891$ and $0.927$ , respectively.
+
+Figure 8. Effect of the propagation relaxation $\alpha$ .
+
+Effect of the First-Stage Retriever. We compare MiniLM-based dense retrieval ( Wang et al., 2020 ) , BM25 ( Robertson and Zaragoza, 2009 ) , and LEMUR ( Jääsaari et al., ) on Science.
+Here, $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ measures the fraction of the full-corpus exact MaxSim top-10 documents contained in the first-stage candidate set.
+As shown in Fig. 9 (a),
+LEMUR achieves the highest recall, followed closely by dense retrieval, while BM25 consistently yields lower recall.
+At $N_{\mathrm{cand}}=1{,}000$ , their recall values are 0.952, 0.932, and 0.899, respectively.
+Fig. 9 (b) reports the latency of each retriever with different numbers of $N_{\mathrm{cand}}$ .
+At $N_{\mathrm{cand}}=1{,}000$ , dense retrieval takes 0.3 ms per query, compared with 9.0 ms for BM25 and 2.4 ms for LEMUR.
+We therefore use MiniLM-based dense retrieval by default, balancing high candidate coverage with low total latency.
+
+Figure 9. Effect of the first-stage retriever.
+
+Effect of Quantization Bit Width $b$ . We evaluate $b\in\{2,4,8\}$ on Science and Quora to examine the effect of quantization bit width on MaxSim-ranking fidelity and QPS.
+We compare the cascaded pipeline with SiftMax and PLAID because both methods support configurable bit widths for document-vector residual quantization.
+Increasing $b$ generally improves the accuracy of IP and MaxSim estimates but increases the cost of accessing and processing the quantized residual codes.
+As shown in Fig. 10 , across all evaluated bit widths, SiftMax achieves higher $\mathrm{Recall}_{\mathrm{MaxSim}}@10$ than PLAID while providing higher QPS.
+PLAID decompresses all documents retained for final scoring using the $b$ -bit width, while SiftMax accesses the additional $(b-1)$ -bit codes only for vector pairs selected by 1-bit bounds within candidates entering the $b$ -bit step.
+Consequently, increasing $b$ affects only the subset of candidates in $b$ -bit refinement for SiftMax , limiting additional computational overhead.
+We use $b=4$ by default to balance MaxSim-ranking fidelity and index size, as $b=8$ improves recall and QPS but doubles the storage required for residual codes.
+
+Figure 10. Effect of bit width $b$ in SiftMax and PLAID.
+
+6. Related Work
+
+Existing multi-vector retrieval methods primarily target top- $K$ search over the full corpus and differ in how they generate candidate documents ( Engels et al., 2023 ; Li et al., 2023a ; Bian et al., 2025 ; Santhanam et al., 2022a ; Scheerer et al., 2025 ; Dhulipala et al., 2024 ; Tian et al., 2026 ; Jääsaari et al., ; Chen et al., 2026 ) .
+PLAID ( Santhanam et al., 2022a ) and WARP ( Scheerer et al., 2025 ) retrieve similar document vectors for each query vector and collect their corresponding documents as candidates.
+PLAID filters candidates using centroid interaction, then decompresses the document vectors for MaxSim reranking.
+WARP uses XTR embeddings ( Lee et al., 2023 ) and approximates document scores using similarities from token-level retrieval.
+GEM ( Tian et al., 2026 ) instead retrieves candidate documents by traversing a proximity graph over multi-vector documents.
+
+FDE-based methods retrieve candidates by mapping multi-vector representations to fixed-dimensional encodings (FDEs) and searching a single-vector approximate nearest neighbor (ANN) index.
+MUVERA ( Dhulipala et al., 2024 ) constructs randomized FDEs, while LEMUR ( Jääsaari et al., ) learns dataset-specific FDEs.
+Both methods then rerank candidates through exact MaxSim reranking using the original multi-vector representations.
+In contrast, SiftMax focuses on accelerating MaxSim reranking.
+Given candidates from a dense retriever, SiftMax uses 1-bit quantization bounds to prune candidates and selectively computes higher-precision estimates to rank the remaining candidates.
+
+Single-vector ANN techniques include graph-based indexing ( Malkov and Yashunin, 2018 ; Wang et al., 2021 ; Liu et al., 2025 ; Gong et al., 2025 ; Yue et al., 2025 ; Voruganti and Özsu, 2025 ; Li et al., 2026 ; Wu et al., 2026 ; Gou et al., 2025 ) , hashing ( Tian et al., 2023 ; Xu et al., 2025 ; Wei et al., 2024 ) , and vector quantization ( Gao and Long, 2024 ; Wang et al., 2025 ; Gao et al., 2025b ; Yang et al., 2026 ; Fu and Zhao, 2026 ; Han et al., 2026 ; Vargaftik et al., 2022 ; Zandieh et al., 2026 ; Li et al., 2025 ; Vargaftik et al., 2021 ; Manohara et al., 2023 ) .
+Among quantization methods, RaBitQ provides similarity estimates with probabilistic error bounds ( Gao and Long, 2024 ; Gao et al., 2025b ) . SiftMax builds on these pairwise bounds by composing them into MIP and MaxSim bounds for progressive reranking, with centroid optimization and query MIP bound propagation further tightening the bounds.
+Token pruning ( Zong and Piwowarski, 2025 ; Liu et al., 2024 ; Kankanampati et al., 2026 ) is complementary: it reduces the vector counts in the representations, while SiftMax accelerates MaxSim scoring for given candidates.
+
+7. Conclusion
+
+We present SiftMax , a progressive MaxSim reranker for a given candidate set.
+Its speed-up comes from inexpensive 1-bit FastScan, effective candidate pruning, and selective $b$ -bit calculation on the remaining candidates.
+First, to filter candidates effectively, we optimize IVF-RaBitQ centroids to tighten inner-product error bounds for unit-normalized document vectors.
+The resulting MIP and MaxSim bounds prune more candidates before the $b$ -bit process than PLAID-style centroids.
+Second, to accelerate the 1-bit process, we propagate MIP bounds across query vectors to early terminate documents before evaluating all the query vectors.
+Third, for candidates that enter the $b$ -bit process, SiftMax uses more accurate $b$ -bit estimates while skipping vector pairs and terminating uncompetitive document evaluations early.
+Relaxing the propagated MIP bounds provides an additional trade-off between reranking efficiency and MaxSim-ranking fidelity.
+The cascaded pipeline, which includes both the dense retriever and SiftMax , reduces memory consumption by 24.0 $\times$ compared to LEMUR on Quora.
+On four datasets, SiftMax accelerates MaxSim reranking at competitive accuracy against representative baselines.
+
+Acknowledgements
+
+We would like to thank Chao Gao and Xianliang Li from Zilliz for insightful discussions and feedback.
+
+References

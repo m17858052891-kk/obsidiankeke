@@ -1,0 +1,1554 @@
+When to Speculate, When to Learn: Workload-Aware Control for Online Self-Evolving Speculative Decoding
+
+Online adaptation can improve a speculative-decoding drafter’s alignment
+with serving traffic. When adaptation shares the serving GPU, improving
+future drafts consumes capacity that could serve current requests, and
+the value of an update depends on load, attainable acceptance, and the
+time available to recover its cost. We present a utility-aware joint
+scheduling framework for speculative inference and online draft
+training on a shared GPU. A load-dependent performance frontier,
+combined with calibrated learning curves, maps attainable acceptance
+to serving throughput and expresses future gains and immediate
+interference costs in a common unit of output tokens. The controller
+coordinates decoding mode, training duty cycle, and adaptation
+termination under a latency target. It exploits serving slack at light
+load and, under contention, evaluates expected net token gains over
+an estimated workload horizon, accounting for update completion time
+and training-data availability. We implement the framework in vLLM
+and port it to SGLang. Across 81 runs with EAGLE-3 drafters for the
+dense Qwen3-8B and mixture-of-experts (MoE) Qwen3-30B-A3B targets,
+covering three workloads and nine policies, the controller improves
+saturated throughput over static speculation by 18.0%, 87.7%, and
+8.0% on dense code, Chinese, and MoE code, respectively, while staying
+within 4.7% of the best evaluated policy in every scenario.
+Ablations characterize the workload-dependent roles of speculation
+control, training allocation, and drafter adaptation. On dense code,
+payback-based allocation reduces mean training duty from 0.16 to 0.067
+while maintaining competitive serving throughput. A one-step
+instantiation of utility-aware scheduling achieves latency-constrained
+goodput within 0.6% of the best evaluated simple policy across 35 unseen
+trace windows in simulation. Mixed-traffic and simulated burst experiments
+further characterize the dependence of serving returns on workload
+composition and duration.
+Our objective is not to continually improve the drafter, but to improve
+serving performance when adaptation is expected to repay its cost.
+
+1 Introduction
+
+Speculative decoding accelerates language-model serving by letting a small
+drafter propose tokens that the target model verifies in parallel ( Leviathan et al., 2023 ; Chen et al., 2023 ) . Its effectiveness depends
+on draft–target alignment, which can deteriorate when serving traffic
+differs from the drafter’s training distribution. Online adaptation
+addresses this mismatch by learning from feedback generated during
+serving ( Liu et al., 2024a ; Qian et al., 2026b ) . When adaptation shares the
+serving GPU, however, improving future drafts consumes resources that
+could serve current requests. The resulting scheduling problem couples
+immediate inference performance with the delayed return on learning.
+
+Joint scheduling must account for three interdependent factors
+(Figure 1 , Section 5.1 ). First, the
+profitability of speculation depends on both load and target
+architecture: for Qwen3-8B with short outputs, speculation provides 59%
+higher throughput than plain decoding at concurrency one but 14% lower
+throughput at concurrency 256, whereas on the Qwen3-30B-A3B
+mixture-of-experts (MoE) target it remains 50% faster at concurrency
+256. Second, training incurs an immediate interference cost: in the
+profiled Qwen3-8B configuration, a trainer active for a fraction $d$ of
+the time reduces throughput by approximately $d/2$ , while its benefit
+becomes available only after the updated drafter is deployed. Third,
+attainable acceptance varies across domains: the Qwen3-8B code drafter
+improves its acceptance length from 2.12 to 2.72 after learning from
+3,200 requests, whereas its observed ceiling on Chinese traffic is
+1.45, below the saturated-load break-even acceptance of 2.28. Together,
+these factors require the scheduler to assess both whether an update can
+improve serving and whether that improvement can recover its cost within
+the time available.
+
+Decoding-mode selection and training allocation therefore depend on each
+other. A currently unprofitable drafter can justify training if an update
+makes speculation useful soon enough, while a drafter that already
+accelerates serving may offer too little further improvement to repay
+continued training. Prior systems already coordinate online drafter
+adaptation with serving ( Wang et al., 2026a ; Park et al., 2026 ) , and
+shared-resource learning systems account for interference and future
+model improvement ( Oliaro et al., 2024 ; Bhardwaj et al., 2022 ) . We address
+the allocation decision specific to speculative serving, which requires
+connecting three quantities: the acceptance improvement an update can
+attain, the throughput that improvement enables at a given load, and the
+time needed to realize it. Our key idea is to express the future serving
+benefit and immediate interference cost in a common unit—served output
+tokens—so that adaptation is valued by its expected contribution to
+total served output tokens.
+
+We develop a utility-aware joint scheduling framework that targets
+cumulative output tokens under a shared GPU budget and a latency target
+( Section 3 ). A load-dependent performance frontier provides a
+common representation for both decisions. Evaluated at current
+acceptance, it supports load-dependent decoding-mode selection. Combined
+with learning curves calibrated per target and domain before deployment,
+it estimates the serving improvement attainable through adaptation.
+The controller screens out updates whose projected ceiling remains
+unprofitable and uses available latency slack for training under light
+load. Under contention, it estimates update completion time from both
+allocated compute and training-data supply, and uses the projected net
+token return over an estimated workload horizon to determine whether
+adaptation is worthwhile and how rapidly it should proceed. Runtime
+feedback refreshes the acceptance estimate after drafter updates and
+terminates adaptation when
+further improvement becomes negligible.
+
+We implement the framework in vLLM ( Kwon et al., 2023 ) , integrating live
+feature export, a co-located trainer, drafter hot replacement, and runtime
+speculation control, and port it to SGLang
+( Sections 4 and 5.5 ). Our main evaluation comprises 81 runs
+across three scenarios on dense and mixture-of-experts (MoE) targets,
+nine policies including our controller, and three paired repetitions,
+with the controller and calibration fixed before evaluation
+( Sections 4.2 and 5 ). In every scenario, the controller’s
+saturated output throughput is within 4.7% of that of the best evaluated
+policy, while every alternative falls at least 8.8% short in one or more
+scenarios. The best policy varies across workloads,
+from plain decoding on Chinese traffic to a training schedule with an
+informed stopping point on code. Ablations and mixed traffic under stale
+or missing domain labels further evaluate the benefits and operating
+limits of the live controller. Simulation of a related policy on unseen
+traces and randomized workload changes broadens the workload coverage ( Sections 5 and 5.4 ).
+
+Our contributions are:
+
+A unified performance model that connects attainable drafter
+acceptance to load-dependent serving throughput, providing a common
+basis for decoding-mode selection and adaptation valuation
+( Section 3 ).
+
+A utility-aware scheduling algorithm that coordinates speculative
+execution, training intensity, and adaptation termination under a shared
+GPU budget and a latency target. It accounts for training-data availability
+and update completion time when evaluating whether future serving gains
+can recover immediate interference costs ( Section 3 ).
+
+An implementation in vLLM and a port to SGLang, with evaluation
+against eight baselines, including an informed training schedule and a
+TIDE-style policy. Ablations and mixed traffic evaluate the benefits and
+operating limits of the live controller; unseen-trace simulation examines
+a related policy
+( Sections 4 , 5 , 5.5 and 5.4 ).
+
+Figure 1: Trade-offs in joint scheduling of speculative serving and online
+adaptation (one H100, vLLM 0.27.1, factory EAGLE-3 drafters, $k{=}3$ ).
+(a) Load-dependent profitability: speculative over plain-decoding
+throughput versus concurrency.
+(b) Immediate training cost: serving throughput retained when a trainer
+shares the GPU at duty cycle $d$ (Qwen3-8B, short outputs, speculation on).
+The dashed line is $1-d/2$ .
+(c) Learning headroom: acceptance length after learning online
+from $N$ requests. Dashed lines mark break-even acceptance at $C{=}256$ (Qwen3-8B code: 2.29; MoE code: 1.27).
+
+2 Related Work
+
+Runtime control of speculative decoding.
+
+Speculative decoding accelerates autoregressive generation through parallel
+verification of draft tokens ( Leviathan et al., 2023 ; Chen et al., 2023 ; Miao et al., 2024 ) .
+Architectures such as Medusa and EAGLE improve token proposals ( Cai et al., 2024 ; Li et al., 2024b ; Li et al., 2024a ; Li et al., 2025c ) .
+Serving controllers additionally adapt speculative execution to operating
+conditions. TurboSpec selects speculation length, including zero, using
+estimated goodput ( Liu et al., 2024b ) . AdaSpec, Nightjar, and FASER
+address latency constraints, unprofitable speculation, and fine-grained
+execution, respectively ( Huang et al., 2025a ; Li et al., 2025a ; Chen et al., 2026 ) , while online drafter
+selection chooses among available models ( Liu et al., 2026a ) .
+MoESD and MagicDec characterize how architecture, batch size, and sequence
+length affect speculative speedup ( Huang et al., 2025b ; Sadhukhan et al., 2025 ) .
+These methods determine how to use an available drafter. Our controller
+additionally decides whether to spend shared GPU capacity on improving
+that drafter. The same load-dependent throughput frontier supports
+execution control and, under contention, values attainable acceptance
+gains against the serving capacity displaced by training.
+
+Online drafter adaptation.
+
+OSD adapts drafters to serving traffic through online distillation and
+analyzes update costs under resource headroom ( Liu et al., 2024a ) .
+OnlineSPEC links dynamic regret to speculative acceleration and evaluates
+speedups with training overhead included ( Qian et al., 2026b ) .
+DVI learns from verification feedback within a self-speculative model ( Bhansali and Heck, 2025 ) . DySD uses divergence-triggered updates and
+explicitly measures synchronous draft training and inference on one GPU ( Liu et al., 2026b ) . Our allocation criterion combines calibrated learning
+curves with the performance frontier to screen improvements that cannot
+make speculation profitable at the current load. Under contention, it
+further evaluates whether an update can complete early enough to recover
+the serving capacity it displaces. Additional learning can therefore be
+rejected even when the drafter remains misaligned and can still improve.
+
+Coupled adaptation and speculative execution.
+
+Aurora learns from live inference traces through an asynchronous training
+server and hot-swaps updated drafters into serving ( Wang et al., 2026a ) .
+TIDE combines hidden-state reuse, batch-dependent speculation control,
+and selective training driven by acceptance drift and update validation ( Park et al., 2026 ) . OmniDraft and AdaFlash also combine online adaptation
+with adaptive drafting or verification lengths ( Ramakrishnan et al., 2025 ; Qian et al., 2026a ) .
+TIDE additionally evaluates allocating heterogeneous GPU resources
+between training and inference. Our setting requires accounting for
+interference on the serving GPU itself. Under saturation, the controller compares an update’s projected serving
+return with the output tokens displaced by training. This criterion
+determines whether an update is worth executing under the current
+resource contention and estimated workload horizon, while completion-time
+estimates guide the training allocation.
+
+Drafter training within reinforcement-learning pipelines.
+
+TLT combines an Adaptive Rollout Engine that selects speculative
+configurations with a preemptible Spot Trainer that reuses idle rollout
+workers during long-tail generation ( Hu et al., 2026 ) . ReSpec combines load-dependent speculation control,
+reward-weighted drafter distillation, and asynchronous updates overlapped
+with idle pipeline slots ( Chen et al., 2025 ) . Online draft co-training
+also supports evolving policies under context and pipeline parallelism ( Wang et al., 2026b ) .
+These systems coordinate drafter learning with RL execution, where
+policy updates continually change the target. Our target remains fixed
+within the serving setting, and the scheduler responds to workload
+conditions. Alongside exploiting latency slack, it evaluates training
+when serving is already contended, using the predicted cumulative token
+return to decide whether allocating capacity away from inference is
+worthwhile.
+
+Resource allocation between learning and inference.
+
+FlexLLM co-serves inference and PEFT workloads using token-level
+finetuning and a latency-profiled scheduler that dynamically determines
+how many training tokens fit within an inference SLO ( Oliaro et al., 2024 ) . MACE further incorporates alignment-related
+training value into iteration-level scheduling of co-located LLM
+inference and retraining ( Li et al., 2025b ) . Ekya predicts learning
+outcomes through micro-profiling and jointly allocates resources to
+maximize inference accuracy averaged over a retraining window ( Bhardwaj et al., 2022 ) . Its objective accounts for inference degradation
+during training and the benefit available after completion. In our
+setting, training changes the execution rate of speculative serving.
+The controller must translate attainable acceptance into load-dependent
+throughput, including whether an update can cross the break-even boundary
+between plain and speculative decoding. It also estimates completion
+time from both allocated compute and the supply of serving-derived
+training tokens. These estimates express delayed benefits and immediate
+interference costs in the same unit of served output tokens.
+
+3 Method
+
+We develop a utility-aware joint scheduling framework for adaptive
+speculative decoding. The framework couples decoding-mode selection with
+the allocation of GPU time to online drafter updates, targeting cumulative
+serving throughput under a shared GPU budget and a latency target. Its
+central mechanism is a load-dependent performance model that translates
+drafter acceptance into serving throughput. Evaluating this model at the
+current acceptance determines the value of speculation, while evaluating
+it at an acceptance reachable through training determines the potential
+return on adaptation.
+
+This coupling captures the temporal trade-off in sharing a GPU between
+inference and learning. A decoding decision affects throughput immediately.
+A training allocation incurs interference before an improved drafter can
+contribute to serving. Its value therefore depends jointly on the
+achievable acceptance improvement, update completion time, and remaining
+workload duration. Our scheduler combines these quantities to coordinate
+inference and adaptation, with measurements after each model update
+informing subsequent decisions (Figure 2 ).
+
+Figure 2: Utility-aware joint scheduling of inference and online drafter adaptation on a shared GPU. (a) A load-dependent throughput frontier maps current and attainable acceptance to projected returns, while (b) the scheduler combines these incremental returns with immediate interference costs and completion time to allocate training. (c) Updated drafters are hot-swapped back into serving, closing the feedback loop.
+
+3.1 Coupled scheduling objective
+
+We organize execution into workload regimes. A regime is an interval
+with one operator-provided domain label $\ell$ and an unknown end time.
+At each one-second tick $t$ , the scheduler observes the serving state,
+including concurrency $C$ , the request queue, smoothed acceptance length $\hat{a}$ , and trainer progress. It produces a desired decoding mode and
+a training allocation,
+
+$\displaystyle\pi(s_{t})$ $\displaystyle=(z_{\rm next},d),$ (1)
+
+$\displaystyle z_{\rm next}$ $\displaystyle\in\{0,1\},\qquad d\in\mathcal{D}=\{0,0.1,0.25,0.5,1\}.$
+
+Here $z_{\rm next}=1$ requests speculative decoding, and $d$ is the
+training duty cycle. For our EAGLE-3 drafter with $k=3$ proposals,
+acceptance length counts the one to four tokens emitted per verification
+step.
+
+Let $\mathcal{R}_{\ell}$ denote the ticks in the current regime and $Y_{t}^{\pi}$ the number of output tokens served during tick $t$ under policy $\pi$ . The scheduling objective is
+
+$\max_{\pi}\ J_{\ell}(\pi),\qquad J_{\ell}(\pi)=\sum_{t\in\mathcal{R}_{\ell}}Y_{t}^{\pi}.$ (2)
+
+Mean time per output token (TPOT) provides the latency target for this
+objective. The target $T_{\mathrm{SLO}}$ is twice the single-request plain decode
+time (16.7 ms for Qwen3-8B and 10.6 ms for Qwen3-30B-A3B).
+
+Both the end of the regime and the realized benefit of a drafter update
+are unknown when an allocation is made. We pursue the cumulative
+objective through a predictive policy that combines a performance
+frontier, load-dependent mode selection, and an estimate of adaptation
+utility. The current serving mode is selected from immediate performance
+predictions, while training receives GPU time according to available
+latency slack or its projected net return under resource contention.
+
+3.2 Load-dependent performance frontier
+
+The value of drafter acceptance depends on the load at which the model
+serves requests. We express this relationship through the throughput
+ratio of speculative to plain decoding. At each profiled concurrency $C$ , this ratio is approximately linear in acceptance across drafter
+checkpoints ( Section 5.1 ). For each domain $\ell$ , we fit
+
+$\displaystyle\widehat{G}_{\ell}(a,C)$ $\displaystyle=\alpha_{\ell}(C)\,a+\beta_{\ell}(C),$ (3)
+
+$\displaystyle a^{*}_{\ell}(C)$ $\displaystyle=\frac{1-\beta_{\ell}(C)}{\alpha_{\ell}(C)}.$
+
+The break-even acceptance $a^{*}_{\ell}(C)$ identifies where predicted
+speculative and plain throughput coincide. The fitted ratio $\widehat{G}_{\ell}(a,C)$ provides the performance estimate used by both
+scheduling decisions.
+
+For inference, evaluating the model at $\hat{a}$ estimates the throughput
+advantage available from the current drafter. For adaptation, the
+scheduler evaluates the same model at acceptance levels reachable through
+training. This shared representation connects drafter quality to system
+performance at the current load. In particular, a drafter below
+break-even can still justify an update if training makes speculation
+profitable soon enough, while a drafter above break-even can have
+insufficient remaining improvement to justify further training.
+
+For each target model, we profile step times, plain throughput, training
+rate, and training interference. For each domain on that target, we
+calibrate the performance frontier and the learning curve used to
+estimate attainable acceptance
+( Appendices B and C ).
+
+3.3 Load-dependent inference control
+
+Let $\widehat{T}_{\rm spec}$ and $\widehat{T}_{\rm plain}$ denote the
+predicted TPOT of speculative and plain decoding at zero training duty.
+The scheduler combines the throughput estimate with a latency guard to
+select the desired serving mode,
+
+$\displaystyle z_{\rm next}=\mathbf{1}\big[$ $\displaystyle\widehat{G}_{\ell}(\hat{a},C)>1\ \land$ (4)
+
+$\displaystyle(\widehat{T}_{\rm spec}\leq T_{\mathrm{SLO}}\ \lor\ \widehat{T}_{\rm plain}>T_{\mathrm{SLO}})\big].$
+
+Thus speculation is selected when it improves predicted throughput and
+either meets the latency target or plain decoding already exceeds that
+target. If both modes exceed the target, their predicted throughput
+determines the desired mode. Under the calibrated prediction model, $\widehat{T}_{\rm spec}=\widehat{T}_{\rm plain}/\widehat{G}_{\ell}(\hat{a},C)$ for positive predicted gains. Consequently, the latency condition does
+not further restrict mode selection when the predicted throughput gain
+exceeds one. The latency target primarily constrains training allocation
+in the slack regime and helps determine which training rule applies.
+
+To stabilize execution under fluctuations in load and acceptance, the
+controller applies temporal hysteresis to routine mode transitions.
+A switch requires three consecutive agreeing ticks and at least 10 s
+since the previous switch. The desired action in Equation 4 is
+therefore evaluated every tick, while mode changes occur only after
+these conditions hold.
+
+3.4 Opportunity-cost-aware adaptation scheduling
+
+Training allocation uses the performance frontier together with an
+estimate of how acceptance improves with additional data. Let $a_{\ell}(N)$ be the acceptance measured after training on $N$ requests
+from domain $\ell$ , and let $a^{\max}_{\ell}=\max_{N}a_{\ell}(N)$ be its observed ceiling. This empirical
+ceiling bounds the improvement credited to training in the scheduler’s
+projections.
+
+Screening adaptation opportunities.
+
+The scheduler first checks whether the calibrated improvement could make
+speculation beneficial at the current load. If $\widehat{G}_{\ell}(a^{\max}_{\ell},C)\leq 1$ , the projected ceiling remains
+unprofitable and the scheduler sets $d=0$ . Training is also disabled
+when the domain has no calibrated learning curve or when $a^{\max}_{\ell}-\hat{a}\leq 0.02$ . The remaining candidates are allocated GPU
+time according to the opportunity cost imposed on serving.
+
+Allocation within latency slack.
+
+When estimated mean TPOT is within target, the queue is empty, and
+concurrency is below 95% of the batch limit, the scheduler uses the
+available latency slack. Let $T_{0}$ be estimated TPOT without training
+and $\kappa(C)d$ the predicted fractional throughput loss at duty $d$ .
+The predicted TPOT under this allocation is
+
+$\widehat{T}(d)=\frac{T_{0}}{1-\kappa(C)d}.$
+
+Among positive duties with a positive predicted serving rate, the
+scheduler chooses the largest satisfying $\widehat{T}(d)\leq 0.9\,T_{\mathrm{SLO}}$ . The factor $0.9$ reserves latency headroom.
+If no positive duty satisfies this condition, the trainer remains idle.
+
+Completion time under compute and data limits.
+
+When requests queue, concurrency reaches the saturation threshold, or
+TPOT exceeds its target, training is evaluated through its net
+contribution to served output tokens. The scheduler projects an update
+that closes 80% of the remaining acceptance gap,
+
+$a^{\dagger}=\hat{a}+0.8(a^{\max}_{\ell}-\hat{a}).$
+
+The learning curve estimates the additional requests needed to reach $a^{\dagger}$ . Multiplying by the domain’s mean tokens per request yields
+a training budget $n$ in tokens.
+
+Let $r$ be the full-duty training rate and $\rho$ the available training
+data rate. The latter combines arriving training tokens with the current
+buffer spread over 10 s. For a positive allocation with $\min(rd,\rho)>0$ , the projected completion time and effective busy
+fraction are
+
+$\displaystyle\tau(d)$ $\displaystyle=\frac{n}{\min(rd,\rho)},$ (5)
+
+$\displaystyle b(d)$ $\displaystyle=\min(d,\rho/r).$
+
+These expressions account for both the GPU allocation and the supply of
+training data when estimating how soon an update can contribute to
+serving and how much interference it incurs.
+
+Net utility of adaptation.
+
+At fixed concurrency $C$ , let $\Theta_{z}(a)$ denote the
+predicted serving throughput at acceptance $a$ and decoding
+mode $z$ , without training interference. Let $z_{t}$ denote
+the server’s current decoding mode. The controller evaluates
+the current and projected post-adaptation serving rates as
+
+$\displaystyle\Theta_{\rm cur}$ $\displaystyle=\Theta_{z_{t}}(\hat{a}),$ (6)
+
+$\displaystyle\Theta_{\rm target}$ $\displaystyle=\max_{z^{\prime}\in\{0,1\}}\Theta_{z^{\prime}}(a^{\dagger}),$
+
+$\displaystyle\Delta\Theta$ $\displaystyle=\Theta_{\rm target}-\Theta_{\rm cur}.$
+
+The projected gain is evaluated relative to the server’s
+current decoding mode. During transient mode transitions,
+hysteresis, cooldown, or post-update probing may cause
+this mode to differ from the mode preferred by the
+throughput model. Consequently, the estimate may
+temporarily include gains obtainable through mode
+switching alone. We examine the effect of this
+approximation in Section C.1 .
+
+The planning horizon $\widehat{H}$ is approximated by the elapsed
+regime duration, clipped to $[90,600]$ s.
+For each positive candidate duty up to $0.5$ , the
+estimated net gain in served output tokens is
+
+$\displaystyle V(d)={}$ $\displaystyle\Delta\Theta\,\max\{0,\widehat{H}-\tau(d)\}$ (7)
+
+$\displaystyle-\Theta_{\rm cur}\,\kappa(C)\,b(d)\,\tau(d).$
+
+The first term estimates the projected serving improvement
+relative to the current operating state after the update
+completes. The second term accounts for serving capacity
+displaced by training interference. Expressing both terms
+in output tokens allows the projected benefit to be
+compared with its opportunity cost.
+
+For a fixed projected training budget $n$ , Equation 5 gives
+
+$b(d)\tau(d)=\frac{n}{r}.$
+
+Thus, within this interference model, the estimated cumulative training
+cost is independent of the positive duty selected. The payback criterion
+primarily determines whether the projected update is worth executing.
+When its projected throughput gain is positive and training is admitted,
+the value favors duties that minimize completion time, with equivalent
+values possible under data-supply limitations. The controller selects a
+positive duty with maximum estimated value if that value is positive,
+and otherwise sets $d=0$ .
+
+3.5 Feedback-driven online adaptation
+
+The projected acceptance $a^{\dagger}$ provides a target for evaluating
+training utility. During execution, the server can benefit from
+intermediate drafter updates before that target is reached. The
+scheduler requests the first export after 100 learned requests in a
+regime and subsequently doubles the gap between exports. Each exported
+drafter is hot-swapped into serving, where its acceptance improvement
+is measured.
+
+If speculation is disabled, the scheduler enables an 8 s probe to
+measure the updated drafter. These observations refresh the acceptance
+estimate used for both mode selection and subsequent training
+allocations. A measured improvement below $0.02$ terminates training
+for the current regime. When the operator-provided domain label changes,
+the scheduler flushes the training buffer and restarts the export
+schedule.
+
+The calibration and scheduling parameters are fixed before the main evaluation
+( Appendix C ).
+
+4 System and Experimental Setup
+
+4.1 Implementation in vLLM
+
+We implement the system on vLLM 0.27.1 (V1 engine) with three engine extensions and two processes beside the server.
+
+Live feature export.
+
+The trainer needs the target’s auxiliary hidden states at every accepted position. Inside the EAGLE-3 path of the model runner we copy them to pinned host memory without blocking the step, and a background thread writes them per request into a shared-memory ring buffer; rejected positions are dropped, only tensor-parallel rank 0 writes, and a full pinned buffer drops one step instead of stalling serving. Prefix caching has to be disabled, because cached positions have no hidden states.
+
+Co-located trainer.
+
+A separate process on the same GPU trains the drafter with cross-entropy against the target’s own next tokens (AdamW; Appendix A ), reading completed requests from the ring buffer into a last-in-first-out buffer with a 60 s age limit, and implements duty cycle $d$ by sleeping $(1-d)/d$ times the duration of each step.
+
+Drafter hot swap and speculation switch.
+
+A collective RPC loads new drafter weights into all workers without restarting the engine (median 0.71 s for Qwen3-8B and 0.31 s for MoE in the frozen runs). A second RPC switches speculation in the scheduler and the workers together, so drafting stops instead of being computed and discarded; the drafter stays in GPU memory and the round trip takes a median of 22 ms.
+
+Controller process.
+
+A 1 Hz process reads the engine’s metrics endpoint and the trainer’s log, writes the duty cycle to a file the trainer reads before every step, and requests exports through a command file.
+
+4.2 Experimental protocol
+
+One frozen checkpoint.
+
+Every experiment runs on one checkpoint that we froze before the first run: the controller, trainer, and harness code, the six patched engine files, the two calibration files, the factory drafters, the target weights, the prompt pools, the seeds, and the software environment, each recorded by hash ( Appendix A ). TIDE was added later as new files only ( Appendix A ).
+
+Workload.
+
+Each run serves three phases on one H100 GPU: 200 chat requests at concurrency 16 (phase A1), then 16,000 unique requests from a new domain at concurrency 256, which saturate the GPU for 258–600 s (phase B), then 200 different chat requests (phase A2). The scenarios are Qwen3-8B with code or Chinese in B and Qwen3-30B-A3B with code in B. Decoding is greedy, outputs stop naturally or at 512 tokens, and the B prompts were never seen during calibration. All policies except Production reserve the trainer’s memory ( Appendix A ).
+
+Policies.
+
+Production runs the factory drafter with speculation always on, without export or memory reserve; Static does the same under the evaluation’s engine configuration and is the reference for all differences; Plain serves without a drafter; Switch applies Equation 4 with the domain’s frontier and never trains; Threshold turns speculation off whenever the server is saturated and trains at duty 0.5 whenever the predicted TPOT is within the SLO (OSD’s idle-time rule ( Liu et al., 2024a ) plus a load threshold); TIDE reimplements TIDE’s training triggers ( Park et al., 2026 ) (drift-restarted rounds of 200 requests at duty 0.5, kept if acceptance rose) with the speculation rule of Switch ; Always trains at duty 0.5 from the first request and swaps drafters after 100, 200, 400, … requests; Informed trains at duty 0.5 from the start of phase B until it has learned from 800 requests, a stopping point read off Figure 1 c (a reference that knows when to stop, not a deployable policy); Full is the controller of Section 3 ( Appendix D ).
+
+Repetitions and metrics.
+
+Every policy runs three times per scenario; repetition $r$ fixes the prompt order and the trainer’s seed, so all policies of a repetition serve the same request sequence, and we report paired differences as mean $\pm$ standard deviation over the three pairs. The main metric is phase-B output throughput; we also report TPOT. The 81 runs used 7 nodes of the same type and 27.4 GPU-hours. After observing an anomalous throughput drop, we defined a uniform interference-screening rule and applied it retrospectively to all 81 runs. The rule flagged five baseline runs, which were repeated on different nodes. We report the rerun results and provide a comparison with the original runs in Section A.1 .
+
+Further conditions.
+
+Beyond the matrix we run four ablations of Full , one test removed at a time ( Section E.1 ); two 50/50 mixtures of code or Chinese with chat, calibrated as domains of their own, with Full also run under a stale label and without any label ( Appendix F ); five policies on a port to SGLang 0.5.10 with its own frozen calibration ( Appendix G ); and a related one-step control policy evaluated in a fluid simulator built from the frozen calibration, on unseen traces against four pre-declared criteria ( Appendix H ).
+
+5 Experimental Results
+
+5.1 Speculation profitability and training cost
+
+The calibration measurements ( Appendix B ; Figure 1 ) show the three effects that make speculation and training one decision.
+
+Whether speculation pays depends on load and architecture.
+
+For Qwen3-8B with short outputs, speculation is 59% faster than plain decoding at $C{=}1$ but 14% slower at $C{=}256$ (Figure 1 a); with long outputs it remains 71% faster at $C{=}96$ . The MoE target behaves the other way: its gain grows to 66% at $C{=}64$ and is still 50% at $C{=}256$ , because a speculative step costs only 1.36 $\times$ a plain step there, against 2.20 $\times$ on the dense target ( Huang et al., 2025b ) .
+
+Co-located training is not free.
+
+At duty cycle $d$ the trainer computes for a fraction $d$ of the time, and serving throughput falls almost linearly, by $\kappa(C)\,d$ with $\kappa$ between 0.41 and 0.58 (Figure 1 b): duty 0.5 costs 22–29% of throughput, and training all the time costs 50–61%.
+
+Learning ceilings differ, and the frontier is linear.
+
+After learning online from $N$ requests (Figure 1 c), the code and SQL drafters improve steadily, the Chinese drafter stalls at 1.45 because only 42.6% of the target’s output tokens are in its 32k draft vocabulary, and the function-calling drafter peaks at $N{=}200$ and then declines. Against the break-even line at $C{=}256$ , the code drafter crosses after about 100 requests, the Chinese drafter never does, and the MoE drafter is above its much lower break-even (1.27) from the start. The throughput ratio of three or four drafter checkpoints at six loads is close to linear in acceptance at every load (Figure 4 in Appendix B ): the fit of Equation 3 has residuals of at most 0.031 (code), 0.013 (Chinese), and 0.017 (MoE), and the adapted code drafter reaches 1.17 $\times$ plain decoding there against 0.93 $\times$ for the factory drafter. Training is therefore worth doing only if the trained drafter will be used, which depends on load, and at saturation the drafter may become usable only after training.
+
+5.2 End-to-end serving performance
+
+Table 1: Phase-B (saturated) throughput relative to Static : paired mean $\pm$ sd over three repetitions, %. Parentheses: fraction of the best policy in the scenario (bold); Static row: absolute throughput; last column: smallest fraction over the three scenarios.
+
+Policy 8B Code 8B Chinese MoE Code Worst Case
+
+Serving baselines
+
+Production speculation $+2.2\pm 0.9$ (0.854) $+1.8\pm 0.8$ (0.517) $+1.0\pm 0.1$ (0.923) 0.517
+
+Static speculation 14,282 tok/s (0.835) 8,526 tok/s (0.508) 13,859 tok/s (0.915) 0.508
+
+Plain decoding $+18.1\pm 0.9$ (0.986) $\boldsymbol{+97.0\pm 1.4}$ (1.000) $-46.1\pm 0.1$ (0.493) 0.493
+
+Reactive runtime policies
+
+Switch only $+12.9\pm 2.5$ (0.943) $+90.9\pm 2.2$ (0.969) $-0.3\pm 0.3$ (0.912) 0.912
+
+Threshold rule $+14.8\pm 0.8$ (0.959) $+86.9\pm 4.7$ (0.949) $-46.0\pm 0.0$ (0.494) 0.494
+
+TIDE-style triggers $+13.8\pm 3.5$ (0.950) $+54.5\pm 3.6$ (0.784) $+6.0\pm 4.0$ (0.970) 0.784
+
+Training schedules
+
+Always train $+2.4\pm 1.9$ (0.855) $-1.2\pm 0.7$ (0.502) $-3.6\pm 0.3$ (0.882) 0.502
+
+Informed schedule $\boldsymbol{+19.7\pm 0.5}$ (1.000) $+13.8\pm 0.4$ (0.578) $\boldsymbol{+9.3\pm 0.7}$ (1.000) 0.578
+
+Proposed method
+
+Full controller $+18.0\pm 1.6$ (0.985) $+87.7\pm 8.5$ (0.953) $+8.0\pm 0.4$ (0.988) 0.953
+
+Table 1 shows the frozen matrix (per-repetition values in Figure 5 , Appendix E ). The best policy is Plain for Qwen3-8B Chinese and Informed for both code scenarios, and every policy other than Full falls well short in at least one scenario. Plain and Threshold lose about half of the MoE throughput, because they turn speculation off where it is still 1.86 $\times$ faster than plain decoding. Informed keeps speculating on Chinese and reaches only 0.578 of Plain ; TIDE keeps training there and reaches 0.784. Switch , which never trains, is the most robust alternative but falls 8.8% short on MoE. Full is the only policy within 5% of the best in every scenario (worst case 0.953). Against Static it raises phase-B throughput by $+18.0$ $\pm$ 1.6%, $+87.7$ $\pm$ 8.5%, and $+8.0$ $\pm$ 0.4%, with the same sign in every repetition ( $+10.9$ %, $+67.3$ %, and $+6.5$ % over Production for the whole run).
+
+Against the informed schedule.
+
+Relative to Informed , Full is $-1.5$ % on Qwen3-8B code, within the run-to-run spread, and $-1.2$ % on MoE, with the same sign in all three repetitions. Always , which never stops training, ends close to Static ( $+2.4$ %, $-1.2$ %, $-3.6$ %): continuous training costs as much throughput as the better drafter gains. We therefore do not claim that the controller beats a well-chosen fixed schedule where one exists; it matches such schedules within 1.5% without knowing when to stop, and it does not fail where they do.
+
+5.3 Decision analysis and ablations
+
+Table 2: What Full did in phase B (means over three runs): share of time with speculation on, mean duty, drafter swaps, acceptance at the start and end of B, tokens trained in the run, and the training tests’ decisions as a share of ticks (below 5% omitted).
+
+Scenario Spec. on Duty Swaps Acceptance Train tok. (M) Decisions during saturation (share of 1 s ticks)
+
+Qwen3-8B (Dense)
+
+8B code 100% 0.067 3 $\boldsymbol{2.50\rightarrow 2.66}$ 0.64 No training (value $\leq 0$ ) 77% ;
+train (value $>0$ ) 10%;
+converged 10%
+
+8B Chinese 2% 0.016 1 $1.18\rightarrow 1.18$ 0.38 Structural ceiling 97%
+
+Qwen3-30B-A3B (MoE)
+
+MoE code 100% 0.084 4 $\boldsymbol{2.68\rightarrow 2.97}$ 0.81 At ceiling 43% ;
+no training (value $\leq 0$ ) 36%;
+train (value $>0$ ) 19%
+
+Table 3: Phase-B throughput of Full with one test removed, relative to Full (paired mean $\pm$ sd over three repetitions, %).
+
+Variant of Full 8B Code 8B Chinese MoE Code
+
+No payback rule $-2.5\pm 2.6$ $+2.4\pm 4.2$ $+0.4\pm 1.7$
+
+No stop tests $-0.2\pm 1.1$ $+1.8\pm 2.5$ $-0.9\pm 0.3$
+
+No speculation switch $+0.2\pm 1.6$ $\boldsymbol{-43.8\pm 2.2}$ $+0.1\pm 0.6$
+
+No label or curve $-0.6\pm 2.7$ $-0.1\pm 6.6$ $-0.9\pm 1.5$
+
+Chinese: turn speculation off.
+
+The controller acts differently in the three scenarios ( Table 2 ). On Chinese the structural-ceiling test decides 97% of the ticks: even the best reachable drafter (1.45) is below break-even at this load, so the controller keeps speculation off except for short probes and barely trains (mean duty 0.016). It ends $-4.7$ % from Plain , the cost of the engine’s speculation-off state ( Switch : $-3.1$ %; Section 5.5 ).
+
+Qwen3-8B code: adapt and keep speculating.
+
+The controller never turns speculation off. It enters phase B with acceptance 2.50 instead of the factory 2.13, because it already trained in the SLO slack of phase A1 and the chat-trained drafter transfers to code; during B it trains at a mean duty of 0.067, swaps 3 drafters, reaches 2.66, and the value rule declines to train in 77% of the ticks. The adapted drafter makes speculation as fast as plain decoding at $C{=}256$ ( $-0.1$ %), which is $+4.6$ $\pm$ 2.5% relative to Switch , about what the engine’s speculation-off state costs.
+
+MoE code: benefits from online adaptation.
+
+Turning speculation off would halve throughput, and the controller keeps it on; it trains at a mean duty of 0.084, swaps 4 drafters, raises acceptance from 2.68 to 2.97, and stops at the ceiling (43% of ticks). Relative to Switch it is $+8.3$ $\pm$ 0.7%, while Threshold , which turns speculation off, loses 46.0%.
+
+Why acceptance-triggered training falls short.
+
+TIDE speculates by the same frontier but trains when observed acceptance suggests it ( Table 20 in Appendix E ). On Chinese it trains for 70% of phase B, because acceptance is measured only while speculation is on, so its drift trigger keeps restarting training (within two seconds of 7 of its 9 rejections) for drafters that never reach break-even; Full is $+21.6$ % relative to it. On code it stops after the first round that does not raise acceptance: beyond 400 requests a round of 200 adds at most 0.03, within the $\pm$ 0.03 spread of its 8 s comparison, whereas doubling export gaps keep later gains measurable; Full is $+3.7$ % relative to it on Qwen3-8B code, positive in every repetition, and $+2.0$ % on MoE, within the spread, also with larger rounds and a larger drift margin ( Appendix E ).
+
+Workload-dependent roles of control decisions.
+
+Table 3 removes one test at a time ( Section E.1 ).
+On Chinese, disabling the speculation switch reduces throughput by $43.8\pm 2.2$ %, illustrating the importance of avoiding unprofitable
+speculation. On Qwen3-8B code, removing the payback rule increases mean
+training duty from 0.067 to 0.16 and changes phase-B throughput relative
+to Full by $-2.5\pm 2.6$ %. Payback-based allocation thus maintains
+competitive serving performance at a substantially lower training duty.
+On the MoE target, removing the payback rule changes throughput by $+0.4\pm 1.7$ %. Removing the explicit stopping tests or per-domain
+knowledge produces comparatively small mean throughput differences
+in the evaluated scenarios.
+
+The complementary comparison with Switch measures the system-level
+return of enabling online adaptation alongside mode control, including
+adaptation during A1, training interference, drafter updates, and their
+effects on subsequent decoding decisions. Together, these comparisons
+connect the controller’s decisions to the operating regimes: avoiding
+unprofitable speculation, controlling training allocation, and exploiting
+drafter improvements where speculation remains profitable.
+
+5.4 Robustness to mixed and unseen workloads
+
+Table 4: Mixed traffic (Qwen3-8B; phase B a 50/50 mixture): phase-B throughput relative to Static (paired mean $\pm$ sd, %; ratio to the best policy in parentheses).
+
+Qwen3-8B (Dense)
+
+Policy Code + Chat Chinese + Chat
+
+Baseline Policies
+
+Static 12,748 tok/s (0.822) 10,138 tok/s (0.650)
+
+Plain $\boldsymbol{+21.7\pm 0.6}$ (1.000) $\boldsymbol{+53.7\pm 0.4}$ (1.000)
+
+Switch $+19.3\pm 0.4$ (0.980) $+50.0\pm 0.7$ (0.976)
+
+TIDE $+16.9\pm 0.5$ (0.961) $+44.8\pm 2.9$ (0.942)
+
+Proposed Controller and Variants
+
+Full $+16.0\pm 2.1$ (0.953) $+50.4\pm 0.3$ (0.978)
+
+Full, stale label $+14.7\pm 0.5$ (0.942) $+48.3\pm 0.4$ (0.965)
+
+Full, label-free $+13.0\pm 3.6$ (0.928) $+50.0\pm 1.0$ (0.976)
+
+Mixed traffic and stale labels.
+
+Production traffic is often a mixture without a clean switch point, and the label can be stale. Table 4 serves 50/50 mixtures of code or Chinese with chat (42 runs; Appendix F ). Neither pays for speculation at saturation, so Plain is best and the others rank by how little they lose. Chinese–chat has a structural ceiling: Full disables speculation within 2–3 s of traffic arrival and suppresses training throughout most of the saturated phase, although one training round and drafter swap occur near the end of phase B. Its throughput remains close to that of Switch ( $+0.2$ %); the label-free variant reaches the same decision ( $-0.2$ %), and a stale label costs one wasted training round (1.4%). Code–chat sits at break-even, where what training can return is within the calibration error: Full ends $-2.7$ % behind Switch , and the label-free variant, which trains until measured swap gains stop it, loses 2.6% more. The observed differences suggest that calibration can matter near break-even; a drifting mixture is not covered.
+
+Figure 3: Evaluation of the related control policy in the frozen simulator on unseen workloads: (a) simulated-controller goodput relative to the best of five simple policies in each of 35 trace windows (sorted); (b) median goodput relative to SpecAlways for bursts of a new domain, by length (labels: share of strict wins); (c) largest surge, in multiples of plain-decoding capacity, served without SLO violation in 20 scenarios (dots) and their mean (bars).
+
+Unseen traffic shapes in a frozen simulator.
+
+To examine traffic shapes beyond the live runs, we replay traces in a fluid single-GPU simulator built from the frozen calibration file. For these traffic-shape experiments, we instantiate the shared performance and learning models in a one-step goodput-based scheduling policy ( Appendix H ). We compare this policy with five simple policies ( NoSpec , SpecAlways , and OSD , Timed , and AccDrop , which train on idle time, a timer, or an acceptance drop). We froze the simulator and the calibration and declared four criteria before running workloads never used in development: 35 unseen trace windows from BurstGPT ( Wang et al., 2025 ) and the Azure 2023 traces ( Patel et al., 2024 ) at three or four load scales, 60 random bursts of a new domain, 40 Chinese regimes, and 20 surge scenarios at seven surge levels ( Appendix H ).
+
+Figure 3 reports the outcomes ( Table 26 in Appendix H ). The goodput criterion holds in all 35 trace windows: the simulated controller is never more than 0.6% below the best evaluated simple policy and achieves the best goodput in 25. However, the training-volume criterion fails in four Azure chat windows.
+
+For domain bursts, strict wins over SpecAlways become more frequent from 60 s to 180 s (62% and 92%, respectively); the pre-declared non-inferiority criterion is met. In the Chinese regimes, the simulated controller satisfies the ordering criterion but does not consistently reach the pre-declared $1.5\times$ improvement threshold. In the surge scenarios, the criterion is met, but AccDrop tolerates surges as well as the simulated controller. Across these traffic shapes, the simulation illustrates how the value of speculation and training changes with workload duration, learning headroom, and demand.
+
+5.5 Cross-engine deployment and runtime overheads
+
+Table 5: SGLang: phase-B throughput relative to Static (paired mean $\pm$ sd, %; best in bold) and the worst ratio to the scenario’s best policy.
+
+Qwen3-8B (Dense) 30B-A3B (MoE)
+
+Policy Code Chinese Code Worst
+
+Static 10.4k tok/s 6.4k tok/s 6.8k tok/s 0.523
+
+Plain $\boldsymbol{+16.0\pm 0.6}$ $\boldsymbol{+91.4\pm 0.9}$ $-31.9\pm 0.5$ 0.628
+
+Switch $-0.5\pm 0.2$ $+37.9\pm 3.9$ $-0.7\pm 0.9$ 0.721
+
+TIDE $+15.8\pm 1.0$ $+35.8\pm 1.6$ $\boldsymbol{+8.4\pm 1.0}$ 0.710
+
+Full $+15.8\pm 1.0$ $+37.0\pm 6.6$ $+7.7\pm 0.5$ 0.716
+
+A second engine.
+
+We reimplemented the three engine extensions on SGLang 0.5.10 ( Zheng et al., 2024 ) as a runtime patch of its EAGLE-3 path, so that the vLLM harness, controller, trainer, prompts, and seeds run unchanged ( Appendix G ). The port passes its checks: greedy outputs with speculation on and off agree on every prompt, toggling speculation every 0.5 s under load completes every request with exact token counts, drafter swaps move acceptance as expected, and the exported hidden states match Hugging Face Transformers (cosine $\geq$ 0.999 on Qwen3-8B and $\geq$ 0.993 on the MoE target). With a checkpoint calibrated and frozen by the same scripts, the controller made the same decisions as on vLLM ( Table 5 ): on Chinese it turned speculation off and did not train; on code it trained, gaining $+15.8$ % on Qwen3-8B and $+7.7$ % on the MoE target over Static , where adapted drafters bring Full level with Plain on Qwen3-8B code and plain decoding loses 31.9% on MoE, as in vLLM; in every scenario it is within 0.7% of the best other policy that keeps a drafter loaded. SGLang runs speculation without its overlap scheduler, so its speculation-off state is 15% slower than plain decoding at saturation, which leaves Plain 39.9% ahead on Chinese ( Appendix G ): a speculation switch pays fully only where the engine makes a step without speculation as cheap as plain decoding.
+
+Latency and overheads.
+
+Full changes phase-B p99 TPOT by $-5.1$ %, $-49.5$ %, and $-3.6$ % relative to Static ; training in the SLO slack raises phase-A1 median TPOT on Qwen3-8B by $+10.1$ % and $+11.6$ %, far below the SLO. Phase B is beyond the SLO by design: at $C{=}256$ the mean TPOT of Full stays within it on Qwen3-8B (14.5 and 15.7 ms against 16.7) but not on the MoE target (16.3 against 10.6 ms, where plain decoding takes 33.5 ms), and the p99 of every speculating policy exceeds it, because a step that accepts few draft tokens costs more per token ( Appendix E ). The export path and memory reserve cost 1.0–2.2% of phase-B throughput ( Production versus Static ), and the speculation-off state, mostly a loaded but idle drafter, 3.1–4.4%, the largest overhead. No drafter swap or speculation switch caused a failed request in the 81 runs ( Appendix E ).
+
+6 Discussion and Limitations
+
+Improving drafter acceptance does not always improve serving throughput, and the value of adaptation differs across workloads. On Qwen3-8B Chinese, disabling speculation is more effective than further training; on the MoE target, speculation remains profitable and enabling online adaptation improves serving performance relative to mode control alone. Qwen3-8B code falls between these cases: training improves the drafter, but excessive training can consume more serving capacity than the improvement recovers. On dense code, payback-based allocation maintains competitive serving performance at a substantially lower mean training duty. This illustrates why adaptation should be valued in terms of serving returns and training opportunity costs, not acceptance improvement alone. The code–chat mixture exposes a harder case. Although the calibrated learning ceiling exceeds the break-even acceptance, the cost of reaching it is not recovered over the observed workload. Training decisions near this boundary are therefore sensitive to calibration errors and the remaining duration of a workload. The controller also requires operator-provided domain labels and per-domain calibration, and does not initiate training without the required calibration. The fixed-mixture experiments cover stale and missing labels, but not continuously drifting workload compositions. Even with an accurate decision, the realized benefit depends on the serving engine: disabling speculation does not fully recover plain-decoding performance when the drafter remains loaded, as observed in both vLLM and SGLang ( Section 5.5 ). The controller also relies on predicted throughput and TPOT rather than directly enforcing measured latency ( Appendix C ). Our live evaluation is limited to two serving engines, H100 GPUs, two Qwen3 targets, and EAGLE-3 drafters with $k{=}3$ , using greedy decoding without prefix caching. Live workloads follow a synthetic chat–new-domain–chat sequence or one of two fixed mixtures. Other traffic patterns are studied using the one-step goodput-based policy in simulation ( Appendix H ). The TIDE-style baseline reproduces its training triggers on a shared GPU rather than its original deployment. Each configuration has three paired repetitions across 7 nodes, with interference-affected runs replaced under the documented protocol ( Section A.1 ). Small differences between adaptive policies remain within run-to-run variability, and reordering prompts from the development pools does not establish generalization to unseen prompts.
+
+7 Conclusion
+
+We studied speculative decoding as a serving decision in which using and improving a drafter must be weighed against their costs under the current workload. Our measurements show that better acceptance does not necessarily translate into higher serving throughput: the profitability of speculation changes with concurrency and target architecture, while online adaptation consumes resources that would otherwise serve requests. To address this trade-off, we developed a workload-aware controller that combines a calibrated profitability frontier, drafter learning estimates, and training opportunity costs to decide when to speculate, how much to train, and when to stop. Across three workloads spanning dense and MoE targets, the controller stays within 4.7% of the best measured policy in every scenario, without knowing the optimal training stopping point in advance. The evaluation highlights the complementary roles of speculation control and online adaptation across workloads: disabling unprofitable speculation on Chinese traffic, maintaining competitive throughput with lower training duty on dense code, and exploiting drafter improvements on the MoE target. Mixed-traffic experiments further show that a drafter capable of crossing the profitability boundary may still cost more to train than it returns, while the SGLang deployment demonstrates that correct control decisions remain subject to engine-specific execution overheads.
+The goal is not to keep improving the drafter, but to improve serving performance when adaptation pays for itself.
+
+References
+
+Appendix A Reproducibility and Frozen Evaluation
+
+All results of Section 5 come from one checkpoint frozen before the first run. Table 6 lists the hashes recorded in its manifest; the local copies of the controller, trainer, harness, calibration files, and simulator were checked against them when this paper’s tables were generated. The numerical tables are generated from the run directories and frozen experimental artifacts using a common analysis script. Additional numerical summaries reported in the text are checked against the corresponding experimental records. Repetition $r\in\{1,2,3\}$ fixes the prompt order of every phase and the trainer’s seed, so that the policies of one repetition serve the same request sequence; every run directory keeps the controller’s per-second log, the trainer’s log, the engine’s metrics time line, and the benchmark output, from which every table is built.
+
+Table 6: Hashes of the frozen checkpoint and of the files added later for TIDE and its sensitivity check (first 16 hexadecimal digits of SHA-256).
+
+Component SHA-256 (first 16 hex digits)
+
+Core Controller and Online Training
+
+controller.py 0c526960ecb25143
+
+train_head.py cc224db0c6b40c81
+
+hotswap_run.py 866e1159bda44604
+
+livetap.py 719538857da7d833
+
+Frozen Calibration and Simulator
+
+sched/model.json 18c3723adbe9b858
+
+sched/model_m2.json 5c9fa2d452ca7156
+
+sched/sim.py 451c5673bbb4c7a4
+
+TIDE-Style Baseline Implementation
+
+controller_tide.py 78a468b699e11b31
+
+hotswap_run_tide.py b83ef4439faabdd1
+
+abl_runner_any.py 98365e2939a22e9f
+
+abl_matrix_tide.py 10db6a3683a310f7
+
+TIDE Parameter Sensitivity
+
+hotswap_run_tidevar.py 160bc7c4358dc194
+
+abl_matrix_tidevar.py 3f26d42d73cad468
+
+Patched vLLM Runtime
+
+vllm/v1/worker/gpu_model_runner.py 08c3099b3f725380
+
+vllm/v1/worker/gpu_worker.py ca3add781f3ab162
+
+vllm/v1/core/sched/scheduler.py a8670d8b381dde71
+
+vllm/v1/engine/core.py e9353a6d8cd9cfe4
+
+vllm/v1/spec_decode/live_tap.py cae550fdf2ad39d1
+
+vllm/v1/worker/gpu/model_runner.py ade8b970f18d7533
+
+Model Checkpoints
+
+Drafter qwen3-8b-eagle3 048b9c4ada5fc26a
+
+Drafter qwen3-a3b-eagle3 dc6373b07e6eb6c1
+
+Target weights:
+Qwen3-8B / Qwen3-30B-A3B f7c4eadfbbf52247 / 2850ddb3bf7aecad
+
+Software Environment
+
+Software torch 2.13.0,
+transformers 5.15.1,
+triton 3.7.1,
+vllm 0.27.1
+
+Engine.
+
+vLLM 0.27.1 (V1 engine), one H100 GPU per run, max_num_seqs 256, maximum model length 4,096, prefix caching disabled, greedy decoding, outputs of at most 512 tokens with natural stopping. GPU memory utilization is 0.90 for Production and 0.90 minus the trainer’s reserve of 18 GB (Qwen3-8B) or 5 GB (MoE) for all other policies (0.708 and 0.847); every policy except Production that loads a drafter also runs the export path. EAGLE-3 drafters with $k{=}3$ , auxiliary target layers $(2,18,33)$ for Qwen3-8B and $(2,24,45)$ for Qwen3-30B-A3B, and a 32k draft vocabulary. The feature export uses a 4 GB shared-memory ring and samples every step; when the ring is full, the oldest records are overwritten, and a trainer that has fallen behind resumes from the oldest intact record.
+
+Trainer.
+
+Cross-entropy on the target’s next tokens over the draft vocabulary; AdamW with learning rate $5\times 10^{-5}$ , betas $(0.9,0.95)$ , no weight decay, 10 warm-up steps, and gradient clipping at 1.0; about 4,096 tokens per step and at most 2,048 tokens per sequence; a last-in-first-out buffer of at most 600k tokens with a 60 s age limit; duty cycle by sleeping $(1-d)/d$ times the step time. The trainer’s seed is the repetition index.
+
+Environment rebuild.
+
+After the first 72 runs, the cluster’s scratch purge (files not accessed for 60 days) deleted part of the frozen software environment: Python sources whose compiled copies were cached had never been re-read. The runs of TIDE and the reruns of Section A.1 therefore use the environment rebuilt with the same 203 package versions (identical package list) and the same 6 patched engine files (identical hashes). Repeating 6 runs of the matrix in the rebuilt environment reproduces their phase-B throughput within 2.6% ( Table 7 ). On Qwen3-8B code, Full ’s reruns differ from its frozen runs by $-1.2$ % on average; against them, Full is $+2.5$ % ( $-0.7$ to $+5.3$ % per repetition) relative to TIDE , instead of $+3.7$ % with the frozen runs.
+
+Table 7: Runs of the frozen matrix repeated in the rebuilt environment (same scenario, policy, and repetition).
+
+Policy Frozen run (tok/s) Rebuilt env. (tok/s) Difference
+
+Qwen3-8B (Dense) – Code
+
+Plain decoding 16,851 16,824 $-0.2\%$
+
+Static speculation 14,392 14,115 $-1.9\%$
+
+Full controller 16,831 16,728 $-0.6\%$
+
+Full controller 16,674 16,609 $-0.4\%$
+
+Full controller 17,054 16,617 $-2.6\%$
+
+Qwen3-30B-A3B (MoE) – Code
+
+Static speculation 13,847 13,782 $-0.5\%$
+
+A.1 Interference scan and reruns
+
+One TIDE run on the MoE target lost about a third of its phase-B throughput two minutes into the phase, while its trainer was idle and its acceptance length and concurrency stayed unchanged. To treat every run alike, we then fixed a rule and applied it to all 81 runs. A 5 s sample of phase B is clean if at least 90% of the 256 request slots are busy, the trainer was idle for the preceding 10 s, and neither a speculation switch nor a drafter swap happened in those 10 s. Its reference is the median throughput of the 50 clean samples from other runs of the same scenario and speculation state whose acceptance length is closest. A run is flagged if the median ratio to the reference stays below 85% over some 60 s of consecutive clean samples.
+
+The rule flagged five runs: the TIDE run and four runs of Switch and Threshold in the original matrix, none of Full ( Table 8 ). Every unflagged run stays at or above 0.88 of its reference. The 9 runs of Always cannot be scored, because their trainer is never idle for 60 s. In the two flagged Switch runs the drop starts right after speculation is switched off, but the switch itself does not explain it: over the 25 switches from speculation on to off in phase B, the median throughput of the first minute after the switch is 1.00 of that of the second minute, and only these two runs fall below 0.9. We reran each flagged run with its unchanged configuration on a different node; none of the reruns is flagged, and the main results use the reruns ( $\dagger$ in Table 17 ). Because only baselines were flagged, the replacement can only narrow the controller’s margins. With the original runs instead, the best policy of each scenario and the worst-case shortfalls of Full (4.7%) and of the most robust alternative (8.8%) are unchanged, because the replaced runs decide none of them; the margin of Full over TIDE on MoE grows from $+2.0$ % to $+15.6$ %.
+
+Table 8: Runs flagged by the interference scan: the worst 60 s ratio to the reference and phase-B throughput of the original run and of its rerun on another node.
+
+Original Run Rerun
+
+Policy Rep. Worst 60 s B tok/s Worst 60 s B tok/s Change
+
+Qwen3-8B (Dense) – Code
+
+Switch only 3 0.83 15,651 0.90 16,162 $+3.3\%$
+
+Threshold rule 1 0.84 15,141 0.99 16,419 $+8.4\%$
+
+Qwen3-8B (Dense) – Chinese
+
+Switch only 2 0.82 15,722 0.99 16,256 $+3.4\%$
+
+Threshold rule 3 0.75 13,782 0.99 16,242 $+17.9\%$
+
+Qwen3-30B-A3B (MoE) – Code
+
+TIDE-style triggers 2 0.67 10,731 1.00 15,174 $+41.4\%$
+
+Appendix B Workloads and Calibration
+
+B.1 Workloads
+
+Table 9 describes the domains. For calibration, each domain was deduplicated and shuffled, and the target generated greedy outputs for 3,200 training, 300 evaluation, and 300 reserve prompts. The prompts of phase B in the evaluation come from separate pools of unique prompts that exclude every calibration prompt (16,222 code and 44,776 Chinese prompts); phases A1 and A2 use two disjoint sets of 200 chat prompts per repetition.
+
+Table 9: Domains. Token counts are means over the target’s greedy outputs (Qwen3-8B); Truncated is the share of outputs that hit the 512-token limit; Coverage is the share of target output tokens inside the 32k draft vocabulary. MATH-500 is used only for the long-output sweep, with thinking enabled and outputs of up to 4,096 tokens.
+
+Token Length Data Statistics
+
+Domain Source Prompts Prompt Output Truncated Coverage
+
+Primary Domains
+
+Chat UltraChat 200k ( Ding et al., 2023 ) 3,800 109 439 73.7% 95.8%
+
+SQL sql-create-context ( b-mc2, 2023 ) 3,800 68 27 0.0% 91.5%
+
+Code CodeAlpaca-20k ( Chaudhary, 2023 ) 3,800 38 275 15.5% 97.6%
+
+Chinese alpaca-gpt4-zh ( Peng et al., 2023 ) 3,800 25 314 36.8% 42.6%
+
+Function calling Glaive function calling v2 ( Glaive AI, 2023 ) 3,800 219 30 0.0% 91.3%
+
+Additional Benchmark
+
+MATH-500 MATH-500 ( Lightman et al., 2024 ) 500 98 3,324 – –
+
+B.2 Calibration measurements
+
+The calibration consists of four measurements, all on one H100 with vLLM 0.27.1 and taken before the freeze; the frozen calibration files store the fits derived from them.
+
+Load sweep.
+
+Closed-loop benchmark at fixed concurrency, plain decoding versus factory-drafter speculation (Table 10 ). Step times from this sweep give $T_{\mathrm{base}}(C)$ and $T_{\mathrm{spec}}(C)$ .
+
+Training interference.
+
+The same benchmark with a trainer on the GPU at duty cycles 0.1, 0.25, 0.5, and 1 (Table 11 ); $\kappa(C)$ is fitted from it. Duties below 1 were measured at concurrencies up to 64 on Qwen3-8B; at 128 and 256, and on the MoE target, only duty 1 was measured, so the cost of lower duties at saturation follows the linear model $\kappa(C)\,d$ .
+
+Learning curves.
+
+One pass over the 3,200 training prompts of each domain in arrival order, exporting drafters after 100, 200, …, 3,200 requests and measuring their acceptance on the evaluation prompts (Table 12 ).
+
+Frontier.
+
+Throughput of plain decoding and of three or four drafter checkpoints per domain at six loads (Figure 4 ); per load, a line through the (acceptance, ratio) points gives $\alpha_{\ell}(C)$ and $\beta_{\ell}(C)$ (Table 13 ).
+
+Table 10: Load sweep with factory drafters (closed loop, one H100).
+
+Concurrency Plain tok/s Spec. tok/s Acceptance Spec./plain
+
+Qwen3-8B (Dense) Short outputs (Chat)
+
+$C{=}1$ 120 191 1.89 $1.59\times$
+
+$C{=}2$ 230 365 1.88 $1.59\times$
+
+$C{=}4$ 451 688 1.87 $1.52\times$
+
+$C{=}8$ 785 1,258 1.89 $1.60\times$
+
+$C{=}16$ 1,602 2,435 1.89 $1.52\times$
+
+$C{=}32$ 3,064 4,533 1.89 $1.48\times$
+
+$C{=}64$ 5,454 7,695 1.91 $1.41\times$
+
+$C{=}128$ 9,306 10,675 1.90 $1.15\times$
+
+$C{=}256$ 13,758 11,887 1.90 $\boldsymbol{0.86\times}$
+
+Qwen3-8B (Dense) Long outputs (MATH-500, Thinking)
+
+$C{=}1$ 118 209 2.08 $1.76\times$
+
+$C{=}4$ 441 745 2.11 $1.69\times$
+
+$C{=}16$ 1,307 2,246 2.13 $1.72\times$
+
+$C{=}64$ 3,405 5,907 2.12 $1.74\times$
+
+$C{=}96$ 4,133 7,060 2.12 $\boldsymbol{1.71\times}$
+
+Qwen3-30B-A3B (MoE) Short outputs (Chat)
+
+$C{=}1$ 188 217 2.02 $1.15\times$
+
+$C{=}2$ 287 353 2.02 $1.23\times$
+
+$C{=}4$ 392 519 2.05 $1.33\times$
+
+$C{=}8$ 568 769 2.02 $1.35\times$
+
+$C{=}16$ 854 1,265 2.04 $1.48\times$
+
+$C{=}32$ 1,381 2,182 2.04 $1.58\times$
+
+$C{=}64$ 2,293 3,800 2.05 $1.66\times$
+
+$C{=}128$ 3,889 6,356 2.04 $1.63\times$
+
+$C{=}256$ 6,651 9,963 2.04 $\boldsymbol{1.50\times}$
+
+Table 11: Training interference: Qwen3-8B, short outputs, speculation on; throughput retained and p99 TPOT change relative to the same load without a trainer.
+
+Throughput Retained (%) p99 TPOT Change (%)
+
+Duty $d$ $C{=}1$ $C{=}4$ $C{=}16$ $C{=}64$ $C{=}1$ $C{=}4$ $C{=}16$ $C{=}64$
+
+0.1 97.5 98.3 98.6 95.7 $+4$ $+3$ $-5$ $+5$
+
+0.25 90.6 90.9 91.0 87.1 $+10$ $+11$ $+12$ $+14$
+
+0.5 77.8 76.1 75.7 70.6 $+37$ $+31$ $+24$ $\boldsymbol{+42}$
+
+1.0 50.2 48.7 45.2 39.1 $+103$ $+103$ $+133$ $\boldsymbol{+161}$
+
+Table 12: Acceptance length after learning online from $N$ requests (one pass, arrival order; measured on held-out evaluation prompts of the same domain). The ceiling $a^{\max}_{\ell}$ is the row maximum.
+
+Training Requests $N$
+
+Domain $\mathbf{N=0}$ $\mathbf{100}$ $\mathbf{200}$ $\mathbf{400}$ $\mathbf{800}$ $\mathbf{1600}$ $\mathbf{3200}$ Coverage
+
+Qwen3-8B (Dense)
+
+SQL 1.88 2.11 2.31 2.45 2.50 2.57 2.63 91.5%
+
+Code 2.12 2.46 2.54 2.60 2.65 2.69 2.72 97.6%
+
+Chinese 1.21 1.26 1.32 1.37 1.41 1.43 1.45 42.6%
+
+Function calling 2.27 2.74 2.79 2.70 2.67 2.52 2.52 91.3%
+
+Qwen3-30B-A3B (MoE)
+
+Code 2.62 2.74 2.82 2.89 2.92 2.96 2.99 –
+
+Table 13: Break-even acceptance $a^{*}_{\ell}(C)$ from the linear frontier fit, and the largest absolute residual of the fit over all loads.
+
+Concurrency $C$
+
+Domain $\mathbf{1}$ $\mathbf{4}$ $\mathbf{16}$ $\mathbf{64}$ $\mathbf{128}$ $\mathbf{256}$ Max. residual
+
+Qwen3-8B (Dense)
+
+Code 1.08 1.18 1.11 1.11 1.61 2.29 0.031
+
+SQL 1.08 1.01 1.08 1.42 1.74 2.45 0.082
+
+Chinese 1.21 1.22 1.23 1.32 1.62 2.28 0.013
+
+Qwen3-30B-A3B (MoE)
+
+Code 1.89 1.46 1.06 0.98 1.07 1.27 0.017
+
+Figure 4: Profitability frontier. (a) Measured speculative over plain throughput for factory (dashed) and adapted (solid) Qwen3-8B drafters; colors as in (b). (b) Fitted break-even acceptance per load. (c) Linear fit versus measurement for all domains and loads.
+
+Output-length protocol.
+
+Saturated throughput depends on how outputs end (Table 14 ). In a batch of 600 requests submitted at once, natural stopping mixes a long drain phase at low concurrency, where speculation is favourable; forcing every output to 256 tokens removes it, and the adapted code drafter then stays below plain decoding. The closed-loop evaluation uses natural stopping, as production traffic does.
+
+Table 14: Code domain, Qwen3-8B: speculative over plain request throughput for 600 requests submitted at once, with natural stopping versus outputs forced to 256 tokens.
+
+Throughput / Plain Decoding
+
+Drafter Natural Stop Fixed 256 Tokens Difference
+
+N0 $0.75\times$ $0.68\times$ $-0.06$
+
+N400 $0.98\times$ $0.82\times$ $-0.16$
+
+N800 $0.88\times$ $0.83\times$ $-0.06$
+
+N3200 $\boldsymbol{1.02\times}$ $0.85\times$ $\boldsymbol{-0.17}$
+
+Appendix C Controller Algorithm and Configuration
+
+Prediction model.
+
+The controller predicts from the calibration file alone. With $\Theta_{\mathrm{plain}}(C)$ , $T_{\mathrm{base}}(C)$ , and $T_{\mathrm{spec}}(C)$ the measured plain throughput and the plain and speculative step times, interpolated in $\log_{2}C$ between the calibrated loads, and $g=z\,\widehat{G}_{\ell}(a,C)+(1-z)$ the predicted gain of the current speculation state, it predicts the throughput $\Theta(a,z,C,d)=\Theta_{\mathrm{plain}}(C)\,g\,(1-\kappa(C)\,d)$ and the TPOT $\widehat{T}(a,z,C,d)=T_{\mathrm{base}}(C)/\big(g\,(1-\kappa(C)\,d)\big)$ . For a domain without a frontier fit, $\widehat{G}$ falls back to the proportional form $a\,T_{\mathrm{base}}(C)/T_{\mathrm{spec}}(C)$ . The controller inverts the calibrated learning curve by piecewise-linear interpolation in the original request-count space $N$ . The difference between the inferred request counts at $\hat{a}$ and the target acceptance, multiplied by the domain’s mean tokens per request, gives the estimated training budget $n$ . In the frozen runs the TPOT entering the rules is this prediction, not a measured latency. Algorithm 1 gives one control tick and Table 15 the constants.
+
+Algorithm 1 One control tick (every second).
+
+Table 15: Constants of the controller, as fixed in the frozen checkpoint.
+
+Constant Value
+
+Serving and Speculation Control
+
+Control period 1 s
+
+SLO $T_{\mathrm{SLO}}$ $2\times$ single-request decode time
+(16.7 ms Qwen3-8B,
+10.6 ms MoE)
+
+Saturation Queue non-empty, or $C\geq 0.95\times 256$
+
+Speculation switch 3 agreeing ticks, $\geq 10$ s between switches,
+8 s probe after a swap
+
+Acceptance estimate Moving average with weight 0.3
+on the last second
+(if $>20$ drafts)
+
+Training Allocation and Forecasting
+
+Duty levels $\mathcal{D}$ $\{0,0.1,0.25,0.5,1\}$
+
+Slack rule margin Predicted TPOT $\leq 0.9\,T_{\mathrm{SLO}}$
+
+Duty cap under saturation 0.5
+
+Training target $a^{\dagger}$ $\hat{a}+0.8\,(a^{\max}_{\ell}-\hat{a})$
+
+Data availability $\rho$ Arrivals plus buffered tokens
+spread over 10 s
+
+Horizon forecast $\widehat{H}$ Age of the regime,
+clipped to $[90,600]$ s
+
+Training Termination and Updates
+
+Stop at ceiling $a^{\max}_{\ell}-\hat{a}\leq 0.02$
+
+Stop on convergence Last swap raised $\hat{a}$ by $<0.02$ (measured $\geq 8$ s
+after the swap)
+
+Export schedule After 100 requests in the regime,
+then doubling gaps; $\geq 5$ s between requests
+
+C.1 Counterfactual Check of Adaptation Value
+
+The frozen controller evaluates adaptation utility relative to the
+server’s current decoding mode. To assess the effect of transient
+mode-state mismatches, we replayed 1,486 recorded saturated scheduling
+states from the experiments reported in this paper using an alternative
+counterfactual baseline:
+
+$\Theta_{\rm cf}=\max_{z^{\prime}\in\{0,1\}}\Theta_{z^{\prime}}(\hat{a}).$ (8)
+
+The counterfactual evaluation replaces $\Theta_{\rm cur}$ with $\Theta_{\rm cf}$ in both the projected throughput gain and the
+training interference cost.
+
+The current and counterfactual baselines differed in 14 of the 1,486
+states. Nevertheless, both baselines produced identical training-admission
+and duty decisions in all replayed states.
+
+Replaying the rounded logged inputs reproduced 1,480 of the 1,486
+recorded duty decisions. The remaining six discrepancies occurred under
+both baseline definitions and are consistent with the finite precision
+of the logged inputs.
+
+This analysis shows that replacing the throughput baseline does not
+change the selected training allocations in the observed replayed states.
+It does not establish identical closed-loop behavior under arbitrary
+future workloads.
+
+Appendix D Baseline Definitions and Fairness
+
+Table 16: Policies in the frozen evaluation.
+All policies that load a drafter start from the
+same factory checkpoint.
+
+Policy Speculation Training Information Used
+
+Serving Baselines
+
+Production Always on None None (no export, no memory reserve)
+
+Static Always on None None
+
+Plain No drafter loaded None None
+
+Reactive Controllers
+
+Switch Equation 4 None Label, frontier
+
+Threshold Off whenever saturated Duty 0.5 whenever predicted TPOT
+is within the SLO Load threshold
+
+TIDE Equation 4 Duty 0.5 while collection is on;
+rounds of 200 requests;
+keep-if-better, roll back and stop
+otherwise; re-enabled by
+acceptance drift Label (frontier only), frontier
+
+Training Schedules
+
+Always Always on Duty 0.5 from the first request;
+swaps after 100, 200, 400,
+… requests None
+
+Informed Always on Duty 0.5 from the start of phase B
+until 800 requests are learned;
+swaps at 100, 200, 400, 800 Start of phase B; stopping point
+chosen from the learning curves
+
+Proposed Method
+
+Full Equation 4 Section 3 Label, frontier, learning curve
+
+Fairness.
+
+All policies serve the same prompt sequence within each repetition, with the same trainer seed where applicable. Policies that load a drafter start from the same factory checkpoint. Except for Production , drafter-based policies use the same engine configuration, trainer memory reserve, and feature-export path. Plain serves without a drafter or feature export, while retaining the same trainer memory reserve as the other non-production policies. The information available to each policy is listed in Table 16 . Production has neither export path nor reserve, so its difference from Static is the cost of the infrastructure ( Table 22 ). Informed uses information no deployable policy has, the start of phase B and a stopping point read off the learning curves, and is a reference rather than a competitor; Always and Threshold use less information than Full ; Switch and TIDE use the same frontier as Full but not the learning curve. The constants of every policy were fixed before the freeze ( Section 6 ).
+
+The TIDE-style baseline.
+
+TIDE reproduces Algorithm 1 of TIDE ( Park et al., 2026 ) in the co-located setting. Its speculation rule is that of Switch . Collection is enabled when serving starts. Two moving averages of the measured acceptance length, with weights 0.3 and 0.02 on the newest second and initialised from the first 10 measured seconds, detect a distribution shift when the short one falls more than 0.1 below the long one; a shift re-enables collection. While collection is enabled the trainer runs at duty 0.5, the duty of the other fixed-duty baselines (TIDE itself trains on separate GPUs). After every 200 requests learned the trainer exports a drafter, which is swapped in and measured for 8 s (with a speculation probe if speculation is off). It is kept if its acceptance is higher than that of the previous drafter just before the swap; otherwise the previous drafter is restored and collection is disabled until the next shift. TIDE leaves the averaging weights, the margin, and the round size unspecified, so these values are ours. TIDE evaluates candidates offline on held-out samples of the round; the frozen trainer has no evaluation path, so we evaluate live, and we declare an evaluation inconclusive, keeping the new drafter, when the traffic label changed within 8 s before the swap or during the measurement, because the two drafters would then be measured on different traffic. The training rule never uses the label otherwise. TIDE was added after the 72-run matrix, on the same frozen checkpoint: its controller and a wrapper that makes the frozen harness start it are new files ( Table 6 ); no frozen file was changed.
+
+Appendix E Detailed Serving Results and Decision Ablations
+
+Table 17 gives the phase-B throughput of every run of the frozen matrix, Table 18 the per-run behaviour of Full , and Figure 5 the per-repetition differences against Static .
+
+Figure 5: Phase-B throughput change relative to Static per repetition (dots), with the paired mean and standard deviation (bars). The best policy in each scenario has a black outline. Prod.: Production ; Thresh.: Threshold .
+
+Table 17: Phase-B throughput (tok/s) of every run, the mean, and the coefficient of variation (CV) over the three repetitions.
+
+Policy Run 1 Run 2 Run 3 Mean CV
+
+Qwen3-8B (Dense) – Code
+
+Production speculation 14,590 14,672 14,541 14,601 0.5%
+
+Static speculation 14,392 14,229 14,224 14,282 0.7%
+
+Plain decoding 16,851 16,861 16,896 16,869 0.1%
+
+Switch only 16,537 15,660 16,162 † 16,120 2.7%
+
+Threshold rule 16,419 † 16,330 16,450 16,400 0.4%
+
+TIDE-style triggers 16,246 15,780 16,733 16,253 2.9%
+
+Always train 14,417 14,724 14,709 14,617 1.2%
+
+Informed schedule 17,247 17,096 16,963 17,102 0.8%
+
+Full controller 16,831 16,674 17,054 16,853 1.1%
+
+Qwen3-8B (Dense) – Chinese
+
+Production speculation 8,675 8,677 8,694 8,682 0.1%
+
+Static speculation 8,494 8,594 8,491 8,526 0.7%
+
+Plain decoding 16,795 16,793 16,793 16,794 0.0%
+
+Switch only 16,149 16,256 † 16,414 16,273 0.8%
+
+Threshold rule 15,928 15,639 16,242 † 15,936 1.9%
+
+TIDE-style triggers 13,140 13,572 12,797 13,170 2.9%
+
+Always train 8,406 8,432 8,442 8,427 0.2%
+
+Informed schedule 9,691 9,781 9,624 9,699 0.8%
+
+Full controller 16,214 15,301 16,475 15,997 3.9%
+
+Qwen3-30B-A3B (MoE) – Code
+
+Production speculation 13,990 13,986 14,000 13,992 0.0%
+
+Static speculation 13,847 13,861 13,870 13,859 0.1%
+
+Plain decoding 7,472 7,466 7,458 7,465 0.1%
+
+Switch only 13,839 13,770 13,841 13,816 0.3%
+
+Threshold rule 7,486 7,485 7,496 7,489 0.1%
+
+TIDE-style triggers 14,803 15,174 † 14,101 14,692 3.7%
+
+Always train 13,372 13,324 13,396 13,364 0.3%
+
+Informed schedule 15,217 15,183 15,054 15,151 0.6%
+
+Full controller 14,965 15,018 14,920 14,967 0.3%
+
+Table 18: Per-run behaviour of Full during phase B, and the node each run used.
+
+Run B tok/s Spec. on Duty Swaps Final acc. Train tok. (M) Node
+
+Qwen3-8B (Dense) – Code
+
+1 16,831 100% 0.079 3 2.65 0.74 c0803
+
+2 16,674 100% 0.074 3 2.67 0.67 c0806
+
+3 17,054 100% 0.050 3 2.67 0.50 c0806
+
+Qwen3-8B (Dense) – Chinese
+
+1 16,214 2% 0.018 1 1.20 0.39 c0803
+
+2 15,301 2% 0.013 1 1.18 0.36 c0803
+
+3 16,475 1% 0.017 1 1.17 0.39 c0812
+
+Qwen3-30B-A3B (MoE) – Code
+
+1 14,965 100% 0.075 4 2.97 0.71 c0813
+
+2 15,018 100% 0.079 4 2.99 0.72 c0812
+
+3 14,920 100% 0.098 4 2.97 0.99 c0803
+
+Latency.
+
+Table 19 gives TPOT per phase. In phase B the SLO ( $2\times$ the single-request decode time) is met in the mean by Full on Qwen3-8B (14.5 ms on code and 15.7 ms on Chinese against 16.7 ms; Plain : 14.8 and 14.9 ms) and by no policy on the MoE target ( Full 16.3 ms, Plain 33.5 ms against 10.6 ms), where the second clause of Equation 4 lets the controller maximize throughput. The p99 TPOT of every policy that speculates exceeds the SLO at this load, because the per-token latency of a speculative step varies with the number of accepted tokens, whereas plain decoding’s p99 stays within it on Qwen3-8B (15.1 and 15.4 ms). A deployment whose SLO is a p99 would therefore turn speculation off on Qwen3-8B at saturation, at the same throughput on code ( Table 1 ); the controller’s SLO tests act on the predicted mean TPOT. In phase A2, Full stays close to Static on Qwen3-8B ( $-1.8$ %, $+2.8$ %) because it keeps training in the slack, whereas Informed , which has stopped training and kept its adapted drafter, changes A2 TPOT by $-16.4$ % and $-11.1$ %. On the MoE target the calibration contains no chat learning curve, so Full never trains in the chat phases, and its code-adapted drafter changes A2 TPOT by $-9.5$ % ( Informed : $-8.1$ %). A latency-oriented deployment would cap the duty of the slack rule.
+
+Table 19: TPOT in milliseconds (means over three runs): median in the light chat phases A1 and A2, and 99th percentile in the saturated phase B.
+
+Qwen3-8B (Dense) 30B-A3B (MoE)
+
+Code Chinese Code
+
+Policy A1 p50 B p99 A2 p50 A1 p50 B p99 A2 p50 A1 p50 B p99 A2 p50
+
+Static speculation 5.77 22.01 5.66 5.70 36.54 5.69 11.17 23.42 11.09
+
+Plain decoding 8.92 15.08 8.92 8.92 15.35 8.86 16.61 33.83 16.53
+
+Switch only 5.69 17.27 5.65 5.70 18.84 5.73 11.13 23.52 11.11
+
+Informed schedule 5.77 22.88 4.74 5.77 37.41 5.06 11.28 22.69 10.19
+
+Full controller 6.35 20.88 5.56 6.36 18.44 5.85 11.07 22.58 10.04
+
+Table 20: What TIDE did (means over three runs): speculation-on and training shares of phase B, mean duty cycle in B, evaluated rounds (kept, inconclusive, rejected), drift triggers, and tokens trained over the whole run.
+
+Scenario Spec. on Training Duty Rounds Kept / Inconcl. / Rejected Drifts Tokens (M)
+
+Qwen3-8B (Dense)
+
+Code 100% 38% 0.106 8.0 4.7 / 1.7 / 1.7 1.7 1.25
+
+Chinese 16% 70% 0.299 8.3 4.3 / 1.0 / 3.0 2.3 0.53
+
+Qwen3-30B-A3B (MoE)
+
+Code 100% 26% 0.038 4.3 1.0 / 1.3 / 2.0 2.0 0.72
+
+Sensitivity of TIDE .
+
+TIDE leaves its round size and drift margin open ( Appendix D ). We reran TIDE with rounds of 800 requests, four times larger, and a drift margin of 0.3, three times larger, everything else unchanged, on the same checkpoint, prompts, and seeds; the interference scan of Section A.1 flags 0 of these nine runs. On Chinese the larger margin removes the drift triggers (0.0 per run instead of 2.3), but each larger round still raises acceptance a little, so the keep-if-better test keeps training going for 51% of phase B, and Full stays ahead in every repetition ( $+2.2$ to $+19.1$ %). On the code scenarios the larger rounds bring TIDE to within $+2.1$ % (Qwen3-8B) and $+0.5$ % (MoE) of Full . Its worst case over the three scenarios becomes 0.862 of the best policy, against 0.953 for Full and 0.912 for Switch ( Table 21 ).
+
+Table 21: TIDE with its default setting (rounds of 200 requests, drift margin 0.1) and with rounds of 800 requests and margin 0.3 (means over three runs): phase-B throughput, paired difference of Full against it, share of phase B spent training, evaluated rounds (kept, inconclusive, rejected), and drift triggers.
+
+Scenario Round / Margin B tok/s Full vs. TIDE Training (B) Rounds Kept / Inconcl. / Rejected Drifts
+
+Qwen3-8B (Dense)
+
+Code 200 / 0.1 16,253 $+3.7\%$ 38% 8.0 4.7 / 1.7 / 1.7 1.7
+
+800 / 0.3 16,514 $+2.1\%$ 47% 3.0 2.0 / 0.0 / 1.0 1.0
+
+Chinese 200 / 0.1 13,170 $\boldsymbol{+21.6\%}$ 70% 8.3 4.3 / 1.0 / 3.0 2.3
+
+800 / 0.3 14,484 $\boldsymbol{+10.7\%}$ 51% 3.3 2.3 / 0.0 / 1.0 0.0
+
+Qwen3-30B-A3B (MoE)
+
+Code 200 / 0.1 14,692 $+2.0\%$ 26% 4.3 1.0 / 1.3 / 2.0 2.0
+
+800 / 0.3 14,887 $+0.5\%$ 36% 3.3 2.3 / 0.0 / 1.0 1.0
+
+Table 22: Costs of the mechanisms, measured inside the frozen runs.
+
+Mechanism Measurement Result
+
+Serving Overheads
+
+Feature export + trainer memory reserve Production vs. static speculation,
+saturated throughput 8B code 2.2%,
+8B Chinese 1.8%,
+MoE code 1.0%
+
+Runtime-off state vs. no drafter Switch only vs. plain decoding,
+saturated throughput 8B code $-4.4$ %,
+8B Chinese $-3.1$ %
+
+Runtime Operations
+
+Drafter hot swap (8B) 181 swaps in the frozen runs Median 0.71 s,
+range 0.33–1.58 s
+
+Drafter hot swap (MoE) 70 swaps in the frozen runs Median 0.31 s,
+range 0.21–0.76 s
+
+Speculation switch 74 switches, RPC round trip Median 22 ms,
+max. 66 ms
+
+Training Data Usage
+
+Training data used (full controller) Requests consumed by the trainer,
+of 16,400 served per run 8B code 1,746 (11%),
+8B Chinese 849 (5%),
+MoE code 2,648 (16%)
+
+E.1 Decision Ablations
+
+The policies of Table 1 are partial ablations, but none isolates the payback rule, and Switch removes training altogether. We therefore reran Full with one of its tests removed, on the frozen checkpoint, prompts, and seeds (36 runs; Table 3 in Section 5.3 ): without the payback rule , the trainer runs at duty 0.5 whenever the stop tests allow it under saturation; without the stop tests , the structural-ceiling, at-ceiling, and convergence tests are skipped; without the switch , speculation stays on and training is valued with speculation stuck on ( Appendix C ); without per-domain knowledge , the controller ignores the traffic label and the learning curves: it predicts throughput with the per-target proportional frontier $\widehat{G}(a,C)=a\,T_{\mathrm{base}}(C)/T_{\mathrm{spec}}(C)$ , assumes that the next round raises acceptance by 0.3, replaces that prior with the gain measured after every swap, and, after a round that did not pay, waits 120 s before trying one more.
+
+The clearest ablation effect is observed on Chinese traffic, where
+removing the speculation switch reduces throughput by $43.8\pm 2.2$ %
+( $-46.2$ to $-42.0$ % per repetition relative to Full ). On
+Qwen3-8B code, removing the payback rule increases mean duty from 0.067
+to 0.16 and changes throughput by $-2.5\pm 2.6$ % relative to Full . The payback rule maintains competitive serving performance
+with a lower mean training duty.
+On Chinese and MoE code, removing the payback rule changes throughput
+by $+2.4\pm 4.2$ % and $+0.4\pm 1.7$ %, respectively. The stopping-test
+and label-free variants also produce relatively small mean differences
+across the evaluated scenarios ( Table 3 ). In one label-free
+Chinese repetition ( $-5.8$ %), a drafter trained in the slack reached
+its export point late in phase B, and the speculation probe after the
+swap ran at saturation on Chinese. The ablations characterize how mode
+control, training allocation, and adaptation termination interact with
+workload-dependent profitability. Mixed-traffic results in Appendix F further examine the role of domain calibration near the
+break-even boundary.
+
+Appendix F Mixed-Traffic and Calibration Robustness
+
+The live workloads of Table 1 switch between single domains, and the controller is told which one it serves. Production traffic is often a mixture without a clean switch point, and the label can be stale. We therefore built two mixtures by interleaving, request by request, equal numbers of prompts from two pools, code with chat and Chinese with chat, and evaluated five policies from Table 1 : Static , Plain , Switch , TIDE , and Full , together with two label-related variants of Full , using the same phases, seeds, and harness (42 runs). Each mixture was calibrated as a domain of its own by the profiling runs of Appendix B : the code–chat drafter learns from an acceptance of 1.98 to a ceiling of 2.47, which at $C{=}256$ moves it from 0.88 $\times$ to 1.07 $\times$ plain decoding on the calibrated frontier (break-even at 2.29); the Chinese–chat drafter learns from 1.53 to 1.84 and stays below plain decoding (0.69 $\times$ to 0.82 $\times$ ). Two further variants of Full test the label: with a stale label the controller is told that phase B is still chat, so it uses chat’s curve and frontier on the mixture’s prompts; the label-free variant of Section E.1 has neither label nor curve.
+
+Neither mixture pays for speculation at saturation, so Table 4 (in Section 5.4 ) ranks the policies by how much each loses on the way to that conclusion, and plain decoding is the best policy on both. On Chinese–chat, Full disables speculation within 2–3 s of traffic arrival and keeps it enabled for only 3% of phase B. The structural-ceiling test suppresses training throughout most of the saturated phase, although one training round and drafter swap occur near the end of phase B. Its mean duty is 0.01, and its throughput is 2.2% below Plain and close to that of Switch ( $+0.2$ %). The label-free variant reaches the same decision from the measured acceptance ( $-0.2$ % from Full ). With the stale label the controller believes it serves chat, trains one round, swaps the drafter in, finds no gain, and stops; the wasted round costs 1.4% in every repetition. TIDE re-enables training on every drift it measures, swaps 5.3 drafters, and ends $-3.7$ % from Full . Code–chat is a break-even mixture: the adapted drafter’s ceiling is just above the break-even acceptance, so what it can return is within the error of the calibration, and every policy except Static lands within 7.2% of Plain . Full trains 2.0 rounds on average, stops when a swap no longer raises acceptance or the payback rule finds nothing left to earn, and keeps speculation on (99% of the phase) because the calibrated frontier predicts a small gain at the acceptance it reaches; the rounds that get it there and the part of the phase served by the factory drafter cost more than the adapted drafter returns, and it ends $-2.7$ % behind Switch , which turns speculation off at the factory drafter’s acceptance, and $-4.7$ % behind Plain . The label-free variant expects every round to raise acceptance by its prior and trains for longer (mean duty 0.14 against 0.04, 3.7 swaps) before the measured swap gains stop it, and pays 2.6% more than Full ; the stale label costs 1.1%, within noise.
+
+Two caveats. The proportion of each mixture is fixed throughout phase B, because the benchmark client shuffles each prompt pool; a mixture whose proportion drifts within a regime is not covered. And on a break-even mixture the right decision is within the calibration error, so no policy that speculates can be expected to beat plain decoding there; what the controller contributes is to lose little (0.953 of the best policy) rather than to win.
+
+Appendix G Cross-Engine Implementation and Results: SGLang
+
+Port.
+
+We reimplemented the three engine extensions of Section 4 on SGLang 0.5.10 ( Zheng et al., 2024 ) , as a runtime patch of its default EAGLE-3 path, which runs without SGLang’s overlap scheduler. The live tap writes the records of Section 4 to the same ring buffer, so the trainer is unchanged; its rows are the prefill chunks, the accepted prefix of every verification, and the input token of every step with speculation off. A drafter swap copies the exported weights in place, skipping the embedding that the drafter shares with the target. With speculation off, a decode step runs the target on a second set of CUDA graphs, captured at start-up for plain decoding, with the bookkeeping of a verification that accepted no draft. As in vLLM, the drafter does not run while speculation is off; the first speculative step afterwards refreshes the drafter’s inputs with one pass over every request’s last committed position. A metrics endpoint with vLLM’s names and an RPC endpoint let the harness, benchmark client, controller, trainer, prompt files, and seeds of the vLLM checkpoint run unchanged, with identical hashes.
+
+Checks.
+
+Before calibrating we checked the port on both targets. Greedy outputs with speculation on and off agreed on 8/8 prompts for Qwen3-8B and 8/8 for the MoE target. Toggling speculation every 0.5 s under load (18 and 28 toggles) completed every request with exact token counts. Swapping drafters moved Qwen3-8B’s acceptance on code from 2.03 (factory) to 2.59 (a code drafter from the vLLM runs) and 1.01 (its input layer zeroed), and back to 2.04, without changing the target’s output. The exported hidden states match those of Hugging Face Transformers row by row, with cosine similarity at least 0.999 for Qwen3-8B and 0.993 for the MoE target.
+
+Table 23: SGLang output throughput (tokens/s) on code prompts: one speculative server with speculation on (acceptance in parentheses) and switched off, and a server without a drafter with and without SGLang’s overlap scheduler. –: not measured.
+
+Drafter Loaded Plain Decoding
+
+$C$ Spec. On (Acc.) Spec. Off Plain Server Plain, No Overlap
+
+Qwen3-8B (Dense)
+
+1 188 (2.14) 111 117 115
+
+16 1,874 (2.11) 1,254 1,341 1,360
+
+64 5,503 (2.14) 3,941 4,314 4,093
+
+256 10,538 (2.13) 9,430 11,152 10,000
+
+Qwen3-30B-A3B (MoE)
+
+1 259 (2.64) 171 185 175
+
+16 1,181 (2.60) 736 766 731
+
+64 2,556 (2.63) 1,705 1,833 1,716
+
+256 6,729 (2.64) 3,803 4,274 –
+
+A step without speculation costs more than in vLLM.
+
+In vLLM, switching speculation off on Qwen3-8B code at concurrency 256 raised throughput by 10.5% over speculating, and in the frozen matrix its speculation-off state was 3.1–4.4% slower than plain decoding ( Table 22 ). In SGLang, a step with speculation switched off is 15% slower than a server without a drafter (Table 23 ). About 10 points come from the overlap scheduler, which SGLang’s speculative path does not use (a plain server without it is that much slower), and 6 points from the bookkeeping of the speculative path. At concurrency 256, switching speculation off reduces throughput by 10.5% relative to speculation on Qwen3-8B code, whereas a plain server without a drafter provides approximately 6% higher throughput than the speculative server with speculation enabled. A first version that kept the drafter current at every step with speculation off was 21% slower than a plain server; we replaced it before calibrating.
+
+Calibration and checkpoint.
+
+SGLang was calibrated with the same scripts and prompts (load sweep, interference at duty 0.1 to 1, frontier with the same drafter checkpoints). Plain decoding in the calibration is the speculative server with speculation switched off, since that is what the controller obtains by setting $z{=}0$ ; the plain server is the Plain baseline. The learning curves are those of Section 5.1 , since drafters and prompts are the same. vLLM’s memory utilisation $u$ , which caps the whole server, maps to SGLang’s static fraction $u$ minus the server’s measured non-static memory, so the server’s peak footprint and the trainer’s reserve are those of the vLLM runs. The SGLang runs use their own checkpoint, frozen after calibration and before the first run (Table 25 ).
+
+Table 24: SGLang: phase-B throughput change relative to Static (paired mean $\pm$ standard deviation over three repetitions; ratio to the best policy of the scenario in parentheses; best policy in bold). Last column: the worst ratio across scenarios.
+
+Qwen3-8B (Dense) 30B-A3B (MoE)
+
+Policy Code Chinese Code Worst case
+
+Static speculation 10,402 tok/s (0.862) 6,422 tok/s (0.523) 6,800 tok/s (0.923) 0.523
+
+Plain decoding $\boldsymbol{+16.0\pm 0.6}$ (1.000) $\boldsymbol{+91.4\pm 0.9}$ (1.000) $-31.9\pm 0.5$ (0.628) 0.628
+
+Switch only $-0.5\pm 0.2$ (0.858) $+37.9\pm 3.9$ (0.721) $-0.7\pm 0.9$ (0.917) 0.721
+
+TIDE-style triggers $+15.8\pm 1.0$ (0.999) $+35.8\pm 1.6$ (0.710) $\boldsymbol{+8.4\pm 1.0}$ (1.000) 0.710
+
+Full controller $+15.8\pm 1.0$ (0.999) $+37.0\pm 6.6$ (0.716) $+7.7\pm 0.5$ (0.994) 0.716
+
+Results.
+
+Table 24 gives the SGLang matrix with the ratio of every policy to the scenario’s best ( Table 5 in Section 5.5 summarizes it). Relative to the best other policy that keeps a drafter loaded, Full is $0.0$ % on Qwen3-8B code ( TIDE ), $-0.7$ % on Chinese ( Switch ), and $-0.6$ % on the MoE target ( TIDE ). On Chinese, Switch and Full turn speculation off within seconds of saturation, but the server they run on is the speculative one, 15% slower than a plain server; on Qwen3-8B code, adapted drafters bring Full and TIDE level with Plain ; on the MoE target, plain decoding loses 31.9% to static speculation, as in vLLM. The interference scan of Section A.1 flags none of the 45 runs. Its speculation-off reference pools the plain server and the speculative server with speculation off, which in SGLang differ in speed, so it scores Plain runs high but cannot hide a slowdown of the others. Repetition 3 of Switch and of Full on Chinese ran back to back on one node and are 4–8% slower over the whole of phase B than their other repetitions, without a 60-s drop below the scan’s threshold; they stay in the table, and they account for most of Full ’s spread on Chinese.
+
+Table 25: SGLang checkpoint: hashes of the port and its calibration (the files reused from the vLLM checkpoint have the hashes of Table 6 ).
+
+Component SHA-256 (first 16 hex digits)
+
+Runtime Implementation
+
+sgl/specsched_sgl.py adf90647aa3accb9
+
+sgl/specsched_sgl_launch.py a91091b48ae9f88e
+
+sgl_common.py a28103fa0d73708c
+
+hotswap_run_sgl.py 579e1be6863ce85f
+
+Calibration and Evaluation
+
+sgl_calib.py 1c3c7d4462de51a9
+
+abl_matrix_sgl.py 111929c8d182bb3a
+
+sgl_freeze.py 6a8c097cf3e79f6c
+
+Frozen Calibration Artifacts
+
+sched/model_sgl_m1.json 7788e130ff0865d2
+
+sched/model_sgl_m2.json 4ce4c4a472e54939
+
+Environment and Reused Files
+
+Reused vLLM-checkpoint files Identical hashes ( Table 6 )
+
+Software sglang 0.5.10.post1,
+sglang-kernel 0.4.1,
+torch 2.9.1
+
+flashinfer-python 0.6.7.post3,
+transformers 5.3.0,
+triton 3.5.1
+
+Appendix H Frozen-Simulator Validation
+
+Model.
+
+The simulator ( sched/sim.py ) advances in 1 s steps on one GPU. Arrivals of the current domain set the operating concurrency $C$ by solving $\Theta(C)=$ demand, where $\Theta$ includes the frontier gain when speculation is on and the factor $1-\kappa(C)\,d$ when the trainer runs; demand beyond the capacity at $C{=}256$ accumulates in a queue. TPOT is the step time divided by the frontier gain and by $1-\kappa(C)\,d$ . Served requests feed a training buffer; training at duty $d$ consumes tokens at rate $r\,d$ and moves acceptance along the domain’s learning curve; training on one domain also raises the acceptance of every other domain by half of its own acceptance gain times the fraction of that gain calibrated on chat, clipped to $[0,1]$ . Goodput counts output tokens served in seconds whose TPOT and queueing delay meet the SLO. The simulator and the calibration file were frozen before the validation (hashes in Table 6 ).
+
+Simulated control policy.
+
+The simulator instantiates utility-aware scheduling using the shared calibrated performance and learning models and a goodput objective. At every step it values the training achievable in the next 10 s by the goodput gain that training would bring over a forecast window equal to the regime’s elapsed time (at least 30 s and at most 1,800 s), and it permits training duties up to 1. The live controller instead uses the adaptation-target return in Equations 5 , 6 and 7 , with a horizon clipped to $[90,600]$ s and training duty capped at 0.5 under saturation. The two policies thus share the modeling framework and use different allocation rules.
+
+Simple policies.
+
+NoSpec never speculates and SpecAlways always does; neither trains. OSD , Timed , and AccDrop keep speculation on and train at full duty while their trigger holds: fewer than 16 running requests, 30 s every 5 minutes, and acceptance below 95% of the domain’s ceiling, respectively.
+
+Workloads.
+
+V1 replays BurstGPT ( Wang et al., 2025 ) chat logs on days 4, 6, 8, 12, 16, and 20 and API logs on days 15, 21, and 22 (development had used day 2 and day 10 only), each for 24 h and scaled so that the 95th-percentile demand is 0.6, 0.8, or 1.0 times capacity, and the Azure 2023 chat and code traces ( Patel et al., 2024 ) for one hour at scales 0.6–1.2. V2 draws 60 bursts: a chat, code, or function-calling phase, followed by a code, SQL, or function-calling burst at 1.0, 1.05, or 1.2 times capacity lasting 5, 10, 20, 60, 180, or 600 s, and a recovery phase ( Table 27 reports it by burst length). V3 draws 40 regimes in which traffic switches to Chinese at 128–256 concurrent requests or 1.1 times capacity for 600–1,800 s. V4 draws 20 scenarios with a calm phase of 120–900 s, a moderate phase, and a 600 s surge, each at seven surge levels from 0.9 to 1.2 times capacity.
+
+Training volume and future workload information.
+
+The simulated controller trains on 0.9–1.2M tokens per trace window, whereas OSD trains on up to 304M. An oracle variant with access to future arrival rates and domain information changes the outcome in only 3 of 275 evaluated cases. This comparison measures sensitivity to future workload information in the simulated policy.
+
+Table 26: Pre-declared criteria of the frozen-simulator validation and their outcomes.
+
+Evaluation Protocol Observed Results
+
+Test Scenarios Pre-declared Criterion Outcome Verdict
+
+V1 35 unseen trace windows Goodput $\geq 0.97\times$ the best
+simple policy; training tokens $\leq 10\%$ of idle-time training
+(OSD) Goodput: 35/35 (min. 0.994, median 1.006,
+best in 25); training: 31/35 Goodput met; training criterion failed where
+OSD itself barely trains
+
+V2 60 random bursts Not below speculation-always
+in $\geq 80\%$ of bursts
+lasting $\geq 10$ s 45/49 (91.8%) ;
+worst loss 1.4% Met; strict wins increase from 60 s
+to 180 s
+
+V3 40 Chinese (ceiling) regimes Above speculation-always
+and both reactive training
+policies; ratio $\geq 1.5\times$ Ordering: 40/40 ;
+ratio 1.41–2.00 $\times$ at feasible saturation,
+min. 1.12 $\times$ under overload Ordering met; magnitude criterion failed
+
+V4 20 surge scenarios Max. violation-free surge $\geq$ OSD and $\geq$ AccDrop
+in $\geq 80\%$ 19/20 ;
+mean surge 1.12
+vs. AccDrop 1.13,
+OSD 1.08 Met; no advantage over AccDrop
+
+Table 27: V2 by burst length: goodput of the simulated controller relative to SpecAlways .
+
+Outcome (%) Goodput Ratio
+
+Burst (s) Cases Strict Wins Ties Losses Median Max.
+
+Short Bursts (5–20 s)
+
+5 11 45% 45% 9% 1.000 1.05
+
+10 8 38% 50% 12% 1.000 1.01
+
+20 10 30% 50% 20% 1.000 1.13
+
+Longer Bursts (60–600 s)
+
+60 8 62% 25% 12% 1.056 1.31
+
+180 12 92% 8% 0% 1.294 8.39
+
+600 11 82% 18% 0% 7.044 28.43

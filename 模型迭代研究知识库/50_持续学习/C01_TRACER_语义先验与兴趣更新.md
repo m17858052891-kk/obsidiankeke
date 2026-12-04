@@ -80,4 +80,4 @@ BWT衡量最终模型对旧块的变化；TRG是相对仅用当前块从零训�
 
 §3方法、表2/3/4、附录数据与SRT协议。块内按随机方式划分训练与测试。少样本适应协议还需确认支持集和查询集是否去重。
 
-[论文版本页](https://arxiv.org/abs/2608.16075) · [v2 全文](https://arxiv.org/pdf/2608.16075v2) · [本地原文](<2608.16075v2.html>) · [作者代码入口](https://github.com/woo-joo/TRACER_CIKM26)
+[论文版本页](https://arxiv.org/abs/2608.16075) · [v2 全文](https://arxiv.org/pdf/2608.16075v2) · [[模型迭代研究知识库/90_原文证据/decision_continual_system/2608.16075v2.html|本地原文]] · [作者代码入口](https://github.com/woo-joo/TRACER_CIKM26)

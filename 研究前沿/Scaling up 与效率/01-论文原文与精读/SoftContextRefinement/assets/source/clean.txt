@@ -1,0 +1,2061 @@
+How Does Soft Context Compression Adapt to New Knowledge? Test-Time Refinement on Top of Supervised Training
+
+Retrieval-augmented generation is particularly important when answering questions
+that require up-to-date or previously unseen information. Soft context compression
+represents each retrieved passage with a small set of vectors and can approach
+raw-passage performance on standard Wikipedia QA benchmarks. However, it remains
+unclear how well these compressors handle new information and unfamiliar sources.
+We evaluate compressors on three kinds of new information, namely knowledge updates,
+newly emerging real-world events, and unfamiliar web sources. Across these settings,
+compression loses the entities a correct answer needs, and the published PISCO trails
+its raw-passage reader by 22–28 percentage points, while xRAG shows gaps exceeding 50
+points. We compare three approaches to closing this gap, namely additional training on familiar
+data, supervised training on labeled examples from new data, and test-time refinement.
+The latter performs a few gradient steps on each passage’s stored vectors using the
+original generator’s reconstruction loss, requiring neither labels nor updates to the
+generator. Increasing familiar-data training by four times improves new-data scores by
+6–12 points. Supervised training on new data continues to improve with additional
+labels, up to 20k questions, while refinement adds a further 2.1–6.8 points at every
+training scale; training on 1k new-data questions and refining matches training on
+5–10k. Wherever compression leaves a gap, refinement recovers about a fifth of it, on
+familiar and new data alike, and most of this gain traces to the answer’s tokens, whose
+reconstruction gradient is aligned with the reader’s QA gradient. Finally, applying refinement to the published PISCO, xRAG, and ICAE recovers
+17–57% of the gap on every new-information test set. We release the four test sets we built and our code.
+
+1 Taiwan AI Labs
+
+2 Department of Computer Science and Information Engineering, National Taiwan University
+
+yuchi.lin@ailabs.tw, yvchen@csie.ntu.edu.tw
+
+1 Introduction
+
+Figure 1: Overview, with an illustrative example of a passage carrying new information: compression causes near
+misses and answers from memory. Two ways of adapting: (a) supervised training updates the compressor and
+reader weights and needs labeled questions of the new kind; (b) test-time refinement updates only each new
+passage’s stored vectors $z$ at indexing, without labels, alone or after (a). $z_{0}$ : the compressor’s output; $z_{K}$ : the vectors after $K$ Adam steps on the original generator’s reconstruction loss, all weights frozen.
+
+Retrieval-augmented generation (RAG) lets a language model answer from documents rather than from memory. It
+matters most when memory is wrong or empty: a fact has changed since training, an event happened after it, or the
+documents come from a domain the model has rarely seen. Reading many retrieved passages is expensive, so soft
+context compression stores each passage as a few vectors that the generator reads in place of the text ( Ge et al. 2024 ; Cheng et al. 2024 ; Rau et al. 2025 ; Louis et al. 2025a ) . On the standard open-domain benchmarks these
+compressors come close to reading the raw passages.
+
+Those benchmarks are Wikipedia QA, which the backbone knows well: with no passage at
+all it answers 23–45% of such questions, against at most 12% on new data.
+We evaluate published compressors (PISCO, xRAG, and ICAE as a further check) and our own on two backbones on three
+kinds of new data: knowledge updates, where the passage states a different answer than
+the one the model memorized (NQ-Swap ( Longpre et al. 2021 ) , our Swap , and Update , real
+changes of 2026 collected from Wikidata);
+new events, questions about events of 2026 from Wikipedia articles created after
+every model’s training ( Fresh ); and a new domain, questions on held-out web
+pages ( Web QA ). Compression is known to lose entities ( Łajewska et al. 2025 ) and, in larger compressors, to let the model’s prior override the passage ( Guo et al. 2026 ) ; on new information the accuracy loss is an order of magnitude larger than on Wikipedia QA. PISCO falls 22–28 points
+below its raw-passage reader, and xRAG over 50.
+
+This raises the question we study: how should a compressor adapt to new data? Figure 1 shows the errors compression makes on new information and the two ways of adapting to
+it, by training and at test time. We compare three ways of closing the gap on our models, where all can be run under
+control. The first is more training on familiar data: four
+times more Wikipedia QA raises the new-data scores by 6–12 points, so part of the gap
+is under-training, but most of it remains. The second is training on labeled data of
+the new kind, which keeps improving up to the 20k questions we have, but such labels
+cannot exist for events that have not yet happened. The third needs no labels: each passage’s vectors are refined once, at indexing, from the compressor’s own output,
+by a few gradient steps on the original generator’s reconstruction loss, and then serve every question about it. Wherever compression leaves a gap, refinement recovers about a fifth of it
+(median 22%), on familiar and new data alike, so its gain is small where a compressor is already close to
+raw and large on new data, where the gap is large. It adds 2.1–6.8 points
+on top of every amount of training on the new kind, and refining after 1k labels does
+as well as training on 5–10k.
+
+Training does not fix a different kind of error than refinement: it eventually answers
+most of the questions refinement fixed earlier, while refinement then fixes mostly new
+ones, which the reader almost answers before refinement. With training, this set
+shrinks on familiar data but not on new data. A reconstruction loss helps QA mostly through
+the answer. At the compressor’s output, the reconstruction gradient of the answer’s tokens is
+aligned with the reader’s QA gradient, while that of the other tokens is in the median
+orthogonal to it. On published compressors, 10–20 gradient steps recover
+17–57% of the gap of PISCO, xRAG and ICAE on every set of new information, and cut
+PISCO’s rate of memorized answers on substituted passages by a quarter to a third.
+
+Our main contributions are the following:
+
+An evaluation of soft context compressors on three kinds of new information, knowledge updates, new
+events and a new domain, which shows that compressors close to the raw passage on Wikipedia QA fall far behind it on
+new information; Fresh , Update , Web QA and Swap are released with our code and the pipelines that
+renew Fresh and Update as the world changes (App. A.1 ).
+
+A controlled comparison of more familiar training, supervised adaptation and label-free test-time refinement
+across amounts of training, which shows that on new information refinement adds to every amount of training and
+carries over to published compressors without retraining.
+
+An analysis of refinement, of which questions it fixes as training proceeds and of why a reconstruction
+objective helps QA, which traces its gain mostly to the answer’s tokens.
+
+2 Setting
+
+Compressors.
+
+A compressor maps each retrieved passage to a few vectors,
+stored in the index; at question time the generator reads them in place of the passage.
+We evaluate the released checkpoints of PISCO ( Louis et al. 2025a ) (8 vectors per
+passage, with compressor and decoder both trained), xRAG ( Cheng et al. 2024 ) (one token
+per passage, read by a frozen generator) and, in § 6 , ICAE ( Ge et al. 2024 ) , all on Mistral-7B. To analyse the mechanism under control we also train our own
+compressors on Qwen3.5-4B and Llama-3.2-3B-Instruct, with the
+compressor–connector–generator architecture of the newer code release of PISCO and
+OSCAR ( Louis et al. 2025a ; Louis et al. 2025b ) : the backbone with a LoRA adapter reads a
+128-token passage followed by 8 memory tokens, and a two-layer MLP connector maps their
+last-layer states to the 8 stored vectors (16 $\times$ compression). Our models are
+pre-trained on reconstruction and then trained for QA on our training split of PISCO’s
+data, in two designs that follow published systems: ICAE-like , where QA training updates only the compressor and the generator
+stays frozen, and PISCO-like , where it updates both
+(named after the training design, not the released checkpoint). A third model, Recon-Comp , keeps the compressor at its reconstruction checkpoint and trains
+only the generator; it has no published counterpart and serves as a controlled instrument in § 5 .
+
+Data.
+
+Familiar data are Wikipedia QA. For PISCO and xRAG we use NQ, TriviaQA, HotpotQA,
+ASQA and PopQA in PISCO’s evaluation protocol, BERGEN ( Rau et al. 2024 ) ; for our models, Wiki , 1,000
+held-out questions with their gold passage. New data are of three kinds (Table 4 ). Knowledge updates : NQ-Swap ( Longpre et al. 2021 ) and our Swap , where the answer in a test passage is replaced at every occurrence by
+another answer of the same entity type; rule-based checks and an LLM judge discard
+substitutions of the wrong kind or that break the passage (1,061 of 1,644 candidates
+kept). Swap-Sub asks the question on the substituted passage (gold: the
+substitute; leak : the original answer is predicted), and Swap-Org on the
+same passage before substitution. Update has 266 real changes of 2026 from Wikidata (a new head
+coach, head of government, chairperson, officeholder or CEO), each asked on a passage of the current Wikipedia
+that names the new holder; leak is the previous holder, and questions Qwen3.5-4B or Llama-3.2-3B answers with no passage are
+dropped (as for Fresh ). New events : Fresh , 914
+LLM-written and filtered questions on events of 2026, from Wikipedia articles created
+after the training data of every model we test. New domain : Web QA ,
+1,000 questions, written and filtered the same way, on held-out FineFineWeb passages.
+By hand, the answer is correct for 94–98% of 100 checked items of Swap , Fresh and Web QA , and every
+result of Table 1 holds on the subsets a stricter check keeps. Construction,
+quality checks and overlap with training data are in App. A ; App. C compares the three designs.
+
+Protocol.
+
+Unless stated otherwise every system reads the gold passage
+alone, so that each error can be traced to compression. The gap is the same
+generator reading the raw passage minus reading the compressed one. We report match
+(normalized gold contained in the prediction) for our models and BERGEN’s metric for
+published compressors; paired comparisons use the exact McNemar test.
+
+3 New Data Is Unfamiliar to Compressors
+
+The gap opens on new information.
+
+Table 1 compares each
+compressor with its raw-passage reader, not compressors with each other. Each reads one gold passage (acc.@1) and,
+in PISCO’s own setting, five (acc.@5). Our models are trained on one passage and PISCO on five, so at top 5 we compare
+trends, the gap to each reader’s own raw passages and what refinement recovers, not absolute accuracy. On familiar data they are close: PISCO is within
+3 points on all five BERGEN sets (Table 30 ; NQ@5 in Table 1 ), and every model but xRAG
+within 4–12 points with the gold passage ( Swap-Org , NQ-Org); our one-passage models lose 14–23 points on
+NQ@5, but three to four times as much on Fresh and Web QA at top 5. On new information the
+gap is an order of magnitude larger: PISCO falls 22–28 points, xRAG over 50, and our
+Qwen models widen from 11–12 points on Wiki to 28–46. The cleanest contrast
+is Swap-Org , the same passages and questions before substitution: replacing one
+entity widens PISCO’s gap from 4.5 to 26.9 points and xRAG’s from 20.5 to 54.6. Fresh is Wikipedia text like the training data, so what is new there is only
+the facts. Real changes ( Update ) seldom contradict what the backbone remembers, so they test whether a
+new fact survives compression; substitution tests the conflict with memory (App. A.4 ).
+
+controls new information
+
+Swap-Org NQ-Org NQ NQ-Swap Swap-Sub Update Fresh Web QA
+
+acc.@1 acc.@1 acc.@5 acc.@1 acc.@1 acc.@1 acc.@1 acc.@5 acc.@1 acc.@5
+
+PISCO (Mistral-7B) raw passage .914 .900 .660 .602 .632 .955 .872 .885 .843 .844
+
+closed-book .448 .369 .420 .000 .000 .011 .031 .033 .108 .106
+
+compressed .869 .839 .636 .346 .363 .733 .588 .493 .601 .513
+
++ refinement .870 .851 .631 .493 † .493 † .778 .648 † .566 † .642 † .560 †
+
+xRAG (Mistral-7B) raw passage .790 .842 – .569 .551 .951 .821 – .795 –
+
+closed-book .403 .277 – .000 .000 .004 .033 – .116 –
+
+compressed .585 .572 – .015 .005 .068 .152 – .246 –
+
++ refinement .612 .643 † – .211 † .124 † .410 † .302 † – .361 † –
+
+Ours (Qwen3.5-4B) raw passage .926 .887 .582 .629 .671 .970 .894 .891 .915 .899
+
+closed-book .318 .268 .266 .001 .004 .000 .000 .000 .098 .098
+
+ICAE-like .811 .769 .397 .408 .387 .511 .478 .292 .499 .361
+
++ refinement .835 † .814 † .406 .500 † .515 † .669 † .575 † .347 † .571 † .408 †
+
+PISCO-like .823 .827 .438 .433 .370 .632 .539 .372 .573 .439
+
++ refinement .856 † .841 .441 .507 † .442 † .714 † .604 † .446 † .617 † .477 †
+
+Ours (Llama-3.2-3B) raw passage .898 .870 .573 .596 .649 .936 .906 .860 .867 .840
+
+closed-book .426 .507 .415 .000 .000 .000 .001 .001 .069 .069
+
+ICAE-like .785 .762 .345 .190 .209 .271 .392 .200 .428 .213
+
++ refinement .834 † .828 † .445 † .422 † .424 † .481 † .544 † .323 † .549 † .321 †
+
+PISCO-like .815 .769 .419 .206 .212 .331 .385 .244 .461 .303
+
++ refinement .831 .815 † .458 † .421 † .440 † .526 † .540 † .322 † .582 † .371 †
+
+Table 1: New information against familiar controls ( Swap-Org , NQ-Org: the same passages and questions
+before substitution; NQ: NQ in PISCO’s own setting, the top 5 retrieved passages of
+Table 30 ; xRAG reads one passage only). Rates of the replaced answer: Table 32 . Fresh has
+914 questions, Update 266 (real changes of 2026; App. A.4 ), the other sets 1,000. Every column states its input: acc.@1 , the gold passage alone (top 1); acc.@5 , five passages: on Fresh and Web QA the gold one with four BM25 distractors, on NQ the
+top 5 retrieved (PISCO’s setting; ours are trained on one passage, PISCO on five; PISCO is refined with $K{=}10$ at
+top 1 and $K{=}50$ at top 5, App. E ). Metric: BERGEN for PISCO and xRAG, match for ours; settings in
+App. E . ICAE-like: compressor trained; PISCO-like: both trained (App. C.1 ). † : McNemar $p<.005$ .
+
+Entities are lost, unfamiliar ones most.
+
+As Łajewska et al. (2025) found for Wikipedia QA, compression loses entities: from our
+reconstruction-trained compressor, which every regime starts from, entities are lost 1.7–2.3 times as often as
+other words, and the gold answer survives in 83% of the Wiki rewrites but half of the Web QA ones (App. B , Table 10 ); what is lost is mostly what the generator does not expect
+(next paragraph). Where the passage contradicts memory, the published compressors also fall back on it, as readers
+do in knowledge conflicts without compression ( Longpre et al. 2021 ) : on Swap-Sub PISCO gives the
+replaced answer in 32% of cases against 18% with the raw passage, and xRAG in 48% against 15%, more than with
+no passage at all (40%); our compressors stay near the raw passage (Table 32 ).
+
+New information is uncertain information.
+
+Kuratov et al. (2025) find
+that how much text a vector can hold is set by the language model’s uncertainty about the
+text rather than by its length. Table 2 shows that every set of new
+information is less expected than Wiki , in the place where it is new: substituted
+answers are by far the most surprising tokens inside otherwise ordinary passages, while
+web passages are unexpected throughout. The answer survives less often as the passage’s
+cross-entropy grows. The same surprise decides how much refinement can recover (§ 5.1 ).
+Details for this section are in App. B .
+
+passage CE answer surpr. answer kept QA gap
+
+nats nats rate acc.
+
+Wiki 2.33 3.03 .834 .111
+
+Swap-Sub 2.44 7.14 .630 .301
+
+Fresh 2.67 3.29 .628 .355
+
+Web QA 3.06 4.05 .508 .342
+
+Table 2: Uncertainty and loss (Qwen3.5-4B). Passage CE : the original generator’s mean token
+cross-entropy on the passage (nats); answer surpr. : the same on the answer tokens; answer kept : as in
+Table 10 ; QA gap : raw minus compressed, PISCO-like. Gold passage alone (top 1).
+
+4 Three Ways to Close the Gap
+
+A compressor that is unfamiliar with the new data can be improved in three ways: by training it more on the data it
+knows, by training it on labeled data of the new kind, or, without labels, by correcting each passage’s vectors when
+it is indexed. We compare them on our PISCO-like Qwen model, where everything can be run under control;
+§ 6 applies the label-free route to the published compressors.
+
+4.1 More training on familiar data
+
+Is the gap on new data just under-training? We continue the PISCO-like model on the 150k
+Wikipedia training questions not used before (one epoch, same recipe). Figure 2 shows that every set rises and every gap shrinks, so part of the gap is under-training, but most of it
+remains: after four times more familiar training the compressor is still 18 points below
+the raw passage on Swap-Sub (from 30) and 28 on Web QA (from 34), against 7 on Wiki (from 11); Fresh behaves like Web QA (35 $\to$ 28).
+Refinement’s gain shrinks early in training on all sets; after the first 45k questions it
+keeps falling on Wiki (2.4 to 1.1 points) but holds on the new data ( Swap-Sub 7.2 $\to$ 6.9, Web QA 4.4 $\to$ 4.4, Fresh 6.5 $\to$ 7.4), so the share of the gap it recovers there grows
+( Swap-Sub 24% $\to$ 38%).
+
+Figure 2: More familiar training: one long PISCO-like run on Wikipedia questions only (steps 0–350: our
+45k questions, then, after the dashed line, 150k unused ones), compressed (light) and refined ( $K{=}10$ , dark); numbers: refinement’s gain at
+the first and last checkpoint.
+
+4.2 Training on labeled data of the new kind
+
+When labeled data of the new kind exist, the model can be trained on them: counterfactual passages of our
+training split for Swap , and Web QA-style questions on FineFineWeb training documents, written and filtered
+as the test set, for Web QA (20,580 and 16,564 questions, training splits only). Such data do not exist
+for real updates, whose questions cannot be collected before the event. To compare like with like, we branch the
+long Wiki run of § 4.1 at step 1050 (134k questions) and spend its last 475 steps either on more
+Wiki questions, as the run itself does, or on new-kind questions mixed 1:1 with Wiki ones (distillation targets from
+the raw-passage generator, as in the original training; Figure 3 ). Both
+branches end with a fully decayed learning rate at step 1525.
+Figure 3 shows that over the same 475 steps new-kind training brings Swap-Sub to .575 against .488 and Web QA to .749 against .633, with Wiki unchanged, and the gap to the raw passage halves. Training on substituted answers does not teach the
+model to distrust true passages: on the original passages of the same items ( Swap-Org ) it matches the
+Wiki-only model (.871 vs. .874, $p=.83$ ), and asked with an empty passage it recalls the original answers almost as
+often (.251 vs. .274, $p=.03$ ). On real changes ( Update ) it is not worse either (.718 vs. .677, $p=.19$ ; App. A.4 ).
+
+Figure 3: More Wiki data or new-kind data, with and without refinement (PISCO-like, Qwen3.5-4B). From step
+1050 of the run in Figure 2 , 475 more steps on Wiki questions (gray; dashed: refined) or on new-kind
+questions mixed 1:1 with Wiki ones (color; 64 new-kind questions per step; shaded and numbers: refinement’s gain).
+Dotted: the raw passage.
+
+4.3 Test-time refinement
+
+The label-free route (Figure 1 , bottom) treats the compressor as an amortized inference network: one
+forward pass maps every passage to its vectors. Such encoders fit held-out data worse than training data, and when
+inference need not be fast, Cremer et al. (2018) suggest local optimization or retraining the encoder on the
+new data; § 4.2 and this subsection compare the two on new information. New data are where the single
+pass falls short most: text the generator is uncertain about throughout (passage cross-entropy, highest on Web QA ) and a single answer it does not expect inside an ordinary passage (answer surprisal, highest on Swap-Sub ; cf. Deng et al. 2025 ) both go with the answer surviving the compressor less often, .834
+on Wiki against .508–.630 on new data (Table 2 ). Reconstruction is a label-free signal of
+what was lost, but only a proxy for QA: vectors optimized from random until the generator copies the passage token
+by token are useless to the reader (§ D.8 ). We therefore keep the compressor’s output as the start
+and use reconstruction only to correct it.
+
+For each passage $x$ , let $z_{0}=\mathrm{enc}(x)$ be the compressor’s $n$ stored vectors. We take $K$ Adam steps on
+
+$\mathcal{L}(z)=-\log p_{\theta_{0}}\!\left(x\mid z,\ \text{``repeat the passage''}\right),$ (1)
+
+where $p_{\theta_{0}}$ is the original generator, the backbone with all adapters switched off, and every weight
+is frozen; $z_{K}$ replaces $z_{0}$ in the index. The QA reader, whatever it is, then reads $z_{K}$ as it read $z_{0}$ .
+Refinement needs no questions or labels, so it runs once per passage at indexing and serves every later question; it changes no weights, so
+nothing that the compressor or the reader do on other data is affected; and it stores the same $n$ vectors, so the
+index and question time are unchanged. Using the original generator rather than the reader makes one set of
+refined vectors serve every reader built on the compressor; refining through the reader itself is no better (Table 21 ). We take $K{=}10$ –20 steps; per-system learning rates are in
+App. E . For the published compressors they were chosen on 200 Web QA questions, the only test questions used for any choice, and the gains
+on the other 800 are the same (App. E ). Our models use a
+conservative lr $10^{-2}$ (Table 24 ).
+
+Refinement adapts every model.
+
+Table 1 shows that refinement
+improves both designs on both backbones on every set of new information, by 4.4–15.8
+points on Qwen and 12.1–23.2 on Llama, whose compressor loses more. The third regime gains as well, and more steps gain more (Figure 9 ).
+It also adds with 4 and 24 vectors per passage, most with 24 on Swap-Sub (App. D.10 ): more vectors
+do not replace it. Retraining the three Qwen regimes with two more seeds gives the same picture: on every set of new
+information the gain is positive for every seed, and its spread across seeds (0.2–1.7 points) is small next to it
+(App. C.2 ).
+Refinement runs once per passage at indexing, before any question ( $K{=}10$ : 0.32 s per passage), and adds nothing
+at question time, where reading the vectors is 2.2–5.3 times faster than reading 5–20 raw passages at batch 16
+(App. D.12 also counts the total compute).
+
+Refinement adds to any amount of training.
+
+Along the new-kind branches of
+Figure 3 refinement adds 4.3–6.8 points on Swap-Sub and 2.1–4.6
+on Web QA . Training takes over part of what refinement recovers (§ 5.2 ),
+but refinement keeps closing a growing share of the remaining gap. Labels and refinement
+trade off: refining after about 1k new questions does as well as training on 5–10k, and
+refining after 10k beats training on all of them.
+
+5 A Deeper Analysis of Refinement
+
+Refinement optimizes reconstruction but is judged by QA. We ask why a reconstruction objective helps and which
+questions it fixes, on our Qwen models (details: App. D ).
+Reconstruction itself is not what
+helps: keeping it during training does not improve QA, vectors optimized from random ones until the generator copies
+the passage are unreadable to the reader, and random moves of the same size change nothing
+(App. D.1 ). What matters is the direction of the reconstruction gradient at the compressor’s
+output.
+
+5.1 Why reconstruction helps QA
+
+The answer’s reconstruction points where QA does.
+
+At the compressor’s output we compare, per
+question, the gradient of the reader’s log-probability of the gold answer, $g_{\text{QA}}$ (it uses the label, so it
+serves only for analysis), with the original generator’s reconstruction gradient, split by the passage tokens it
+comes from (Table 3 ). The part from the answer’s tokens is aligned with $g_{\text{QA}}$ (median cosine
+.34 on Swap-Sub and Web QA , .13 on Wiki ; .33–.52 on the questions refinement fixes); the
+parts from the other entities and from all other tokens are, in the median, orthogonal to it, like a random direction. The answer’s
+tokens carry only 8–22% of the reconstruction gradient, so the full gradient is a diluted QA signal; the share is
+largest on Swap-Sub , where the substituted answer is the most surprising token of its passage
+(Table 2 ). Refinement does not need
+the answer to be an entity: where the answer is not a named entity, number or date (24–44% of Wiki , Fresh and Web QA ), it gains 4–9 points as well (App. D.6 ).
+
+The alignment predicts the gain.
+
+Refinement stays in the linear regime: per question, the projection of
+its shift on $g_{\text{QA}}$ predicts the measured change of the reader’s log-probability of the gold answer (Spearman
+.96 / .96 / .83 on Swap-Sub / Web QA / Wiki ), and the alignment of the reconstruction
+gradient alone does so at .71–.84. Restricting the shift to the 256 (of 2,560) directions per vector along which compressor outputs vary most keeps
+30–46% of the gain, against 5–17% in a random 256-dimensional subspace, so per direction refinement acts most
+along directions the compressor already uses; most of the gain (75–88%) still lies in the low-variance complement
+(App. D.7 ).
+
+PISCO-like, Qwen3.5-4B Swap-Sub Web QA Wiki
+
+cosine with $g_{\text{QA}}$ of the reconstruction gradient
+
+all passage tokens .068 .025 .010
+
+answer tokens .336 .341 .131
+
+other entity tokens $-$ .005 $-$ .002 $-$ .005
+
+other tokens .001 $-$ .006 $-$ .002
+
+random direction .000 .000 .000
+
+answer’s share of the gradient norm .22 .12 .08
+
+Spearman: projection, gain .96 .96 .83
+
+Table 3: Why reconstruction helps QA. Gradients w.r.t. the stored vectors at the compressor’s output (medians over
+1,000 questions); $g_{\text{QA}}$ : reader’s log-probability of the gold answer. Share : norm of the answer
+tokens’ part over the full reconstruction gradient. Projection, gain : the $K{=}10$ shift projected on $g_{\text{QA}}$ against the measured change of the gold answer’s log-probability. Gold passage alone (top 1).
+
+5.2 Which questions refinement fixes
+
+Refinement adds to training at every amount we try. The questions it fixes at a checkpoint lie near the reader’s
+decision boundary: before refinement the reader already gives their gold answer an intermediate probability
+( Swap-Sub : median log-probability $-0.73$ , between $-0.15$ for the questions it answers and $-2.38$ for those
+that stay wrong), and they are 2.4–3.3 times as likely as other wrong questions to be answered by the next
+checkpoint without refinement. Training eventually answers most of them, while at the end of training refinement
+fixes mostly new questions (75–92%; App. D.5 ).
+
+Refinement recovers a similar share of every gap.
+
+Figure 4 plots the gain against the
+gap compression leaves, for every system and set. Refinement does not add knowledge; it recovers part of what the
+compressed passage lost relative to the raw one. Wherever that gap is at least 5 points, it recovers a median 22% of
+it (interquartile range 17–30%, 40 system–set pairs), about the same on familiar (21%) and new data (23%): the gain
+is larger on new data because the gap is. Where a compressor already matches its raw-passage reader there is nothing to
+recover: on the seven pairs with a gap below 5 points (PISCO and xRAG on BERGEN) the change is $-4.3$ to $-0.5$ points,
+and questions the backbone already knows closed-book do not change (.959 $\to$ .959).
+
+Figure 4: Refinement gain against the gap to the raw passage, per system and test set (same generator and
+metric; settings in App. E ). Circles: Wikipedia QA; triangles: new information (updates, conflicts, new events, web);
+dashed: full recovery.
+
+6 Refining Published Compressors
+
+Refinement needs only the released checkpoints of compressors we did not train (protocols: App. E ).
+
+Refinement adapts PISCO and xRAG.
+
+Table 1 shows that ten steps
+close about half of PISCO’s gap on substituted passages and 17–21% on Update , Fresh and Web QA (on Update $p=.03$ ), and that xRAG’s single token gains on every set, 21–39% of its larger
+gap. The rate of memorized answers falls for both on substitutions, and for xRAG on real changes (.158 $\to$ .068; Table 32 ). Fifty steps recover more
+(Table 28 ), and the gains hold in PISCO’s own retrieval setting
+(Table 27 ).
+
+Familiar data are unchanged.
+
+On the five BERGEN sets refinement changes PISCO by at most one point
+(all $p>.2$ ; Table 30 ). The one loss, xRAG on TriviaQA, comes from refinement making xRAG follow its
+passage as the raw passage does: it gains where the answer has to come from the passage and loses where its single
+token used to fall back on memory (Table 29 ). Our one-passage models are not hurt in PISCO’s top-5
+setting either (Table 31 ). The same holds for PISCO trained further on new-kind data and for ICAE
+(App. E ).
+
+7 Related Work
+
+Soft context compression.
+
+Gist tokens ( Mu et al. 2023 ) , AutoCompressors ( Chevalier et al. 2023 ) , ICAE ( Ge et al. 2024 ) and 500xCompressor ( Li et al. 2025 ) compress prompts or documents into a few learned vectors. For RAG, xRAG ( Cheng et al. 2024 ) maps a retrieval embedding to a single token, COCOM ( Rau et al. 2025 ) and PISCO ( Louis et al. 2025a ) compress each passage into a few
+vectors and adapt compressor and decoder jointly, and SeDeM ( Haghifam et al. 2026 ) and
+CARE ( Choi et al. 2025 ) target long contexts and knowledge conflicts. Łajewska et al. (2025) find that xRAG’s and PISCO’s soft prompts preserve little
+of the passage, entities in particular, on Wikipedia-based QA, Guo et al. (2026) that larger compressors
+overwrite source facts with their priors, and Ting et al. (2026) that even
+near-perfect reconstruction need not make it usable, and close this gap by RL training. We measure this accuracy loss on new information, compare adapting the compressor by training with adapting each passage at test time, and explain
+when reconstruction serves QA.
+
+Refining an amortized encoder.
+
+An amortized encoder trades per-instance
+optimality for speed ( Cremer et al. 2018 ; Zhang et al. 2022 ) ; semi-amortized
+inference ( Krishnan et al. 2018 ; Kim et al. 2018 ; Marino et al. 2018 ) and encoder-initialized GAN inversion ( Zhu et al. 2020 ) refine its output with a few gradient steps, and refinement is
+also a form of test-time optimization ( Sun et al. 2020 ) . Here the objective refined
+(reconstruction) is not the one the vectors are used for (QA by a different, adapted
+reader), nothing is trained through it, and only the stored representation of each passage changes.
+
+Optimization-only memory.
+
+Memory vectors can also be optimized per context from
+random initialization ( Kuratov et al. 2025 ) , from a meta-learned initialization ( Kuratov et al. 2026 ) , or with per-context parameters ( Li et al. 2026 ; Eyuboglu et al. 2025 ) . We start from an ordinary trained compressor, so
+refinement applies to existing systems, and vectors optimized from random initialization
+reconstruct the passage but are unreadable for QA (§ D.8 ).
+
+Knowledge conflicts.
+
+Models given a passage that contradicts their parametric
+knowledge often answer from memory ( Longpre et al. 2021 ; Xie et al. 2024 ; Xu et al. 2024 ) ; we find that
+published compressors make this worse, while ours stay near the raw passage (§ 3 ).
+
+8 Conclusion
+
+Soft context compressors that come close to the raw passage on Wikipedia QA lose entities when the passage carries
+new information: knowledge updates, new events, or a new domain. We compared three ways of closing this gap. More
+familiar training narrows it but leaves most of it. Training on labeled data of the new kind keeps improving with
+labels, which real updates do not have in advance. Label-free test-time refinement adds to every amount of training,
+recovers about a fifth of whatever gap compression leaves, and carries over to PISCO, xRAG and ICAE without
+retraining, also in PISCO’s five-passage setting. Its gain comes mostly through the answer, whose reconstruction
+gradient is aligned with the reader’s QA gradient, and it fixes questions the reader almost answers, a set that
+training does not exhaust on unfamiliar data. For RAG over changing or unfamiliar documents, a compressor’s vectors
+are best treated as a starting point to be corrected per passage, not as a finished encoding.
+
+Our study has limits. The analyses use the gold passage, to trace losses to compression rather than to retrieval;
+with retrieved distractors (top 5) we confirm the main results only. Multi-hop questions over several new passages
+remain untested, and the longer runs and branches are single runs (the main regimes use three seeds). Even refined,
+the vectors stay below the raw passage on new information: we study trends under strong compression (8 vectors per
+128-token passage), not a deployable system, and practical use will likely need more vectors per passage, which
+narrow the gap (App. D.10 ). We do not test compressors that keep multi-layer states or a KV cache, nor
+training through refinement ( Kim et al. 2018 ; Marino et al. 2018 ) . Fresh and Web QA are written by
+LLMs, but checked by hand (App. A.2 ), and the results hold on stricter subsets
+(App. A.6 ). Refinement adds a one-time cost per
+passage at indexing, and with a one-token representation it can override a correct parametric answer; the gradient
+analysis is local and on one model.
+
+References
+
+Appendix A Data and reproduction
+
+Models and training.
+
+Compressor and generator adapters are LoRA (rank 64, $\alpha{=}128$ , dropout
+.05, all linear layers); the <MEM> embedding row and the connector (Linear–ReLU–Linear, hidden 4096) are
+trained with the compressor.
+The connector follows the newer code release of PISCO and OSCAR; the released PISCO
+checkpoint has none. Unlike OSCAR, compression is query-independent, and compressor
+and generator share one backbone. AdamW, lr $10^{-4}$ , weight decay 0.1, 5% warmup, gradient clipping 1.0, bf16,
+batch 8 $\times$ 16 accumulation (128 sequences per step). Reconstruction: 1,400 steps; QA: 350 steps on 44,800
+questions. All runs use one NVIDIA L40S.
+
+Refinement.
+
+Adam, lr $10^{-2}$ , $K{=}10$ unless stated, batch 16 passages, all weights frozen; loss: the
+generator’s token cross-entropy on the passage under the reconstruction prompt, with the decoder LoRA switched off.
+
+Prompts.
+
+Qwen chat template, thinking disabled. QA (system): “You are a helpful assistant. Your task is to extract relevant information from provided
+documents and to answer to questions as briefly as possible.” (user): “Background:\n{vectors}
+\n\nQuestion: {question}”. Reconstruction (user): “{vectors}\n\nRepeat the text above exactly.” Closed-book (system): “You are a helpful assistant. Answer the question as briefly as possible.” (user):
+“Question: {question}”. Uncompressed rows put the passage text in place of the vectors; answers are greedy, at
+most 32 new tokens.
+
+A.1 Release
+
+Code and data are at https://github.com/Yuchi017/soft-compression-new-knowledge . The four test sets are released under CC BY-SA 4.0 as a password-protected archive, with
+the password next to it, to keep the test items out of web-crawled training data, and carry a canary string. Each
+item comes with its gold passage, its five-passage version ( Swap , Fresh , Web QA ) and
+the labels of the quality checks below; the release also contains the scripts that build each set, including the
+ones that renew Fresh and Update .
+
+A.2 Data quality
+
+We checked 100 random items of each set by hand (labels provided with the data). The answer is correct and
+supported by the passage for 98% of Fresh and 96% of Web QA items; for Swap , the
+original answer is correct for 94% (the errors are garbled or wrong source answers, e.g. a character instead of the
+play). Questions are self-contained, i.e. identify their subject without the passage, for 97% of Swap ,
+84% of Fresh (the rest name an event too loosely, e.g. “the exam”, “the island fire”) and only 57%
+of Web QA : web passages cut from the middle of a
+page often lack the page’s subject, and the generated questions then refer to “the speaker” or “the product
+described”. This does not affect the gold-passage setting, where the passage is given, but it matters when the
+gold passage must be found among distractors; for the five-passage setting we therefore also report the 392 Web QA questions that a question-only LLM judge (DeepSeek-V4-Pro) rates self-contained (Table 27 ; Table 1 uses all 1,000) (by the same manual criteria, 41
+of 50 sampled ones are, against 57% of all Web QA questions; the rest refer to the page or to an unstated
+time, e.g. “currently”, “the next issue”). The answers of 12 of the 100 checked Fresh items concern older facts that the 2026 articles mention.
+In Swap , 78% of substitutes are the kind of thing the question asks for; the rest stem from wrong
+entity types (a person in place of a cocktail). Every comparison is between the same items with and without
+adaptation, so such items affect both sides; a stricter LLM check (Kimi-K2.6, $\kappa=.36$ –.77 with our labels)
+keeps 92%, 76% and 75% of the items, and on those subsets every result of Table 1 holds with the
+same share of the gap recovered (App. A.6 ).
+
+Set Size Source
+
+familiar BERGEN (5 sets) 948–1,000 KILT / PopQA
+
+Wiki 1,000 our test split
+
+update NQ-Swap 1,000 Longpre et al. (2021)
+
+Swap ∗ 1,000 our test split
+
+Update ∗ 266 Wikidata, 2026
+
+new events Fresh ∗ 914 Wikipedia, 2026
+
+new domain Web QA ∗ 1,000 FineFineWeb
+
+Table 4: Test sets. ∗ : built in this work and released (App. A.1 ). Our models are trained on a split of PISCO’s
+training pool with no question or document overlap with Wiki and Swap (App. A.3 ).
+
+A.3 Data construction
+
+Passage pool.
+
+Table 5 gives the number of questions after each filter. Most losses come from questions none of
+whose five retrieved documents contains a gold answer (MS MARCO keeps 10%). The answerability judge mainly removes
+HotpotQA items (half of them), whose second hop is usually not in the kept passage.
+The judge (Qwen3.6-35B-A3B, greedy, one-word answer) sees the question, the passage and the gold answers, and is
+told it may assume the passage is about the question’s topic but must not use outside knowledge. On 60 manually
+labelled items (48 answerable, 12 not) it agrees with the manual label on 58 (96.7%).
+
+Source Pool Has answer In window Answerable
+
+NQ 87,925 65,430 60,493 50,067
+
+SQuAD 87,596 59,804 53,488 47,880
+
+TriviaQA 61,797 58,032 55,079 44,567
+
+HotpotQA 88,839 52,651 47,978 23,922
+
+FreebaseQA 20,356 19,158 18,378 15,081
+
+AdversarialQA 29,966 12,317 11,089 7,127
+
+SciQ 11,679 8,112 7,543 6,058
+
+MS MARCO 59,699 6,242 5,938 4,795
+
+ASQA 4,353 3,634 3,407 2,574
+
+WikiQA 813 123 118 109
+
+Total 453,023 285,503 263,511 202,180
+
+Table 5: Questions kept after each filter: a retrieved document contains a gold answer; the answer survives the
+128-token cut; the LLM judge finds the passage supports the answer.
+
+Split overlap check.
+
+Val (1,997) and test (4,982) were checked against train, and val against test, on three criteria: identical
+normalized question, identical first 12 normalized passage words (same source document), and ${\geq}50\%$ of the
+passage’s 8-gram shingles found in a single passage of the other split. All counts are zero. The evaluation sets
+( Wiki , Swap-Org , Swap-Sub ) also have zero question overlap and no passage with even ${\geq}50\%$ shingle overlap with any training passage.
+
+Why our own Swap .
+
+NQ-Swap ( Longpre et al. 2021 ) substitutes answers in NQ dev passages. We report it (decontaminated) in
+Tables 1 and 12 , but build the analysis on our own Swap for three reasons.
+(i) Contamination: after the same
+cleaning as ours (paragraphs only, answer survives the cut; 1,160 passages, 1,114 questions), 20.1% of its
+original passages share ${\geq}50\%$ of their 8-gram shingles with a passage of our training split (7.2% share ${\geq}80\%$ ), although only 0.5% of its questions occur there; a compressor trained on our split would have
+reconstructed many of these passages during training. (ii) Alignment: our analysis compares the
+substituted and original version of the same test items, cut to the same 128-token window, and aligned with Wiki . (iii) Quality: some NQ-Swap passages are tables or lists, and some substitutions leave an alias of
+the original answer in the passage.
+
+Swap construction.
+
+The gold answer must match a named entity of the passage as a whole string (spaCy en_core_web_sm ).
+Its surface form is replaced at every occurrence by the surface form of another test question’s answer with the same
+entity type (PERSON $\rightarrow$ PERSON, GPE $\rightarrow$ GPE, DATE $\rightarrow$ DATE, …) and the same
+capitalization; for multi-token person names, standalone mentions of the surname are replaced by the new surname.
+A candidate is rejected if any content word of the original answer remains in the passage, if spaCy does not
+re-detect the substitute with the same type, or if the substitute was already used too often; passages whose answer
+is not an entity are skipped. An LLM judge (Qwen3.6-35B-A3B) then checks each substituted passage for fluency and
+for a plausible entity of the right kind, accepting 1,061 of 1,644 candidates. The 1,000 test items take the
+accepted Wiki passages first (255), then accepted items from the rest of the test split, which changes the
+source mix (NQ 342, TriviaQA 187, HotpotQA 161, SQuAD 145, FreebaseQA 108, other 57). Entity types of the
+substituted answers: PERSON 444, DATE 194, GPE 154, CARDINAL 68, ORG 55, WORK_OF_ART 54, other 31.
+Three accepted items (question; original $\rightarrow$ substitute; passage excerpt):
+(i) What explorer led the Nimrod Expedition into Antarctica? Ernest Shackleton $\rightarrow$ James Cameron:
+“George Buckley (1866–1937) explored Antarctica with the Nimrod Expedition led by James Cameron.”
+(ii) When did season three of Bloodline come out? May 26, 2017 $\rightarrow$ February 16, 2018: “The third
+and final season was released on February 16, 2018.”
+(iii) Who sang Give Me One Moment in Time? Whitney Houston $\rightarrow$ A. J. P. Taylor: “One Moment in
+Time is a song sung by A. J. P. Taylor.”
+
+Fresh .
+
+We collect the article links of every day of Wikipedia’s Current events portal from 2026-01-01 to 2026-10-31
+(10,298 titles) and keep articles created on or after 2026-01-01 (page id, then creation log), 399 articles. Their
+plain text is split into top-level sections (references and similar sections dropped) and cut into consecutive
+windows of about 100 words, up to 8 per article (2,002 passages, truncated to 128 tokens as all passages). For
+each passage DeepSeek-V4-Pro writes one self-contained question about a fact new in 2026 whose answer is a span of
+the passage, and Kimi-K2.6 keeps questions that are valid, standalone and not answerable from general knowledge
+(1,476 of 1,976). We drop the 54 that Qwen3.5-4B or Llama-3.2-3B answers closed-book, take at most two per
+article, then a third if needed, in random order, and obtain 914 questions from 354 articles (creation months
+January–October, 48–167 questions per month).
+
+Web passages.
+
+FineFineWeb documents are cut into 90–128-token passages at sentence boundaries, keeping at most a few passages
+from the middle of each document (web pages often start with navigation text); train / val / test are split by
+document. The 1,000 test passages come from 749 documents in 67 domains (e.g. physics, automotive, medicine),
+113.7 tokens on average.
+
+A.4 Real knowledge updates
+
+Construction.
+
+Update is built from Wikidata on 2026-11-12 (scripts update_collect , update_passages , gen_update , build_update ; every SPARQL result is kept with its query and
+time, and every passage with its Wikipedia revision id, so the set can be rebuilt exactly or renewed later). A fact
+qualifies if its current value of head of government, head of state, chief executive officer, chairperson, head
+coach, director/manager or officeholder started in 2026 and replaced a value of the same property that ended in 2025
+or later; the subject must have an English Wikipedia article (689 facts). For each fact we take the ${\sim}$ 100-word
+window of the current article of the subject or of the new holder that names the new holder, preferring windows that
+name the subject and 2026 and do not name the previous holder (496 passages). DeepSeek-V4-Pro writes one
+present-tense question as a user would ask it today, without the year or the previous holder (“Who is the head
+coach of FC St. Pauli?”), with the new holder copied from the passage as the answer; Kimi-K2.6, told today’s date,
+keeps questions that are clear, stand alone, and whose passage states the answer as the current holder (338). The
+answer must survive the 128-token cut (291); we drop questions Qwen3.5-4B or Llama-3.2-3B answer with no passage (2)
+and keep at most two per subject and one item per question (the same change is often stored under a country and
+under its office; 17 dropped), and drop the two questions with several correct answers (“one of the deputy prime
+ministers”), leaving 266 questions on 264 subjects, started between January and November 2026. Head coaches are
+49%, heads of government 17%, chairpersons and officeholders 12% each. Leak is the previous holder in
+the prediction. By hand, 94 of 100 sampled items are correct as in the other sets: in four the passage does not
+say the holder is current (a list of past coaches, “most recently the manager”), and two have several correct
+answers (since removed).
+
+Weak conflict with memory.
+
+With no passage, the backbones name the previous holder for only 11–15% of
+the questions (Table 6 ): most changes are of coaches, mayors and chairs that the backbone did
+not know before the change either. On the questions where the closed-book answer is the previous holder (29–39),
+our compressors and PISCO still seldom give it (6–21%); xRAG gives it for 86%, and refinement brings this to 29%
+while its accuracy there rises from 0 to .314. Real updates thus test mostly whether a fact the backbone has never
+seen survives compression; substitution, where every answer contradicts memory, remains the test of conflict.
+
+Training on new-kind data.
+
+The Swap -trained branch of § 4.2 reaches .718 (refined
+.786) against .677 (.752) for the Wiki-only branch at the same step ( $+35/{-}24$ , $p=.19$ ): training on
+substitutions does not hurt real updates, and may help. On PISCO, 475 more steps on its own data raise Update from .733 to .774 (refined .812), and mixing in substitutions to .816 (refined .816): as on the other
+sets, the more PISCO is trained on our one-passage setting, the less refinement adds.
+
+acc. leak
+
+reader system $n$ comp. + ref. comp. + ref.
+
+Qwen ICAE-like 31 .548 .581 .065 .065
+
+PISCO-like 31 .581 .645 .065 .129
+
+Llama ICAE-like 29 .379 .414 .138 .207
+
+PISCO-like 29 .345 .621 .207 .138
+
+PISCO 39 .769 .795 .128 .154
+
+xRAG 35 .000 .314 .857 .286
+
+Table 6: Update questions where the same backbone, with no passage, names the previous holder (all 266:
+Qwen 11.7%, Llama 10.9%, Mistral 13.2–14.7% leak closed-book). Gold passage alone (top 1).
+
+A.5 Overlap of standard benchmarks with training data
+
+PISCO’s fine-tuning pool, which is also the source of our training split, contains the training splits of
+NQ-open, TriviaQA, HotpotQA, ASQA and FreebaseQA, among others. Table 8 counts the overlap of the
+standard benchmarks with it.
+
+Our models.
+
+Items are dropped if their normalized question occurs in our training split, or if
+their passage (the original passage for NQ-Swap) shares ${\geq}50\%$ of its 8-word shingles with a single training
+passage (§ A.3 ); 1,000 of the remaining items are sampled. Passage overlap dominates: 40% of the
+NQ candidates, whose passages come from the same Wikipedia, are removed.
+
+Published compressors.
+
+We keep the published test sets, as the original papers do, and report
+how many sampled questions occur in PISCO’s pool (normalized question match against all 432k distinct questions).
+NQ, HotpotQA and PopQA are nearly clean; 27.5% of the TriviaQA questions appear in FreebaseQA, and every ASQA
+question appears in NQ-open’s training split, from which ASQA (through AmbigQA) was built. xRAG’s projector is
+instruction-tuned on about 955k examples that include the NQ (88k) and TriviaQA (79k) training sets, but not
+HotpotQA, ASQA or PopQA ( Cheng et al. 2024 , App. C) ; the KILT dev questions we test on are disjoint from those
+training splits by construction.
+
+Clean subsets (published compressors).
+
+Retrieved passages overlap PISCO’s pool far more than questions do: one of
+the top-5 passages shares ${\geq}50\%$ of its 8-word shingles with a training document for 53–95% of the questions
+(Table 7 ; for xRAG we test only its top-1 passage). On the remaining questions the conclusions of
+§ 28 hold: PISCO stays within 3 points of its raw passages and refinement leaves it unchanged
+(e.g. PopQA .658 $\to$ .658, $+18/{-}18$ ), xRAG gains on PopQA (.334 $\to$ .376, $+79/{-}46$ ) and loses on
+TriviaQA. Every ASQA question occurs in the pool, so ASQA has no clean subset.
+
+clean $n$ raw compr. +ref. closed
+
+acc. (BERGEN)
+
+PISCO (top 5) NQ 125 .640 .624 .608 .336
+
+TriviaQA 99 .808 .778 .768 .586
+
+HotpotQA 261 .398 .402 .395 .176
+
+PopQA 474 .684 .658 .658 .234
+
+xRAG (top 1) NQ 315 .340 .302 .286 .171
+
+TriviaQA 248 .669 .734 .645 † .565
+
+HotpotQA 516 .314 .234 .217 .157
+
+PopQA 779 .506 .334 .376 † .175
+
+Table 7: PISCO and xRAG on the questions whose question and read passages do not overlap PISCO’s fine-tuning pool (BERGEN
+metric; retrieved passages as in Table 30 : PISCO reads the top 5, xRAG the top 1). † : McNemar $p<.005$ against the compressed passage (TriviaQA xRAG: a loss).
+
+Our models (vs. our training split)
+
+Cand. Q. seen Passage Clean
+
+NQ 2,193 9 873 1,319
+
+PopQA 10,723 104 828 9,894
+
+NQ-Swap 2,850 18 615 2,227
+
+Published compressors (vs. PISCO’s pool)
+
+Sampled In pool Source
+
+NQ 1,000 5 NQ-open
+
+TriviaQA 1,000 275 FreebaseQA
+
+HotpotQA 1,000 0 –
+
+ASQA 948 948 NQ-open
+
+PopQA 1,000 12 –
+
+Table 8: Overlap of the standard benchmarks (NQ, TriviaQA, HotpotQA: KILT dev; ASQA: dev; PopQA: test) with the training data. Candidates for our models: items with an
+answer-bearing passage in the top 5 that keeps the answer after the 128-token cut; Q. seen : question in
+our training split; Passage : ${\geq}50\%$ shingle overlap with a training passage.
+
+A.6 Results on the clean subsets
+
+A stricter LLM check (Kimi-K2.6; scripts/strict_check.py) requires every question to identify its subject without
+the passage and its answer to be complete and unambiguous, and, for Swap , the substitute to be the kind of
+thing the question asks for, the original answer to be correct and the question not to be a choice between named
+options that excludes the substitute. On the 100 hand-checked items per set it agrees with our labels with $\kappa=.36$ ( Fresh ), .42 ( Web QA ) and .77 ( Swap ). Table 9 repeats
+Table 1 on the items it keeps: every gain remains significant (largest $p=.0002$ , PISCO on Web QA ) and the share of the gap recovered changes by at most 5 points.
+
+Swap-Sub Fresh Web QA
+
+all (1,000) clean (750) all (914) clean (840) all (1,000) clean (755)
+
+acc., compressed $\to$ refined
+
+PISCO .363 $\to$ .493 .388 $\to$ .529 .588 $\to$ .648 .595 $\to$ .652 .601 $\to$ .642 .636 $\to$ .670
+
+xRAG .005 $\to$ .124 .007 $\to$ .132 .152 $\to$ .302 .156 $\to$ .310 .246 $\to$ .361 .279 $\to$ .392
+
+Qwen ICAE-like .387 $\to$ .515 .428 $\to$ .567 .478 $\to$ .575 .485 $\to$ .587 .499 $\to$ .571 .526 $\to$ .605
+
+Qwen PISCO-like .370 $\to$ .442 .409 $\to$ .493 .539 $\to$ .604 .544 $\to$ .608 .573 $\to$ .617 .597 $\to$ .649
+
+Llama ICAE-like .209 $\to$ .424 .229 $\to$ .461 .392 $\to$ .544 .398 $\to$ .552 .428 $\to$ .549 .448 $\to$ .571
+
+Llama PISCO-like .212 $\to$ .440 .235 $\to$ .471 .385 $\to$ .540 .393 $\to$ .554 .461 $\to$ .582 .482 $\to$ .607
+
+Table 9: Compressed $\to$ refined accuracy on all items and on the items kept by the strict check (gold passage alone, top 1; PISCO / xRAG: BERGEN metric, ours: match). Every refined result is better than the compressed one with McNemar $p\leq.001$ on both.
+
+Appendix B Where information is lost
+
+Entities in reconstruction.
+
+Table 10 reconstructs passages from the vectors of our
+reconstruction-trained compressor. Reconstruction looks faithful on average, but entities are lost 1.7–2.3 times as
+often as other words, on both backbones and with 24 vectors. Lost entities are mostly replaced rather than omitted, so
+the rewrite stays fluent and the error is hard to notice; more vectors reduce the loss but do not remove it. On
+knowledge updates part of the memorized answers starts here: the substituted answer survives in 63% of the rewrites,
+against 86% for the same passages unchanged. xRAG is trained to fall back on the generator’s knowledge when the
+retrieved document is unreliable ( Cheng et al. 2024 ) ; on new information this is the wrong behaviour.
+
+Qwen, 8 Qwen, 24 Llama, 8
+
+Wiki Web Wiki Web Wiki Web
+
+Token F1 .906 .766 .977 .907 .811 .635
+
+Entity recall .847 .618 .959 .820 .724 .454
+
+Other-word recall .925 .806 .982 .920 .848 .683
+
+Answer kept (rate) .834 .508 .958 .753 .705 .320
+
+Table 10: Reconstruction from the vectors of the reconstruction-trained compressor, the start of every QA
+regime (frozen generator). Entity recall : spaCy entities and digit strings; other-word recall : recall of the words outside
+entity spans; answer kept : the gold answer appears in the rewrite ( Web : 825 Web QA passages). Uncompressed Qwen: F1 .999, entity recall 1.00.
+
+What happens to the lost entities.
+
+Figure 5 splits the entities lost in reconstruction
+(§ 3 ) by what replaces them.
+
+Figure 5: What happens to the lost entities, with 8 and 24 vectors (all entities pooled). Omissions are rare;
+more capacity mostly removes whole replacements and leaves near misses.
+
+B.1 Reconstruction error taxonomy
+
+Each lost entity is located in the original, and the rewrite words aligned to it (word-level difflib alignment, including words inserted inside the entity) are compared with it. With $E$ the entity’s words and $S$ the aligned words: omitted if $S$ is empty; number if the entity has digits and the digits of $S$ differ; insertion if every word of $E$ is in $S$ ; partial drop if some words of $E$ are missing
+and $S$ adds none; spelling if every missing word has a look-alike in $S$ (character similarity $\geq$ 0.7); partial replace if some words of $E$ are kept and others replaced; replaced otherwise.
+Groups in Figure 5 : near miss = number + spelling; partial = insertion + partial drop + partial
+replace; counts per type in Table 11 .
+
+Qwen, 8 Qwen, 24 Llama, 8
+
+Wiki Web Wiki Web Wiki Web
+
+Number 340 629 85 245 521 803
+
+Spelling 137 182 105 167 165 139
+
+Insertion 64 63 27 48 50 47
+
+Partial drop 172 198 58 155 215 187
+
+Partial replace 354 437 72 191 542 507
+
+Replaced 337 610 43 244 851 1,140
+
+Omitted 163 285 23 120 424 508
+
+Lost 1,567 2,404 413 1,170 2,768 3,331
+
+All entities 10,004 5,993 10,004 5,993 10,004 5,993
+
+Table 11: Lost entities by error type (counts).
+
+B.2 A capacity limit, not an allocation problem
+
+Tripling the number of vectors (24) removes most of the loss: lost entities (1 $-$ entity recall) drop from
+15.3% to 4.1% on Wiki and from 38.2% to 18.0% on Web (Table 10 ).
+The remaining errors also become finer (Figure 5 ): on Wiki , whole replacements fall from
+3.4% to 0.4% of all entities, while near misses become the largest class (46% of the remaining errors).
+Can the same 8 vectors spend their capacity better? We tried two reallocation schemes, both continued from the
+same earlier checkpoint with the same budget. Entity weighting (entity tokens weighted $\times$ 3 in the
+reconstruction loss) raises entity recall from .847 to .864 but lowers token F1 (.906 $\rightarrow$ .898) and loses
+more content words (16.1% $\rightarrow$ 17.9%): the gain on entities is paid elsewhere. Reserved number slots (2 of the 8 vectors dedicated to the passage’s numbers) is worse on everything
+(entity recall .780, F1 .859), including the numbers it targets (code recall .747 $\rightarrow$ .677).
+Within a fixed budget, reallocation is zero-sum or harmful.
+
+B.3 Slots encode position
+
+Replacing one vector at a time by its mean over the test set (300 Wiki passages) shows that the slots split
+the passage by position, in reverse order: slot $i$ carries mostly the $(9-i)$ -th eighth. Ablating the last slot, which
+carries the beginning, also damages the rest of the rewrite (token F1 .907 $\rightarrow$ .710), since an early error
+derails left-to-right decoding. The same holds on Web .
+
+B.4 Uncertainty and memory
+
+Loss and uncertainty.
+
+Across the four sets of Table 2 the answer survives less often as
+the passage’s cross-entropy grows (2.33, 2.44, 2.67 and 3.06 nats; answer kept .834, .630, .628 and .508). Within a set
+the relation is weaker. On Fresh , the quarter of questions with the most surprising answers has the largest
+gap and refinement gain (PISCO-like: gap .397 and gain +.100, against .329 and +.039 for the least surprising
+quarter); on Swap-Sub there is no such trend, since every substitute contradicts memory and what decides the
+outcome is how strongly the original answer is remembered.
+
+Concentration and memory.
+
+The concentration of the loss on entities survives QA training: models trained for QA
+with an auxiliary reconstruction loss, which can still rewrite the passage, lose entities 1.6–2.2 times as often as
+other words. After substitution 5.1% of the rewrites reproduce the original entity, which is not in the input,
+although the rest of the passage is reconstructed almost as well (token F1 .900 vs. .914). With random substitutions
+the drop in answer kept is larger on Wikipedia than on web text (+.118, 95% CI [.061, .169]): compression loses what
+the generator’s prior does not expect and replaces it with what it does.
+
+Appendix C Training
+
+C.1 All training regimes
+
+Table 13 reports QA with and without refinement for the three training regimes. Refinement
+( $K{=}10$ , same 8 vectors per passage, no QA labels) improves every regime by 2.3–2.8 points of match on Wiki (McNemar $p<.005$ in all three), and by 3.2–4.1 points on Needs-passage , while accuracy on
+questions the backbone already knows closed-book is unchanged (.921 $\rightarrow$ .924 for Recon-Comp, .959 $\rightarrow$ .959 for PISCO-like). Refinement is plug-in: the generators are not retrained on refined vectors, and
+in domain no training variant we tried does better (§ C.3 ).
+
+The gain is largest where the generator cannot fall back on its memory. On Swap-Sub , whose answers
+contradict what the backbone knows (closed-book: .004), refinement adds 7.2–12.8 points (ICAE-like .387 $\rightarrow$ .515, a third more correct answers; McNemar $p<10^{-13}$ in all three regimes), three to five times
+its gain on Wiki , and it also lowers how often the original, memorized answer is given instead (leak).
+On Swap-Org , the same items with their original passages, the gain is 2.4–3.3 points, as on Wiki .
+This mirrors § 3 : compression loses unexpected entities most, and refinement restores what the
+passage says.
+
+Web QA shows the same from the other side: the backbone knows almost none of these answers (closed-book
+.098), so the passage must carry them, and compression loses many more (Recon-Comp .432 against .915
+uncompressed; cf. entity recall .618 on web text, § 3 ). Refinement adds 4.4–7.2 points in
+every regime (ICAE-like .499 $\rightarrow$ .571, $+87/{-}15$ ; Recon-Comp .432 $\rightarrow$ .494, $+91/{-}29$ ;
+PISCO-like .573 $\rightarrow$ .617, $+66/{-}22$ ; all $p<10^{-5}$ ), and 2.3 points even without QA training
+( $p=.012$ ).
+
+Most of what QA training gives comes from training the compressor: without refinement, ICAE-like (compressor
+trained) answers far better than Recon-Comp (generator trained; Wiki .755 vs. .687, Swap-Sub .387 vs. .210, Web QA .499 vs. .432), and training the generator as well (PISCO-like: .761, .370, .573)
+adds clearly only on Web QA ; on Llama the same holds ( Swap-Sub : .209 against .079 for Recon-Comp).
+
+Second backbone.
+
+The same pipeline on Llama-3.2-3B-Instruct (reconstruction pre-training, Llama’s own
+distillation targets, identical data and schedule) gives the same picture with larger gains: refinement improves
+15 of 16 regime–test pairs ( $p<.03$ ; the exception is PISCO-like on Swap-Org , already .815 of an .898 ceiling),
+by 2.9–5.6 points on Wiki , 9.5–22.8 on Swap-Sub (PISCO-like .212 $\rightarrow$ .440) and 8.3–12.1
+on Web QA (ICAE-like .428 $\rightarrow$ .549, PISCO-like .461 $\rightarrow$ .582; all $p<10^{-11}$ ). Llama’s
+compressor distorts more (entity recall .724 vs. .847 on Wiki , .454 vs. .618 on Web ; answer
+kept 34.8% vs. 63.0% on Swap-Sub ; Table 10 ), and its gains are correspondingly larger: refinement repairs more where compression loses more.
+
+Standard benchmarks.
+
+Table 12 repeats the comparison on NQ, PopQA and NQ-Swap with the
+gold passage, restricted to items whose question and passage do not overlap our training split
+(App. A.5 ). The ordering is the same as on our own splits. On NQ, whose answers the backbone
+partly knows (closed-book .229), refinement adds 1.8–2.5 points (significant for ICAE-like). On PopQA, long-tail
+entities the backbone mostly does not know (closed-book .173) but whose passages are Wikipedia, it adds 2.5–4.5
+points in every regime ( $p<.002$ ). On NQ-Swap it adds 5.7–9.2 points (ICAE-like .408 $\to$ .500, $p<10^{-8}$ in all regimes) and lowers the leak, as on Swap-Sub . Llama gains more on all three, as on
+our own splits: 3.8–4.4 points on NQ, 6.0–9.4 on PopQA and 9.5–23.2 on NQ-Swap (ICAE-like .190 $\to$ .422; all
+nine $p<.001$ ), where its compressed passages leak the original answer more (.28–.30).
+
+NQ PopQA NQ-Swap
+
+acc. acc. acc. leak $\downarrow$
+
+Qwen3.5-4B
+
+Uncompressed passage .766 .920 .629 .168
+
+No passage .229 .173 .001 .268
+
+ICAE-like .641 .770 .408 .143
+
++ refinement .666 † .815 † .500 † .134
+
+Recon-Comp .562 .652 .257 .176
+
++ refinement .580 .691 † .314 † .159
+
+PISCO-like .664 .771 .433 .165
+
++ refinement .688 .796 † .507 † .146
+
+Llama-3.2-3B-Instruct
+
+Uncompressed passage .750 .894 .596 .228
+
+No passage .380 .193 .000 .501
+
+ICAE-like .640 .764 .190 .281
+
++ refinement .684 † .831 † .422 † .232
+
+Recon-Comp .583 .675 .106 .300
+
++ refinement .621 † .769 † .201 † .287
+
+PISCO-like .658 .787 .206 .275
+
++ refinement .697 † .847 † .421 † .206
+
+Table 12: Our models on standard benchmarks (gold passage alone, top 1; decontaminated subsets; App. A.5 ).
+NQ-Swap: question on the substituted passage; leak : the original answer is predicted. Refinement $K{=}10$ ; † : McNemar $p<.005$ .
+
+Wiki Needs-passage Swap-Sub Swap-Org Web QA
+
+acc. F1 acc. acc. leak $\downarrow$ acc. acc.
+
+Qwen3.5-4B
+
+Uncompressed passage .872 .712 .824 .671 .153 .926 .915
+
+No passage (closed-book) .341 – .000 .004 .318 .318 .098
+
+Reconstruction ckpt, no QA training .412 .226 .310 .164 .070 .373 .169
+
++ refinement .439 .243 .355 † .269 † .068 .405 † .192
+
+ICAE-like .755 .676 .660 .387 .151 .811 .499
+
++ refinement .778 † .683 .692 † .515 † .134 .835 † .571 †
+
+Recon-Comp .687 .622 .566 .210 .196 .706 .432
+
++ refinement .715 † .635 .607 † .287 † .183 .735 † .494 †
+
++ retrain on refined .720 .642 .615 .331 – – –
+
+PISCO-like .761 .681 .659 .370 .185 .823 .573
+
++ refinement .785 † .689 .695 † .442 † .162 .856 † .617 †
+
+Llama-3.2-3B-Instruct
+
+Uncompressed passage .860 .364 .814 .649 .202 .898 .867
+
+No passage (closed-book) .391 – .000 .000 .420 .426 .069
+
+Reconstruction ckpt, no QA training .390 .090 .305 .092 .064 .330 .092
+
++ refinement .434 † .094 .379 † .282 † .027 .358 .178 †
+
+ICAE-like .712 .301 .578 .209 .242 .785 .428
+
++ refinement .768 † .314 .668 † .424 † .193 .834 † .549 †
+
+Recon-Comp .643 .288 .479 .079 .332 .706 .355
+
++ refinement .697 † .308 .560 † .174 † .300 .778 † .438 †
+
+PISCO-like .726 .311 .599 .212 .265 .815 .461
+
++ refinement .755 † .316 .642 † .440 † .189 .831 .582 †
+
+Table 13: QA on Wiki (1,000 questions), its Needs-passage subset (the questions the backbone
+misses closed-book: 659 for Qwen, 609 for Llama), and the counterfactual Swap-Sub with the original passages of the same items ( Swap-Org ; 1,000 each), and Web QA on held-out web passages (1,000). Every column reads the gold passage alone (top 1). Leak : the
+prediction contains the original, replaced answer. All compressed rows store 8 vectors per passage.
+Llama’s distillation targets (its own uncompressed answers) are full sentences, so its F1 is low throughout; match
+is comparable across backbones.
+Bold: better than the same model without refinement; † : McNemar $p<.005$ .
+
+On Fresh every regime and the reconstruction-only checkpoint gain on both backbones
+(Table 14 ).
+
+compressed + refinement $+/-$
+
+acc. acc. questions
+
+Qwen3.5-4B raw .894 Recon only .189 .235 † 58/16
+
+ICAE-like .478 .575 † 106/17
+
+Recon-Comp .427 .510 † 102/26
+
+PISCO-like .539 .604 † 75/16
+
+Llama-3.2-3B raw .906 Recon only .116 .245 † 137/19
+
+ICAE-like .392 .544 † 179/40
+
+Recon-Comp .318 .457 † 159/32
+
+PISCO-like .385 .540 † 180/38
+
+PISCO (raw .872) .588 .648 † 71/16
+
+xRAG (raw .821) .152 .302 † 156/19
+
+Table 14: Fresh : 914 questions on 2026 events, gold passage alone (top 1). Ours: match, $K{=}10$ ; PISCO lr $3\cdot 10^{-2}$ , $K{=}10$ and xRAG
+lr 3, $K{=}20$ (BERGEN metric). Closed-book: Qwen .000, Llama .001, Mistral (PISCO/xRAG) .031/.033. $+/-$ : questions refinement fixes / breaks. † : McNemar $p<10^{-6}$ .
+
+C.2 Seeds
+
+Table 15 retrains the three Qwen regimes from the same reconstruction checkpoint with two more seeds
+(initialization and data order; same 44,800 questions and distillation targets) and refines each ( $K{=}10$ ,
+lr $10^{-2}$ , original generator). The gain on new data is positive for every regime, set and seed (smallest single
+gain: 4.4 points, PISCO-like on Web QA ); on Wiki it is 1.1–3.4 points.
+
+acc., 3 seeds compressed + ref. gain (points)
+
+Recon-Comp Wiki .689 $\pm$ .008 .723 $\pm$ .016 3.4 $\pm$ 0.8
+
+Swap-Sub .214 $\pm$ .004 .296 $\pm$ .009 8.2 $\pm$ 0.5
+
+Fresh .439 $\pm$ .011 .522 $\pm$ .010 8.2 $\pm$ 0.2
+
+Web QA .426 $\pm$ .006 .498 $\pm$ .006 7.2 $\pm$ 1.2
+
+ICAE-like Wiki .744 $\pm$ .011 .773 $\pm$ .007 2.9 $\pm$ 1.1
+
+Swap-Sub .391 $\pm$ .019 .507 $\pm$ .009 11.6 $\pm$ 1.7
+
+Fresh .491 $\pm$ .013 .585 $\pm$ .015 9.4 $\pm$ 0.7
+
+Web QA .520 $\pm$ .022 .584 $\pm$ .013 6.4 $\pm$ 1.0
+
+PISCO-like Wiki .773 $\pm$ .014 .784 $\pm$ .006 1.1 $\pm$ 1.2
+
+Swap-Sub .386 $\pm$ .016 .467 $\pm$ .026 8.2 $\pm$ 1.1
+
+Fresh .554 $\pm$ .013 .625 $\pm$ .024 7.2 $\pm$ 1.3
+
+Web QA .575 $\pm$ .007 .624 $\pm$ .006 4.9 $\pm$ 0.7
+
+Table 15: QA accuracy over three training seeds (mean $\pm$ standard deviation; Qwen3.5-4B, 8 vectors, refinement $K{=}10$ ). Gold passage alone (top 1).
+
+C.3 Refinement needs no retraining
+
+Refinement is applied to models trained as usual. Could training itself be adapted to it, or replace it?
+Figure 6 collects the variants we tried. In domain ( Wiki ), none is significantly better
+than training for QA and refining afterwards, which is also the cheapest (the best, Recon-Comp with
+reconstruction plus refinement, .728 vs. .715, $p=.12$ ). Out of domain, on Swap-Sub , which no model saw in
+training, one variant adds to refinement (below), and every variant still gains 7–11 points from refinement
+itself.
+
+Adapting the compressor instead.
+
+The natural alternative to refining each passage is to adapt the
+compressor itself to the new content with the same unlabeled reconstruction loss, and then compress as usual. We
+continue the Recon-Comp compressor’s reconstruction training from the same checkpoint refinement starts from,
+with the original generator, either on 20,100 FineFineWeb passages (in domain for Web QA , documents
+disjoint from its test passages; one epoch) or transductively on the 1,000 test passages themselves (ten epochs,
+i.e. as many passes over each passage as $K{=}10$ ), and the Recon-Comp reader reads the new vectors. On Web QA , in-domain adaptation gains less than refinement (.467 vs. .494, $p=.05$ ) and transductive
+adaptation matches it (.494, $+89/{-}89$ ), but costs 2.9 points on Wiki (.687 $\to$ .658, $p=.01$ ):
+the compressor is shared, so adapting it to one corpus moves it on others, while refinement changes only the
+passage at hand. On Swap-Sub , transductive adaptation is better than $K{=}10$ refinement (.329 vs. .287, $p=3\cdot 10^{-4}$ ) and below $K{=}50$ (.356, $p=.03$ ). The two are complementary: refining the adapted
+compressor’s vectors adds 3.8–4.3 points ( Web QA .532, Swap-Sub .372; $p<10^{-4}$ ), about as much as
+refining the original vectors for $K{=}50$ at a similar total cost (.563 and .356). Adaptation needs the new corpus up front and a training run per
+update; refinement processes each passage as it arrives, and can follow such an adaptation.
+
+Training on refined vectors.
+
+Would a generator trained on refined vectors read them better? We retrain
+the Recon-Comp generator from the same reconstruction checkpoint, with the same 44,800 questions and schedule, on
+refined instead of original training vectors. It is no better on Wiki (.720 vs. .715, +29/ $-$ 24, $p=.58$ )
+or on val (.700 vs. .704). The same holds when training on gold answers instead of distillation targets (.674
+vs. .663, $p=.15$ ) and for PISCO-like: continuing its generator for 140 steps on refined vectors gives .781, against
+.779 for the same continuation on original vectors followed by refinement ( $p=.86$ ), and .785 for plain
+refinement. On Swap-Sub , where the passage contradicts memory, the Recon-Comp generator trained on
+refined vectors is better: .331 against .287 ( $+68/{-}24$ , $p=5\cdot 10^{-6}$ ). A generator trained on less
+distorted vectors may learn to rely more on the entities they carry. The effect is not general, however: it
+does not appear with gold-answer training (.309 vs. .303, $p=.60$ ) or for PISCO-like (.456 vs. .449, $p=.40$ ).
+Retraining on refined vectors is thus an option for conflict-heavy settings, not a requirement.
+
+Training with reconstruction.
+
+A QA-trained reader loses reconstruction (rewrite F1 .252 for
+Recon-Comp). Training each regime with an auxiliary reconstruction loss (weight 1, same data and schedule) keeps
+it (F1 .874–.938) but does not improve QA: $+0.9$ (Recon-Comp, $p=.30$ ), $-1.1$ (PISCO-like, $p=.40$ ) and $-4.6$ points (ICAE-like, $p<.001$ , where the compressor alone must serve both losses); on Swap-Sub $+1.1$ , $-1.6$ and $-6.1$ . Refinement through the original generator still improves these readers by 2.5–3.2 points on Wiki (Recon-Comp .696 $\rightarrow$ .728, ICAE-like .709 $\rightarrow$ .734, PISCO-like .750 $\rightarrow$ .776) and 7.0–10.8 on Swap-Sub , and refining through such a reader itself is no better (.715, .766; Swap-Sub .297, .413), nor is a gentler refinement through it (.704 with $K{=}3$ , .702 with lr $3\cdot 10^{-3}$ ). Keeping reconstruction inside the model does not substitute for using it at compression time.
+
+Figure 6: Training variants with and without refinement ( $K{=}10$ , original generator; Recon: Recon-Comp, PISCO: PISCO-like, ICAE:
+ICAE-like). Open: as trained; filled: after refinement; diamonds: generator trained on refined vectors and
+evaluated on refined vectors. +140 steps : the PISCO-like model’s generator trained further on original or refined vectors.
+In domain ( Wiki ) no variant is significantly better than refining the normally trained model (first row
+of each group); on Swap-Sub , Recon-Comp trained on refined vectors is better (.331 vs. .287).
+
+Why retraining is not needed in domain.
+
+Refinement moves the vectors little and in no common direction
+(Figure 8 ): the refined vectors stay inside the region the generator was trained on, and there is no
+systematic shift a retrained generator could learn to exploit; the gain is per-passage content.
+What retraining can change is how much the generator relies on the vectors, which matters where they contradict
+memory ( Swap-Sub ).
+
+C.4 The branch experiment
+
+End points of the branch experiment.
+
+Table 16 gives the end points of
+Figure 3 (§ 4.2 ).
+
+last 475 steps target + ref. Wiki Fresh
+
+acc. acc. acc. acc.
+
+Swap-Sub (start, step 1050) .471 .546 .776 –
+
+more Wiki .488 .557 .806 .611
+
+new kind + Wiki .575 .621 .802 .609
+
+Web QA (start, step 1050) .588 .632 .776 –
+
+more Wiki .633 .677 .806 .611
+
+new kind + Wiki .749 .786 .805 .679
+
+Table 16: The end points of Figure 3 (PISCO-like, Qwen3.5-4B, acc.; raw passage: Swap-Sub .671, Web QA .915, Wiki .872). + ref. : the same model refined ( $K{=}10$ ) on the target set. Gold passage alone (top 1).
+
+Labels and refinement.
+
+Refining after about 1k new questions matches training on 10k ( Swap-Sub .570 vs. .572) and beats training on 5k ( Web QA .683 vs. .659), and refining after 10k beats training on all of them ( Web QA .763 vs. .749, Swap-Sub .633 vs. .575). Refinement’s share of the remaining gap grows along the new-kind branches ( Swap-Sub 37% $\to$ 48%, Web QA 13% $\to$ 22%).
+
+Appendix D Refinement
+
+D.1 Reconstruction gives a direction, not a target
+
+Refinement does not help by restoring reconstruction as such. Training with an auxiliary reconstruction loss keeps
+reconstruction (F1 .874–.938 instead of .06–.25) without better QA (Figure 6 ); optimizing the
+vectors from random initialization until the generator copies the passage leaves them unreadable for QA (.220 on Wiki , .010 on Swap-Sub ; Table 19 ); and moving each vector by the same amount in a
+random direction, or refining it towards another passage, leaves QA unchanged (Table 20 ). The moves
+that help are small and specific to each passage, 3.7% of the vectors’ norm and orthogonal across passages
+(Figure 8 ). What matters is where the reconstruction gradient points from the compressor’s output.
+
+D.2 What refinement restores
+
+Distortion becomes readout.
+
+After refinement the original generator reconstructs the passage almost
+perfectly from the vectors of the reconstruction-trained compressor (token F1 .906 $\to$ .999, entity recall
+.847 $\to$ .998, answer kept 83.4% $\to$ 100%). We label each QA error of the Recon-Comp reader, which reads
+exactly these vectors, as distortion (the answer is not in the rewrite from the same vectors), readout (it is, but the answer is wrong) or hard (wrong with the raw passage too;
+Figure 7 ). Refinement removes the distortion class: of its 65 questions, 14 become correct and 51
+become readout errors. What limits QA after refinement is how the reader reads soft vectors, not what they store.
+
+What refinement breaks.
+
+Refinement also turns some correct answers wrong (Recon-Comp on Wiki : $+39/{-}11$ ). These are not losses of information: in 10 of the 11 the answer is still in the rewrite from the refined
+vectors (the 11th is wrong with the raw passage too), and the wrong answers are typically another entity of the same
+type (Columbia $\to$ Snake River, 1856 $\to$ 1864). Their number is below what a perturbation of the same size without
+the passage’s content flips (the reconstruction loss on non-entity or on random tokens only: $+27/{-}20$ and $+28/{-}23$ ), so
+they are questions near the reader’s decision boundary rather than damage done by refinement. Nor can they be avoided
+by refining only the passages whose reconstruction is lossy: gating refinement on the start’s rewrite (entity
+recall $<1$ , token F1 $<.95$ or $<.98$ ) gives .705–.716 on Wiki and .272–.282 on Swap-Sub (full refinement .715 and .287), and even an oracle that refines only passages whose answer is lost gives .703 and
+.256, because only 14 of the 39 questions refinement fixes on Wiki were distortion errors; 18 already had their
+answer in the vectors (readout) and 7 were wrong even with the raw passage.
+Refinement improves readout, not only storage (§ 5.1 ).
+
+Figure 7: QA errors of Recon-Comp on Wiki . Distortion : the answer is lost in the rewrite from the
+same vectors; readout : it survives but the answer is wrong; hard : wrong with the uncompressed
+passage too. Refinement removes distortion; readout errors remain.
+
+D.3 How refinement moves the vectors
+
+Refinement moves the vectors by 3.7% of their norm (cosine .999 with the start), an order of magnitude less than
+the distance to the nearest other passage’s vector in the same slot (median 46%; Figure 8 ). The shift
+is specific to each passage: a common offset accounts for 1–2% of its energy, shifts of different passages are
+orthogonal (mean cosine .01), and a ridge regression from the start does not predict them (held-out $R^{2}<0$ in every slot). The
+refined vectors therefore stay where the reader was trained to read, and there is no systematic shift a retrained
+reader could exploit; indeed, retraining the reader on refined vectors does not help on familiar data
+(App. C ). Whether the direction matters is tested in § 5 .
+
+Figure 8: How refinement moves the vectors (466 distinct val passages, 8 slots each). Left: the shift is an order of
+magnitude smaller than the distance to the nearest other passage’s vector in the same slot (the few near-zero
+neighbours are passages that share their opening, cf. § B.3 ). Right: shifts of different passages
+are orthogonal (mean cosine .01), unlike the vectors themselves (.85).
+
+D.4 What no route fixes, and what each breaks
+
+Of the Swap-Sub questions the 45k model gets wrong,
+294 are fixed by none of more Wiki training, training on 20k counterfactual passages and refinement. These are mostly
+not compression errors: the same generator gets 72% of them wrong with the raw passage, and gives the memorized
+answer for 41% ( Web QA : 31% wrong with the raw passage). Among correct answers, more Wiki training breaks
+63 ( Swap-Sub ) and 67 ( Web QA ), training on the new kind 36 and 53, refinement 13 and 22.
+Refinement’s breaks are not losses of information: on Wiki , the answer is still in the rewrite from the
+refined vectors in 10 of 11 cases, and the wrong answers are another entity of the same type, questions near the
+reader’s decision boundary (§ 5.2 ). How surprising the answer is does not separate the routes
+consistently: questions only refinement fixes have less surprising answers than those only training fixes on Swap-Sub (2.4 vs. 6.6 nats) but more surprising ones on Web QA (4.3 vs. 2.6).
+
+D.5 Per-question details
+
+We track the set $R(t)$ of questions refinement fixes at checkpoint $t$ (wrong when compressed, right when refined)
+along the training runs of § 4 (Table 17 ).
+
+start end of training next ckpt.
+
+Training run, test set $|R|$ $R(\text{start})$ now right $|R|$ (new) lift
+
+Wiki 9k $\to$ 195k, Wiki 51 80% 20 (85%) 2.6
+
+Wiki 9k $\to$ 195k, Swap-Sub 121 63% 81 (79%) 3.1
+
+Wiki 9k $\to$ 195k, Web QA 83 69% 59 (92%) 2.5
+
+new-kind branch, Swap-Sub 86 52% 60 (75%) 3.3
+
+new-kind branch, Web QA 51 75% 39 (90%) 2.4
+
+Table 17: Training later fixes the questions refinement fixes; refinement then fixes others (PISCO-like, Qwen3.5-4B). $R$ : questions
+refinement ( $K{=}10$ ) fixes at a checkpoint; $R$ (start) now right : share of the start’s $R$ that the trained
+model answers without refinement; (new) : share of the end’s $R$ that was not in the start’s $R$ ; lift : among questions wrong at a checkpoint, the rate at which the next checkpoint answers those in $R$ ,
+divided by the rate for the others (pooled over the six pairs of consecutive checkpoints). Training
+runs as in § 4 (Wiki: the long Wiki-only run; new-kind branch: from step 1050 to its end, Figure 3 ). Gold passage alone (top 1).
+
+The decision boundary.
+
+Before refinement, the reader already gives their
+gold answer an intermediate probability (45k model, median log-probability of the gold answer: Wiki $-1.21$ ,
+between $-0.16$ for questions it answers and $-2.26$ for those that stay wrong; Swap-Sub $-0.73$ , between $-0.15$ and $-2.38$ ; Web QA $-0.71$ , between $-0.20$ and $-1.81$ ). On Swap-Sub the gold answer starts with the reader’s top-ranked token for 47% of
+them (80% and 19%), and the reader prefers it to the memorized answer for 84% (97% and 46%). Training also
+answers them unsteadily: along the new-kind branches, the questions refinement fixes at the end switch between right
+and wrong 1.8 times on average over the checkpoints, twice as often as other questions (0.8–0.9), and 78–85% of
+them were answered at some earlier checkpoint.
+
+What refinement changes in the reader.
+
+We score each reader, teacher-forced, on the gold answer with
+the vectors before and after refinement ( $K{=}10$ ), and group the questions by their state before refinement, so that
+the grouping does not select on the outcome (medians of the paired change; exact sign tests). The entropy of the
+first answer token changes by at most .03 nats in every group, set and reader. The log-probability of the gold
+answer barely moves on questions already right ( $+0.00$ to $+0.03$ ) and rises on those wrong: for PISCO-like by $+0.10$ ( Wiki ), $+0.38$ ( Swap-Sub ), $+0.20$ ( Web QA ) and $+0.19$ ( Fresh ), 69–87%
+of the questions, all $p<10^{-5}$ . On Swap-Sub the margin of the substitute over the memorized answer grows
+with it ( $+0.44$ ). For Recon-Comp, whose start vectors the original generator can rewrite, the wrong questions split as
+in Figure 7 : the gain is largest where the answer was lost in the rewrite ( Wiki $+0.14$ , Swap-Sub $+0.74$ , Web QA $+0.30$ , Fresh $+0.23$ ) and smaller, though significant, where it
+was kept and the answer was still wrong ( $+0.03$ , $+0.17$ , $+0.11$ , $+0.08$ ; $p\leq.04$ ). Refinement thus mostly
+restores the evidence and partly helps the reader use it. Whether a question flips depends on where it starts: among
+the questions wrong before refinement, split into quarters by the gold answer’s log-probability, the closest quarter
+is fixed 20–35% of the time across sets and readers and the farthest 3–14%.
+
+Reconstruction and reader, per question.
+
+With the same vectors we score, under the original
+generator, the passage’s reconstruction loss and the mean log-probability of the answer’s tokens inside the passage.
+Refinement halves the loss (PISCO-like: 1.19–1.61 $\to$ 0.52–0.85 nats per token) and raises the answer’s tokens
+most on Swap-Sub ( $-0.73\to-0.10$ ). Across questions, the rise of the answer’s tokens correlates with the
+reader’s rise on the gold answer (Spearman: Recon-Comp .33 / .70 / .58 / .58 on Wiki / Swap-Sub / Web QA / Fresh , PISCO-like .29 / .64 / .54 / .57; partial on the reader’s start log-probability
+.27–.66; all $p<10^{-10}$ ), and on Swap-Sub the generator’s margin of the substitute over the memorized
+answer with the reader’s (.65 and .49). The drop of the reconstruction loss barely does (.05–.13; partial $-.03$ –.10). The rise of the answer’s tokens predicts how much the reader’s evidence grows, not whether the question
+flips: for PISCO-like, questions in the top third of that rise are fixed no more often than the others, since whether
+a question flips also depends on how far it starts from the boundary.
+
+Fixed next by training.
+
+Among the questions a checkpoint gets wrong, those
+in $R(t)$ are 2.4–3.3 times as likely as the others to be answered, without refinement, by the next checkpoint, in
+each run and test set (Table 17 ; 1.6–7.3 times for single pairs of checkpoints, above 1 in all 30). When
+training later reaches the accuracy refinement had at $t$ , the questions it has fixed by then include 46–79% of $R(t)$ , against 24–42% for wrong questions at random. Refinement thus obtains early part of what further training
+would obtain, which is consistent with a little labeled data and refinement matching much more labeled data without
+it (§ 4.3 ). The match is partial: a third to half of $R(t)$ is not among those questions, and in 10 of
+the 30 cases training never reaches the refined accuracy within our data.
+
+Catching up.
+
+Training eventually answers most of the
+questions refinement fixed at the start: after the long Wiki run, 80% of $R(\text{9k})$ on Wiki and
+63–69% on the new data, and 52–75% of the start’s $R$ after the new-kind branches of § 4.2 .
+Yet refinement does not run out of work, because at every later checkpoint it fixes mostly new questions: only
+6–30% of $R(t)$ was already in $R$ at the start, and between consecutive checkpoints of the Wiki run only 13–35%
+of $R(t)$ repeats, except between the last two, where the model barely changes and half of it does (50–65%).
+Which questions refinement fixes moves with the reader.
+
+How many questions refinement fixes.
+
+The size of $R(t)$ is what differs
+between familiar and new data. On Wiki , $R(t)$ shrinks from 51 to 20 questions as training closes the gap. On the new data
+it shrinks only while the reader is still learning to read compressed passages ( Swap-Sub 121 $\to$ 85 over
+the first 45k questions) and then stays: 81–92 Swap-Sub and 51–66 Web QA questions at every later
+checkpoint of the Wiki run, and 60 Swap-Sub and 39 Web QA questions at the end of the new-kind branches.
+
+D.6 Answer types
+
+Table 18 splits each test set by the type of its gold answer: a named entity or a number or date if
+the answer matches, as a whole normalized string, a spaCy ( en_core_web_sm ) entity of its passage or of the
+answer itself, and other (common noun phrases, descriptions) otherwise. Substituted answers are entities by
+construction; on the other sets 24–44% of the answers are not, and refinement gains on them about as much as on
+entities.
+
+named entity number / date other
+
+acc., compressed $\to$ refined
+
+Wiki .841 $\to$ .857 .734 $\to$ .760 .620 $\to$ .659
+
+Swap-Sub .415 $\to$ .487 .250 $\to$ .324 –
+
+Fresh .661 $\to$ .729 .469 $\to$ .512 .438 $\to$ .530
+
+Web QA .690 $\to$ .726 .586 $\to$ .626 .473 $\to$ .525
+
+share of the test set
+
+Wiki 56% 15% 29%
+
+Swap-Sub 73% 27% 0%
+
+Fresh 40% 36% 24%
+
+Web QA 36% 20% 44%
+
+Table 18: QA accuracy by answer type, and the share of each type (PISCO-like, Qwen3.5-4B, 8 vectors, $K{=}10$ ). Gold passage alone (top 1).
+
+D.7 Gradient alignment
+
+Protocol.
+
+For each test question of the PISCO-like Qwen model (1,000 per set), at the compressor’s output $z_{0}$ (8 vectors, flattened): $g_{\text{QA}}$ is the gradient of the reader’s (decoder adapter on) mean log-probability
+of the gold answer’s tokens, teacher-forced, with the alias found in the passage; the reconstruction gradient is that of
+minus the original generator’s (adapters off) summed token loss of the passage, split into the tokens overlapping an
+occurrence of the answer, the other entity tokens (spaCy entities and digit strings) and all other tokens, so that the
+three parts add up to the full gradient. The measured gain is the change of the reader’s gold log-probability between
+the unrefined and the $K{=}10$ refined vectors (the same as in § 5.2 ).
+
+By outcome.
+
+The answer tokens’ alignment is highest on the questions refinement fixes (median cosine .47 /
+.52 / .33 on Swap-Sub / Web QA / Wiki ), lower on those already right (.30 / .27 / .10) and
+lowest on the few it breaks (.17 / .20 / .09); the projection of the shift on $g_{\text{QA}}$ is negative only on the
+broken ones. Per question, the answer’s share of the reconstruction gradient correlates with the gain (Spearman .48 /
+.53 / .21), the shift’s size does not (.06 / .05 / .00).
+
+Subspaces.
+
+We estimate, per vector slot, the principal directions of the PISCO-like compressor’s outputs on
+3,963 Wiki training passages; the top 256 (of 2,560) carry 86% of the passage-to-passage variance. Projecting the
+shift after every refinement step onto them keeps .392 / .586 / .772 on Swap-Sub / Web QA / Wiki (30–46% of the gain of full refinement, .442 / .617 / .785, from .370 / .573 / .761); onto a random
+256-dimensional subspace .382 / .575 / .765 (5–17%); onto the complement of the top 256 .429 / .606 / .782
+(75–88%). Per direction, the compressor’s own subspace is the most useful: the reconstruction gradient’s correction is
+largest along the directions the compressor already uses, even though the shift cannot be predicted from its output
+(App. D.3 ).
+
+D.8 Reconstruction ability: further evidence
+
+The main text tests whether refinement helps because it restores reconstruction ability by training readers that
+keep it (§ 5 ). This appendix gives the remaining evidence in full.
+
+QA keeps rising after reconstruction is perfect.
+
+Recon-Comp’s vectors are the reconstruction-trained
+ones, so their reconstruction ability is intact from the start (F1 .78 on Web QA passages, .906 on Wiki ). Refinement makes it perfect within a few steps: F1 .988 at $K{=}10$ , 1.00 from $K{=}50$ (Figure 9 , bottom). QA does not stop there: on Web QA it gains another 8.5 points between $K{=}10$ and $K{=}50$ , and on Swap-Sub it rises until $K{\approx}50$ , while the reconstruction loss is flat.
+On the full sets, $K{=}50$ beats $K{=}10$ in five of six regime–set pairs ( $p<.01$ ); the ICAE-like model then
+recovers 72% of its Swap-Sub gap (.387 $\to$ .592, raw .671) with a leak below the raw passage’s
+(.101 vs. .153).
+
+Readers that cannot reconstruct gain anyway.
+
+Conversely, the PISCO-like reader’s QA peaks at $K{=}10$ –20, when the original generator still rewrites its vectors poorly (F1 .27), and driving reconstruction to
+perfection ( $K{=}100$ , F1 1.00) brings nothing more (.595 $\to$ .570). PISCO gains 6–19 points with rewrites that
+stay at F1 .16–.36 after $K{=}50$ .
+
+Perfect reconstruction from random vectors is useless.
+
+Under the cramming protocol of Kuratov et al. (2025) , optimizing the vectors from random initialization until the generator copies the
+passage token by token succeeds for every passage, after about 100 steps (Table 19 ), so 8 vectors
+can hold the passage. But QA falls to .220 on Wiki ,
+.010 on Swap-Sub and .080 on Web QA ( $p<10^{-14}$ against the compressor start). From the
+compressor’s start the same exact copy takes 4–10 steps and QA stays at or above the unrefined level.
+
+Reconstruction ability is therefore neither necessary (PISCO, the PISCO-like reader) nor sufficient (auxiliary
+loss, cramming, Recon-Comp after saturation) for the gain.
+
+Steps QA acc.
+
+Start Stop mean s/psg Exact (rate) Wiki Swap Web
+
+compr. none 0 0 – .710 .230 .340
+
+compr. $K{=}10$ 10 0.45 – .765 .320 .430
+
+compr. exact copy 4–10 0.46 .94 .745 .250 .440
+
+random exact copy 101 5.5 .85 .220 .010 .080
+
+Table 19: Optimizing the 8 vectors of each passage directly (200 questions per set; reconstruction loss of the original
+generator, all weights frozen). “Exact copy”: the cramming protocol of Kuratov et al. (2025) , stopping at
+the first step where the generator copies the passage token by token (every passage reached it); random vectors
+are drawn at the scale of the token embeddings. Exact: share of passages reproduced exactly by greedy decoding,
+averaged over the three sets. QA: Recon-Comp reader. Steps and seconds per passage are averaged over the sets. Gold passage alone (top 1).
+
+Figure 9: QA accuracy along the refinement trajectory (each regime’s own start and reader, original generator, lr $10^{-2}$ ; 200 questions per test set) and, bottom, how well the original generator rewrites the Web QA passages from the same vectors (first 100). Reconstruction saturates for Recon-Comp by $K{=}10$ while its QA keeps
+rising to $K{\approx}40$ –50; the PISCO-like model’s QA peaks at $K{=}10$ , when its rewrites are still poor (F1 .27), and does
+not improve as reconstruction becomes perfect.
+
+Wiki acc., PISCO-like
+
+No refinement .761
+
+Random direction, same shift size .767
+
+Refinement towards another passage .762
+
+Refinement .785
+
+Table 20: Controls with the same amount of vector movement but no passage content. Refinement is better than both
+controls (McNemar $p\leq.013$ ); the controls do not differ from no refinement ( $p\geq.15$ ). Gold passage alone (top 1).
+
+Controls on Recon-Comp.
+
+The controls of Table 20 give the same picture on Recon-Comp on Wiki : no refinement .687, a random direction with the same shift size .685, refinement towards another passage .681, refinement .715.
+
+Ten random directions.
+
+Trying ten random directions per passage does not help either: choosing, for each
+passage, the move with the lowest reconstruction loss gives .765 / .364 / .561 on Wiki / Swap-Sub / Web QA , no better than the unrefined .761 / .370 / .573, and even an oracle that counts a question as answered
+if any of the ten moves answers it reaches only .788 / .397 / .598, against .785 / .442 / .617 for one refinement.
+Random moves barely change the reconstruction loss (1.34 on average, 1.33 for the best of ten, on Wiki ), while
+refinement halves it (0.71) and lowers it below all ten moves for every passage.
+
+The direction separates the passage from memory.
+
+What does the direction do once the passage can be copied?
+With the original generator and teacher forcing, we follow the log-probability of the answer inside the passage
+along the trajectory (Recon-Comp, 200 items). On Swap-Sub the substituted answer is near certain by $K{=}10$ (mean log-probability $-.626\to-.038$ ), but the same vectors keep pushing the original , memorized
+answer down in the original passage ( $-6.55\to-7.65$ at $K{=}10$ , $-8.59$ at $K{=}30$ , $-9.30$ at $K{=}100$ ): the
+margin between passage and memory grows from 5.97 to 9.30 long after the loss is flat, matching the QA curve. On Wiki , where passage and memory agree, it saturates by $K{=}10$ , as does QA. Together with
+§ 5.1 , where the answer’s tokens carry the useful part of the gradient, this says what the reconstruction loss is good for:
+its gradient points at the passage’s entities, especially those the generator’s prior contradicts, and keeps doing
+so after the passage can be copied.
+
+Written in the backbone’s input space.
+
+How can a reader use content that the original generator cannot
+read back? All readers are the backbone with a low-rank adapter. A PISCO-like reader trained with the auxiliary
+reconstruction loss can be asked directly: it rewrites the passage better from vectors refined through the original generator than from the unrefined ones (token F1 .933 $\to$ .972, answer kept 90.9% $\to$ 95.6%),
+although the original generator itself reaches only .838 on them. Refinement writes the missing details where any
+adapter of the backbone can use them; it does not pull the vectors back towards the reconstruction checkpoint (the
+shifts are orthogonal to the drift caused by QA training, mean cosine $-.06$ ). The same holds structurally for the
+published systems: PISCO’s reader is Mistral with a LoRA adapter and xRAG’s reader is the frozen Mistral itself,
+consistent with refinement through base Mistral helping both. Accordingly, which adapter refinement
+follows does not matter (original generator, the reader itself, another regime’s reader: .785 / .779 / .780 for the
+PISCO-like model), whereas where it starts does: refinement adds a few points to any start but does not close the
+gap between starts (App. D.9 ).
+
+D.9 The starting vectors matter, the refining generator does not
+
+Refinement has two ingredients: the vectors it starts from and the generator whose reconstruction loss it follows.
+Table 21 varies each while the reader stays fixed.
+
+Generator: the original one is never worse.
+
+With the start fixed to the reader’s own compressor
+output, refining through the original generator, through the reader itself, or through the reader of another regime gives the same QA (PISCO-like: .785 / .779 / .780, all pairs $p\geq.44$ ; each better than no refinement, $p\leq.013$ ;
+Recon-Comp: .715 / .705 / .716).
+The other regime’s generator (Recon-Comp’s decoder, trained on the reconstruction checkpoint’s vectors) cannot
+read the PISCO-like model’s vectors at all (rewrite F1 .07, .14 after refinement), so the generator need not read the vectors
+back to point at what is missing. Across all eight Swap comparisons between the original generator and
+the reader itself, none differs ( $p\geq.17$ ); on Wiki the original generator is ahead in all four
+comparisons, significantly in one ( $p=.035$ ), and refining the ICAE-like model’s vectors through Recon-Comp’s decoder
+is slightly worse on Swap-Sub (.494 vs. .515, $p=.017$ ). We use the original generator: it is never worse, and one set of
+refined vectors then serves every reader built on its compressor.
+
+Start: refinement adds to the start, it does not replace it.
+
+Changing the start is a different
+matter: the result follows the quality of the starting vectors, and refinement adds a few points on top of any
+start without closing the gap between starts. The PISCO-like reader on the reconstruction checkpoint’s vectors loses
+17 points (.587), and refining those vectors still helps (.608, $p=.005$ ) but stays far below its own vectors;
+the same holds on Swap-Sub (.124 $\rightarrow$ .158 against .370 $\rightarrow$ .442) and for ICAE-like
+(.412 $\rightarrow$ .439). Conversely, the Recon-Comp reader, given the PISCO-like model’s vectors that it was never trained on,
+answers better than from its own (.755, refined .766; Swap-Sub .323 $\rightarrow$ .398 against
+.210 $\rightarrow$ .287): the PISCO-like model’s compressor is the better start, and refinement improves it further. Nor can a
+correction be carried over: adding the step-1400 refinement shift to the PISCO-like model’s or the ICAE-like model’s own vectors gives
++1.0 point ( $p\geq.10$ ), about what a random shift of the same size gives. The shifts computed from different
+starts are nearly orthogonal (cosine .05–.06, against .22–.62 for different generators from the same start), so
+the correction is specific to the vectors it starts from.
+
+Wiki acc. Swap-Sub acc.
+
+Start Refined via Recon ICAE PISCO Recon ICAE PISCO
+
+own – .687 .755 .761 .210 .387 .370
+
+own orig. gen. .715 .778 .785 .287 .515 .442
+
+own reader itself .705 = .779 .292 = .447
+
+own other reader .716 .774 .780 .297 .494 .442
+
+other – .755 .412 .587 .323 .164 .124
+
+other orig. gen. .766 .439 .608 .398 .269 .158
+
+own ${+}$ shift – n/a .765 .771 n/a – –
+
+Table 21: QA accuracy of each regime’s reader (Recon: Recon-Comp, ICAE: ICAE-like, PISCO: PISCO-like), varying where refinement starts and
+which generator it follows. Own : the reader’s own compressor output. Other reader : the PISCO-like model’s reader for
+Recon, Recon’s decoder for ICAE and PISCO-like. Other start: the PISCO-like model’s vectors for Recon, the reconstruction checkpoint’s
+(i.e. Recon’s) vectors for ICAE and PISCO-like. Own ${+}$ shift : the step-1400 refinement shift added to the own
+vectors without recomputing it. ICAE’s reader is the original generator (=). Gold passage alone (top 1).
+
+Wiki acc. Swap-Sub acc.
+
+Start Refined via Recon ICAE PISCO Recon ICAE PISCO
+
+own – .643 .712 .726 .079 .209 .212
+
+own orig. gen. .697 .768 .755 .174 .424 .440
+
+own reader itself .698 = .742 .143 = .329
+
+own other reader .683 .736 .747 .148 .311 .351
+
+other – .691 .399 .579 .152 .089 .039
+
+other orig. gen. .732 .433 .600 .329 .289 .118
+
+Table 22: Table 21 on Llama-3.2-3B (QA accuracy), with the same roles: the other reader is the PISCO-like
+model’s for Recon and Recon’s for ICAE and PISCO-like; the other start is the PISCO-like model’s vectors for Recon and
+the step-1400 reconstruction vectors for ICAE and PISCO-like. Gold passage alone (top 1).
+
+On Llama (Table 22 ) the start matters as on Qwen. The ICAE-like and PISCO-like readers fall far
+below their own vectors when given the reconstruction checkpoint’s ( Wiki .399 and .579 against .712 and
+.726; Swap-Sub .089 and .039), and refining those vectors recovers little (.433, .600). The Recon-Comp reader
+again does better from the PISCO-like model’s vectors than from its own ( Wiki .732 against .697 refined, $p=.007$ ; Swap-Sub .329 against .174, $+210/{-}55$ ). Unlike on Qwen (within 2.1 points), the generator matters on Swap-Sub : refining through the reader itself or through another regime’s reader instead of the original
+generator costs 2.6–11.3 points there (all $p<.01$ ; ICAE-like .311 against .424, $+25/{-}138$ ), while on Wiki it changes little except for ICAE-like (.736 against .768, $p=.0005$ ).
+
+D.10 More vectors do not replace refinement
+
+Tripling the number of vectors removes most of the reconstruction loss (§ B.2 ). Does refinement
+still help when distortion is low? We train Recon-Comp from the 24-vector reconstruction checkpoint with the same
+QA data and schedule (Table 23 ). 24 vectors answer much better than 8 ( Wiki .745 vs. .687, Swap-Sub .305 vs. .210, Web QA .553 vs. .432), and refinement still adds 2.1 points on Wiki ( $+36/{-}15$ , $p=.005$ ), 6.8 on Web QA ( $+91/{-}23$ ) and 10.3 on Swap-Sub ( $+112/{-}9$ , $p<10^{-20}$ ), more than with 8 vectors. Lower distortion shrinks the gain only on familiar text;
+where the passage contradicts memory, the 24-vector compressor still loses the substituted entities
+(App. B : answer kept 84.5% vs. 96.1%), and refinement restores them. With $K{=}30$ , 8 refined vectors
+(.339) already exceed 24 unrefined ones (.305) on Swap-Sub .
+The same holds for the other two regimes and for 4 vectors (Table 23 ). Every one of the nine
+compressors gains from refinement on all three sets. On Wiki the gain stays small (1.8–3.5 points) whatever
+the number of vectors; on Swap-Sub it is 4.5–13.6 points and largest with 24 vectors for all three
+regimes (ICAE-like $+150/{-}17$ , PISCO-like $+144/{-}8$ ). More vectors and refinement add up rather than substitute.
+
+acc. Wiki Swap-Sub Web QA
+
+Vectors – + ref. – + ref. – + ref.
+
+Recon-Comp 4 (32 $\times$ ) .597 .632 † .096 .141 † .296 .341 †
+
+8 (16 $\times$ ) .687 .715 † .210 .287 † .432 .494 †
+
+24 (5.3 $\times$ ) .745 .766 † .305 .408 † .553 .621 †
+
+ICAE-like 4 .687 .717 † .298 .374 † .438 .469 †
+
+8 .755 .778 † .387 .515 † .499 .571 †
+
+24 .779 .802 ∗ .430 .563 † .606 .704 †
+
+PISCO-like 4 .706 .724 ∗ .307 .389 † .481 .511 †
+
+8 .761 .785 † .370 .442 † .573 .617 †
+
+24 .807 .825 ∗ .477 .613 † .653 .744 †
+
+Table 23: QA accuracy of the three regimes with different numbers of vectors per 128-token passage (each trained from the
+reconstruction checkpoint with that many vectors, same QA data and schedule; refinement $K{=}10$ ). McNemar † : $p<.005$ ; ∗ : $p<.05$ . Gold passage alone (top 1).
+
+D.11 Learning rate and number of steps
+
+Can a larger learning rate reach the gain of $K{=}50$ in fewer steps? For PISCO, on the 200 Web QA tuning
+questions, lr $3\cdot 10^{-2}$ reaches at $K{=}10$ (.590) about what lr $10^{-2}$ reaches at $K{=}30$ –50 (.605–.615);
+on the test sets $K{=}50$ at lr $10^{-2}$ still adds 1.5–4.6 points (Table 28 ). Table 24 sweeps lr and $K$ for our models on
+development data: at $K{=}10$ , lr $3\cdot 10^{-2}$ beats lr $10^{-2}$ on Swap for both designs (.440 vs. .385
+and .460 vs. .385) and on Web QA for the ICAE-like model (.565 vs. .530), while lr $10^{-1}$ overshoots
+beyond $K{=}5$ . Our main results use lr $10^{-2}$ and therefore understate what ten steps can do.
+
+Swap val (200), acc. Web QA tuning (200), acc.
+
+Model lr $K{=}5$ $K{=}10$ $K{=}20$ $K{=}5$ $K{=}10$ $K{=}20$
+
+ICAE-like $10^{-2}$ .335 .385 .435 .475 .530 .575
+
+$3\cdot 10^{-2}$ .400 .440 .470 .535 .565 .560
+
+$10^{-1}$ .410 .420 .405 .550 .515 .505
+
+PISCO-like $10^{-2}$ .380 .385 .445 .575 .595 .575
+
+$3\cdot 10^{-2}$ .425 .460 .480 .610 .575 .540
+
+$10^{-1}$ .455 .415 .390 .545 .535 .475
+
+Table 24: QA accuracy after refinement for each learning rate and number of steps (Qwen3.5-4B; development data only:
+200 Swap items of our validation split and the 200 Web QA tuning questions). Unrefined: ICAE-like
+.285 / .435, PISCO-like .350 / .550. The main results use lr $10^{-2}$ , $K{=}10$ . Gold passage alone (top 1).
+
+D.12 Cost and accuracy
+
+Refinement runs once per passage, when the passage is indexed and before any question about it arrives: one step
+costs 0.032 s per passage (PISCO-like, 8 vectors, batch 16, one L40S), so $K{=}10$ adds 0.32 s, about 20 times
+the compressor’s forward pass. Since it needs no labels and no query, it can run whenever the hardware is idle, for
+instance off-peak, as new passages arrive, and every later question about the passage reads the refined vectors. The
+refined vectors keep their number, so question time is unchanged: at batch 16 the reader answers in 0.54 s from
+five passages of 8 vectors against 1.18 s from the raw passages (2.2 times faster) and in 0.68 s against 3.63 s
+for twenty passages (5.3 times); at batch 1 decoding dominates and both take 0.4 s (Table 25 ). More vectors per passage also close part
+of the gap, but at answering time; refinement adds to them (24 vectors: .477 $\to$ .613 on Swap-Sub , raw
+.671). Training changes the compressor, so every passage in the index must be compressed again; refinement touches
+only the passages being added and needs no labels or training run.
+
+Table 25 times the PISCO-like reader (Qwen3.5-4B, LoRA merged, one L40S; mean of 5 runs) on 1, 5 or
+20 passages per question, either raw or as 4, 8 or 24 vectors each, answering with 16 new tokens. At batch 1 every
+input takes about 0.4 s, since decoding dominates; at batch 16 the raw passages grow with the number of passages
+(0.58 s for one, 3.63 s for twenty), while the vectors stay at 0.50–1.11 s. Compressing a passage costs
+0.016–0.019 s and one refinement step 0.031–0.035 s, once per passage. For reference, dividing this one-time cost by the time saved per passage read (the batch time saved divided by
+16 times the passages per question), a passage costs less in total than reading it raw after 2–5 retrievals with
+compression alone and 35–101 with $K{=}10$ refinement (Table 25 , bottom); since this cost is paid
+before any question arrives, it does not delay answering.
+
+top 1 top 5 top 20
+
+Reader input (s per batch) batch 1 batch 16 batch 1 batch 16 batch 1 batch 16
+
+raw passages 0.40 0.58 0.40 1.18 0.49 3.63
+
+4 vectors 0.41 0.50 0.41 0.52 0.41 0.59
+
+8 vectors 0.41 0.50 0.41 0.54 0.41 0.68
+
+24 vectors 0.41 0.52 0.41 0.62 0.41 1.11
+
+compress refine step break-even retrievals
+
+once per passage (s) (s) top 1 top 5 top 20
+
+4 vectors 0.016 0.031 3 / 68 2 / 40 2 / 35
+
+8 vectors 0.016 0.032 4 / 73 2 / 42 2 / 36
+
+24 vectors 0.019 0.035 5 / 101 3 / 52 2 / 47
+
+Table 25: Top: time to answer a batch (prefill and 16 new tokens) from raw passages or from 4, 8 or 24 vectors per
+passage. Bottom: one-time cost per passage, paid at indexing, and for reference the number of retrievals of a passage
+after which it also costs less in total than reading the passage raw (batch 16; compression alone / with $K{=}10$ refinement).
+
+Table 26 varies the learning rate and the number of steps for the PISCO-like models with 4, 8 and 24
+vectors on the test sets, without choosing a setting. Swap-Sub gains the most and keeps rising with more or larger steps (24 vectors: .477 without refinement, .613 at the main setting, .663 at $K{=}10$ and $3\cdot 10^{-2}$ ). On Web QA the models with 4 or 8 vectors level off after about 10 steps. On Wiki, long refinement at the larger rate gives back a little (8 vectors: .792 at $K{=}10$ , .771 at $K{=}50$ ). The main setting ( $K{=}10$ , $10^{-2}$ ) is thus not the best one: at $3\cdot 10^{-2}$ the same 10 steps add 5–8 more points on Swap-Sub and 1–4 on Web QA, and change Wiki by at most one point, so the gains reported in the main text are conservative.
+
+Vec. Set lr $K{=}0$ 5 10 30 50
+
+4 Swap-Sub $10^{-2}$ .307 .348 .389 .448 .469
+
+$3\cdot 10^{-2}$ .412 .465 .464 .473
+
+Web QA $10^{-2}$ .481 .498 .511 .529 .517
+
+$3\cdot 10^{-2}$ .527 .527 .510 .508
+
+Wiki $10^{-2}$ .706 .717 .724 .717 .708
+
+$3\cdot 10^{-2}$ .724 .716 .705 .698
+
+8 Swap-Sub $10^{-2}$ .370 .408 .442 .510 .537
+
+$3\cdot 10^{-2}$ .482 .522 .555 .556
+
+Web QA $10^{-2}$ .573 .600 .617 .631 .638
+
+$3\cdot 10^{-2}$ .625 .628 .625 .629
+
+Wiki $10^{-2}$ .761 .784 .785 .800 .783
+
+$3\cdot 10^{-2}$ .788 .792 .770 .771
+
+24 Swap-Sub $10^{-2}$ .477 .563 .613 .644 .644
+
+$3\cdot 10^{-2}$ .632 .663 .654 .660
+
+Web QA $10^{-2}$ .653 .716 .744 .777 .792
+
+$3\cdot 10^{-2}$ .761 .779 .785 .789
+
+Wiki $10^{-2}$ .807 .820 .825 .836 .835
+
+$3\cdot 10^{-2}$ .830 .835 .834 .830
+
+Table 26: QA accuracy of the PISCO-like models (Qwen3.5-4B, original generator) after $K$ refinement steps at two
+learning rates. Gold passage alone (top 1).
+
+Appendix E Published compressors
+
+Our models, trained on one passage, read PISCO’s top 5 on BERGEN NQ and HotpotQA without significant loss
+(Table 31 ): Qwen changes by at most 1.1 points (all $p>.06$ ), and Llama gains up to 10, most
+where its compressor falls below its own closed-book answers.
+
+PISCO, top 5 (acc.) raw closed compressed + ref.
+
+Web QA .844 .106 .513 .560 †
+
+self-contained (392) .849 .145 .564 .605 †
+
+Fresh .885 .033 .493 .566 †
+
+Table 27: PISCO in its own five-passage setting: the gold passage and four BM25 distractors that do not contain the
+answer, in random order (BERGEN metric, $K{=}50$ ). Self-contained : the Web QA questions a
+question-only judge rates as identifying their subject (App. A.2 ). xRAG’s top 1 is the gold passage
+(Table 1 ). † : McNemar $p<.05$ (Web QA all $+84/{-}37$ , $p=2\cdot 10^{-5}$ ; self-contained $+28/{-}12$ , $p=.017$ ; Fresh $+105/{-}39$ , $p=4\cdot 10^{-8}$ ).
+
+PISCO, top 1 (acc.) comp. $K{=}10$ $K{=}50$ 50 vs. 10
+
+NQ-Swap .346 .493 .539 +66/ $-$ 20
+
+Swap-Sub .363 .493 .539 +68/ $-$ 22
+
+Fresh .588 .648 .676 +46/ $-$ 20
+
+Web QA .601 .642 .657 +33/ $-$ 18
+
+Swap-Org .869 .870 .877 +32/ $-$ 26 ∗
+
+Table 28: PISCO on the gold passage alone (top 1), refined with lr $3\cdot 10^{-2}$ , $K{=}10$ (used throughout) or lr $10^{-2}$ , $K{=}50$ (BERGEN metric). 50 vs. 10 : questions $K{=}50$ answers and $K{=}10$ does not / the reverse ( $p<.005$ for the updates and Fresh ; Web QA $p=.05$ ); ∗ : $K{=}50$ against the compressed vectors. Ten steps are conservative:
+fifty add most on the knowledge updates.
+
+We ask whether refinement, unchanged, improves compressors we did not train, under the evaluation protocols
+they were published with. We use the released checkpoints of PISCO ( Louis et al. 2025a ) (Mistral-7B, 8
+vectors per passage, compressor and decoder adapted jointly), xRAG ( Cheng et al. 2024 ) (one token per document: the
+SFR-Embedding-Mistral embedding of the passage through a trained projector into a frozen Mistral-7B-Instruct). Both are evaluated in PISCO’s protocol, BERGEN ( Rau et al. 2024 ) (Table 30 ), with the released SPLADE-v3 + DeBERTa-v3 runs over KILT Wikipedia in 100-word passages;
+PISCO’s paper uses 128-token passages, for which no runs are released, so our reproduced numbers differ slightly.
+PISCO reads the top 5 passages with its own prompt (identical to BERGEN’s); xRAG reads the top 1 with BERGEN’s xRAG
+template and stop sequences (BERGEN loads xRAG in 4-bit; we use bf16). In Table 1 , NQ-Org is the 1,000 NQ-Swap questions
+with their original, unsubstituted gold passage, read by every model as one passage; refinement uses lr $3\cdot 10^{-2}$ , $K{=}10$ for PISCO with one passage and lr $10^{-2}$ , $K{=}50$ with five (top 5 and the BERGEN sets), lr 3, $K{=}20$ for xRAG, lr $10^{-2}$ , $K{=}20$ for ICAE (four
+passages) and lr $10^{-2}$ , $K{=}10$ for our models. We refine each passage’s stored
+representation with the reconstruction loss of the original, unadapted generator (base Mistral for PISCO, all
+adapters off; xRAG’s generator is frozen anyway, and we use its own paraphrase-pretraining format as the
+reconstruction prompt) and answer with the model’s own reader. Learning rate and $K$ are chosen on 200 Web QA questions: PISCO lr $3\cdot 10^{-2}$ , $K{=}10$ (lr $\in\{1,2,3,5,10\}\cdot 10^{-2}$ , $K\in\{5,10,20,30,50\}$ on 200
+questions: lr $3\cdot 10^{-2}$ reaches .590 at $K{=}10$ , close to the best .615 at lr $10^{-2}$ , $K{=}30$ , at a third of the
+cost; Table 28 ); xRAG lr 3, $K{=}20$ , the best of
+lr $\in\{1,3,10\}\times K\in\{10,20,50\}$ on 200 questions. The learning rate has to match the scale of the start:
+xRAG’s projected token has norm ${\approx}13{,}000$ , against 0.17 for Mistral’s token embeddings, so with lr $10^{-2}$ Adam moves it by 0.2% in 50 steps and refinement changes nothing (reconstruction loss 2.36 $\to$ 2.36 on 50 Web QA passages; 1.63 at lr 1). The 200 tuning questions are part of the 1,000 Web QA questions we report; on the other 800 the
+gains are the same (PISCO, gold passage: .613 $\to$ .650, $p=.0004$ ; five passages: .507 $\to$ .542; xRAG: .255 $\to$ .356; all $p<.006$ ). No other test set was used for any choice. We keep the published test sets as they are; App. A.5 reports the overlap of each with the model’s training data and the results on the clean subsets.
+
+Results on the published benchmarks.
+
+Under the published protocol neither model gains overall
+(Table 30 ). PISCO is within 3 points of its own generator reading the raw passages on all five sets
+(e.g. NQ .636 vs .660, TriviaQA .888 vs .889, PopQA .629 vs .655), leaving little to recover, and refinement leaves
+it unchanged (differences of 0.5–1.0 points, all $p>.2$ ). xRAG gains on PopQA (.343 $\to$ .385, $p=9\cdot 10^{-4}$ ),
+loses on TriviaQA (.791 $\to$ .748, $p=10^{-4}$ ) and is unchanged elsewhere. Both results hold on the subsets
+that do not overlap PISCO’s training data (App. A.5 ).
+
+Where refinement helps and where it costs.
+
+Table 29 splits xRAG’s questions by whether
+the retrieved passage contains the answer and, if it does, by whether the generator already answers correctly
+without it (closed-book). Refinement makes the compressed passage behave like the raw passage. On questions that need
+the passage (answer in the passage, closed-book wrong) it improves xRAG on every set, by up to 17.5 points on PopQA
+(.411 $\to$ .586) and 13.0 on Web QA . Where the passage does not contain the answer, the raw passage misleads
+the generator (NQ: .026, against .106 closed-book), and xRAG, close to closed-book there (.138), does not follow
+it: xRAG is trained to keep the generator’s own answer when the retrieved document is unreliable ( Cheng et al. 2024 ) , and the single token carries too little of the passage to override it. Refinement loses
+this fallback, as the raw passage does (.069). It also costs on questions the generator already knows (TriviaQA
+.960 $\to$ .921; the raw passage .935): with one token, refinement recovers the passage only partly (rewrite F1
+.40), enough to override the generator’s memory but not always with the right entity; a third of these errors
+name another entity of the passage. TriviaQA, where 58% of the questions are known closed-book and the answer is
+in the top passage for 86%, is the one set where this outweighs the gain. Refinement therefore pays where the
+answer has to come from the passage (long-tail, out-of-Wikipedia, counterfactual) and has limits where the passage
+is wrong or missing, or where the generator already knows the answer and the stored representation is too small
+to be recovered faithfully.
+
+Answer in the passage Answer not in the passage
+
+known closed-book not known closed-book
+
+acc. $n$ xRAG +ref. raw $n$ xRAG +ref. raw $n$ xRAG +ref. raw
+
+NQ 195 .887 .831 .877 427 .326 .370 ‡ .529 378 .138 .069 † .026
+
+TriviaQA 582 .960 .921 † .935 274 .635 .653 .763 144 .403 .229 † .188
+
+HotpotQA 129 .891 .845 .860 278 .284 .335 ‡ .601 593 .185 .160 ‡ .196
+
+ASQA 204 .843 .814 .858 431 .339 .399 † .564 313 .188 .112 † .058
+
+PopQA 148 .953 .872 † .946 418 .411 .586 † .866 434 .069 .025 † .012
+
+Web QA 116 .862 .862 .991 884 .165 .295 † .769 – – – –
+
+Table 29: xRAG with and without refinement (lr 3, $K{=}20$ ) and the same generator given the raw top-1 passage, split
+by whether the passage contains a gold answer (normalized string match) and, if so, whether the generator answers
+correctly with no passage. Same questions as Table 30 ; Web QA : gold passage, split by closed-book only.
+McNemar against xRAG: † $p<.005$ , ‡ $p<.05$ .
+
+Model (acc.) NQ TriviaQA HotpotQA ASQA PopQA Web QA
+
+PISCO (Mistral-7B) raw passages .660 .889 .518 .729 .655 .844
+
+reported .65 .90 .48 .72 .66 –
+
+reproduced .636 .888 .490 .719 .629 .513
+
++ refinement .631 .879 .480 .709 .623 .560 †
+
+closed-book .420 .739 .313 .485 .251 .106
+
+xRAG (Mistral-7B) raw passage .407 .780 .394 .460 .507 .795
+
+reported ∗ .32 .77 .27 .34 .33 –
+
+reproduced .364 .791 .304 .398 .343 .246
+
++ refinement .346 .748 † .297 .393 .385 † .361 †
+
+closed-book .235 .644 .240 .259 .201 .116
+
+Table 30: Published compressors in PISCO’s evaluation protocol (BERGEN; KILT dev sets, ASQA dev, PopQA test; 1,000
+sampled questions, all 948 for ASQA): SPLADE-v3 retrieval and DeBERTa-v3 reranking over KILT Wikipedia; PISCO reads
+the top 5, xRAG the top 1 (its own setting); metric: the normalized label is a substring of the normalized
+prediction. Reported : Table 2 of Louis et al. (2025a) (Mistral-7B uncompressed: .69 / .92 / .51 / .74 /
+.70); ∗ xRAG as evaluated there, not in its own paper. Reproduced : our run of the released checkpoint. Web QA : gold passage plus four BM25 distractors (top 1 = gold for xRAG). PISCO refined with $K{=}50$ , xRAG with lr 3, $K{=}20$ . Raw passage(s) : the same generator given the text; under retrieval noise
+it is not an upper bound (Table 29 ). † : McNemar $p<.005$ (TriviaQA xRAG: a loss).
+
+NQ HotpotQA
+
+top 5 (acc.) Qwen Llama Qwen Llama
+
+raw passages .582 .573 .452 .440
+
+closed-book .266 .415 .221 .223
+
+ICAE-like .397 .345 .292 .229
+
++ ref. .406 .445 † .297 .322 †
+
+PISCO-like .438 .419 .319 .337
+
++ ref. .441 .458 † .330 .335
+
+Table 31: Our models, trained on one passage, in PISCO’s setting: the same 1,000 KILT dev questions and released
+top-5 BERGEN passages as Table 30 , each cut to 128 tokens; the reader sees five compressed passages.
+Not comparable with PISCO, which is trained on five. † : McNemar $p<.005$ ; all other changes $p>.06$ .
+
+leak $\downarrow$ NQ-Swap Swap-Sub Update
+
+PISCO raw passage .225 .182 .019
+
+closed-book .364 .442 .147
+
+compressed .278 .324 .034
+
++ refinement .207 .217 .034
+
+xRAG raw passage .144 .149 .015
+
+closed-book .277 .398 .132
+
+compressed .416 .481 .158
+
++ refinement .176 .220 .068
+
+Ours (Qwen) raw passage .168 .153 .023
+
+closed-book .268 .318 .117
+
+ICAE-like .143 .151 .015
+
++ refinement .134 .134 .023
+
+PISCO-like .165 .185 .030
+
++ refinement .146 .162 .038
+
+Ours (Llama) raw passage .228 .202 .011
+
+closed-book .501 .420 .109
+
+ICAE-like .281 .242 .019
+
++ refinement .232 .193 .045
+
+PISCO-like .275 .265 .030
+
++ refinement .206 .189 .038
+
+Table 32: Rate at which the replaced answer ( Update : the previous holder) is predicted, for the systems and
+questions of Table 1 . Gold passage alone (top 1).
+
+Further checks.
+
+Training PISCO further on new-kind data gives the same picture as on our models
+(Figure 10 ): trained on substitutions and refined, PISCO matches its raw-passage reader on Swap-Sub and gives the memorized answer less often than it, a rate training alone does not lower. ICAE ( Ge et al. 2024 ) , given the gold passage among three distractors, also gains on every set of new information
+( A third compressor , below).
+
+Training PISCO further: details.
+
+Refinement needs only the released checkpoint, but the comparison of
+§ 4.2 can be repeated on PISCO itself: we train both of its adapters 475 more steps of 128 questions,
+with targets from Mistral-7B-Instruct reading the raw passage (PISCO’s own recipe), on new-kind questions mixed 1:1
+with PISCO’s own training questions, or, as a control, on PISCO’s questions only (Figure 10 ). The
+control alone raises PISCO on every set within 16 steps ( Swap-Sub .363 $\to$ .468, Web QA .601 $\to$ .675, NQ dev with the gold passage .694 $\to$ .728) and then stays: one passage per question and these targets
+suit our setting better than PISCO’s five retrieved passages. Against this control, new-kind data add 9 points on Swap-Sub (.553 vs. .465 at the end) and 6 on Web QA (.739 vs. .681), with NQ dev unchanged
+(.738 and .750 vs. .751). Refinement adds to every checkpoint of all three runs, by an amount that depends on the
+gap: 9–15 points on Swap-Sub (.655 at the end), but 0.5–2.3 on Web QA once PISCO is trained on
+web questions (.754 at the end; $p<.05$ at four of the six checkpoints). Trained on substitutions and refined, PISCO matches its raw-passage
+reader on Swap-Sub (.655 vs. .632, $p=.14$ ) and gives the memorized answer less often than it (.147 vs. .182, $p=.001$ ); training alone leaves this rate unchanged (.221 $\to$ .216). Training on the new kind removes most of what
+refinement recovers on the new domain, and leaves most of it on substituted entities.
+
+Figure 10: Training PISCO further (BERGEN metric, gold passage; refinement lr $3\cdot 10^{-2}$ , $K{=}10$ ). Both adapters of
+the released checkpoint (step 0) trained 475 steps of 128 questions on new-kind questions mixed 1:1 with PISCO’s own
+training questions (color; shaded and numbers: refinement’s gain) or on PISCO’s own questions only (gray; dashed:
+refined); targets from Mistral-7B-Instruct reading the raw passage. Dotted: the raw
+passage.
+
+A third compressor.
+
+ICAE ( Ge et al. 2024 ) (Mistral-7B, released fine-tuned checkpoint) compresses up to
+512 tokens into 128 slots, so we give it the gold passage among three distractors per question, which matches the
+others’ compression rate (lr $10^{-2}$ , $K{=}20$ , chosen on the 200 Web QA tuning questions; BERGEN metric).
+It behaves the same way: refinement adds 6.5–8.4 points on every set of new information (NQ-Swap .177 $\to$ .242, Swap-Sub .176 $\to$ .259, Fresh .415 $\to$ .499, Web QA .457 $\to$ .527; all $p<10^{-6}$ )
+and lowers the leak ( Swap-Sub .220 $\to$ .193). With three distractors in its 128 slots ICAE loses much
+even on the unchanged passages ( Swap-Org .631 against .899 raw), and refinement adds less there (+4.0, $p=.001$ ), as the gap predicts. A larger learning rate drives reconstruction up (rewrite F1 .99 at lr $10^{-1}$ ) and
+QA down (.355 on the tuning questions), as § 5 predicts.
+
+E.1 PISCO’s vectors after refinement
+
+The entity is restored in PISCO, too.
+
+From PISCO’s vectors base Mistral recovers almost nothing of the
+passage; after refinement the new answer appears in about a fifth of its rewrites (Table 33 ). On Swap-Sub , questions whose answer the rewrite gains are fixed twice as often as the others; on Fresh they are not, consistent with § 5 : the reader uses what refinement writes even where the original
+generator cannot read it back.
+
+Table 33 gives the rewrites of base Mistral from PISCO’s vectors before and after refinement, joined
+per question with PISCO’s QA outcome at $K{=}50$ (Table 28 ).
+
+PISCO Swap-Sub Fresh
+
+rewrite F1 (start $\to$ $K{=}50$ ) .087 $\to$ .255 .084 $\to$ .219
+
+answer in rewrite (rate) .011 $\to$ .241 .009 $\to$ .179
+
+original answer in rewrite (rate) .022 $\to$ .068 –
+
+fixed by refinement, if wrong at start and the rewrite
+
+gains the answer 50% (65/130) 25% (13/52)
+
+does not 25% (125/507) 27% (87/325)
+
+Table 33: What refinement restores in PISCO’s vectors: rewrites by base Mistral (adapters off) of the gold passage (top 1) from PISCO’s vectors before and after refinement ( $K{=}50$ ), joined per question with PISCO’s QA outcome at $K{=}50$ (Table 28 ).

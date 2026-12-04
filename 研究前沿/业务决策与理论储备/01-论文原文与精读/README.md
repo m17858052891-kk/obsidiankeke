@@ -23,4 +23,12 @@
 - [[研究前沿/业务决策与理论储备/01-论文原文与精读/ThriftyGreedy/精读|ThriftyGreedy｜到截止才合批时，装载效率的保证在哪些条件成立？]]
 - [[研究前沿/业务决策与理论储备/01-论文原文与精读/PreferenceConsistentPareto/精读|PreferenceConsistentPareto｜先按单调前沿删候选，会不会误删真正偏好的折中？]]
 - [[研究前沿/业务决策与理论储备/01-论文原文与精读/RegionalDispatchDFL/精读|RegionalDispatchDFL｜有区域容量约束时，训练软罚怎样搭配硬可行化？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/LyftNonExclusiveII/精读|LyftNonExclusiveII｜多发邀请后应立即定首个接受者，还是等一等再选？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/SurveyFormatsDeBell/精读|SurveyFormatsDeBell｜表单做成分支，就一定能让用户更快填完吗？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/OneRoundSignals/精读|OneRoundSignals｜一轮集中应答时，候选优先信号和无应答候补如何分配？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/ShapeDoseBands/精读|ShapeDoseBands｜连续剂量假设单调或弯曲时，怎样给整条收益曲线同时区间？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/ExpectileHTE/精读|ExpectileHTE｜两种策略均值接近，等待或净收入的尾部效果仍会不同吗？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/ExternalPolicyChoice/精读|ExternalPolicyChoice｜跨城部署时，哪些先验假设决定同一干预是否仍值得给？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/RepresentationWeightedSAA/精读|RepresentationWeightedSAA｜固定求解器后，预测模型表示能否选出更接近当前的历史情景？]]
+- [[研究前沿/业务决策与理论储备/01-论文原文与精读/PreferencePartialOrderMatching/精读|PreferencePartialOrderMatching｜双方偏好尚不确定时，询问哪些比较最可能改变匹配？]]
 <!-- 自动索引结束 -->

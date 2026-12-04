@@ -1,0 +1,1570 @@
+
+
+Personalized Query Suggestion via Reinforcement Learning with a Production Search Engine in the Loop
+
+Skip to main content
+
+Report GitHub Issue
+
+×
+
+Title:
+
+Content selection saved. Describe the issue below:
+
+Description:
+
+Submit without GitHub
+Submit in GitHub
+
+Why HTML?
+
+Report Issue
+
+Back to Abstract
+
+Download PDF
+
+Contents
+
+Reading mode
+
+Colour theme
+
+Abstract
+
+1 Introduction
+
+2 Related Work
+
+Query suggestion.
+
+Training signals for query suggestion.
+
+Learning query generation from search feedback.
+
+3 Method
+
+3.1 Task
+
+Input.
+
+Output.
+
+Targets.
+
+3.2 Production search environment
+
+3.3 Rewards
+
+3.4 Decoupled group advantages
+
+3.5 Policy update
+
+4 Experiment
+
+4.1 Dataset
+
+Splits and instances.
+
+4.2 Evaluation
+
+Search effectiveness.
+
+Query alignment.
+
+Popular and shuffled controls.
+
+5 Results
+
+5.1 Search effectiveness
+
+5.2 Query alignment
+
+5.3 Throughput and Latency
+
+6 Conclusion
+
+References
+
+A Appendix
+
+A.1 Prompts
+
+A.2 Implementation Details
+
+Policy.
+
+On-policy update.
+
+Inference.
+
+A.3 Qualitative Examples
+
+Example 1: concentrated history.
+
+Example 2: exploratory history.
+
+License: CC BY 4.0
+
+arXiv:2612.02013v1 [cs.IR] 01 Dec 2026
+
+Personalized Query Suggestion via Reinforcement Learning with a Production Search Engine in the Loop
+
+Nayoung Choi
+† † thanks: Work done during internship at Roblox.
+Affiliation:  Emory University
+
+Affiliation:  Atlanta, Georgia, USA
+
+Email:  nayoung.choi@emory.edu
+
+Xiaokai Wei
+
+Affiliation:  Roblox Corporation
+
+Affiliation:  San Mateo, California, USA
+
+Email:  xwei@roblox.com
+
+Shengjian Chen
+
+Affiliation:  Roblox Corporation
+
+Affiliation:  San Mateo, California, USA
+
+Email:  shengjianchen@roblox.com
+
+Vincent Su
+
+Affiliation:  Roblox Corporation
+
+Affiliation:  San Mateo, California, USA
+
+Email:  vsu@roblox.com
+
+Jinho D. Choi
+
+Affiliation:  Emory University
+
+Affiliation:  Atlanta, Georgia, USA
+
+Email:  jinho.choi@emory.edu
+
+Abstract
+
+Personalized query suggestion guides users toward what to search for by recommending queries tailored to their interests. Most prior work optimizes how appealing a suggested query is, but in production the query should also return search results the user finds valuable. On a large-scale gaming platform with a continually growing catalog, we train a small LLM to generate query suggestions from a user’s recent play history via reinforcement learning, with the production search engine as the environment. Each query is rewarded by how well its search results cover the user’s future game interests, and the query set is further rewarded for covering them jointly. On unseen users and later time periods, the trained model improves Hit@10 and Recall@10 by 9.5% and 11.3% over the initial model, and training with both rewards improves set-level recall@10 by 9.5%. This shows that a production search engine can serve directly as a training environment for personalized query suggestion, steering suggestions toward better search results.
+
+1 Introduction
+
+Personalized query suggestion (or query recommendation) is a common component of modern search services that helps users find what to search for  Fan et al. (2019) ; Chen et al. (2018) . Based on the user’s interests, it recommends queries as directions to explore. Recent systems increasingly generate these queries with large language models (LLMs)  Baek et al. (2024) ; Bi et al. (2026) rather than mining them from search logs  Baeza-Yates et al. (2004) , allowing suggestions to express personalized intents that no logged query captures. In deployed systems, suggestions appear at different stages of search, such as auto-completions offered while the user types  Shokouhi (2013) ; Cai and de Rijke (2016) and related searches following an issued query or clicked item  Shao et al. (2025) ; Yuan et al. (2026) . In this work, we focus on pre-search query suggestion, where a set of queries is shown near the search bar before the user types anything (Figure  1 ), with the system inferring what the user might want to search for from user context alone  Fan et al. (2019) ; Xu et al. (2026) .
+
+Search
+Suggested for you
+
+co-op survival
+
+racing with friends
+
+puzzle adventure
+
+city building
+(a) before typing
+
+racing with friends
+Search results
+
+Game A
+
+Game B
+
+Game C
+
+Game D
+(b) after clicking a query click
+
+Figure 1: Personalized query suggestion in game search. (a) Before the user types anything, the system suggests search queries based on the user’s interests. (b) Clicking a suggestion issues it to the search engine.
+
+Input window: past $n$ days Day $1$
+
+Game A $\cdot$ 42 min $\cdot$ co-play
+
+Game B $\cdot$ 18 min $\cdot$ solo
+$\vdots$ Day $n$
+
+Game J $\cdot$ 25 min $\cdot$ co-play
+play history $H_{u}$ Policy $\pi_{\theta}$ LLM
+
+$Q_{1}$ : [“co-op survival”, “city building”, …]
+$G$ rollouts
+
+$Q_{2}$ : [“horror puzzle”, …]
+$\vdots$
+
+$Q_{G}$ : [ … ]
+Production search engine returns $\mathrm{TopK}(q_{i})$
+
+On-policy update
+(Eq.  7 )
+
+GDPO
+standardize each reward into $A_{j}$ (Eqs.  5 – 6 )
+
+Rewards
+query level $r^{\mathrm{q}}$ : per-query recall (Eq.  2 )
+set level $r^{\mathrm{set}}$ : recall of the union (Eq.  3 )
+
+Target window: next $k$ days
+(Day $n{+}1$ to Day $n{+}k$ )
+future plays $P_{u}$
+update $\theta$   data   search environment   policy update   reward computation
+
+Figure 2: Overview of training personalized query suggestion via RL on the production search engine. Given a user’s play history over the past $n$ days, the LLM policy $\pi_{\theta}$ samples $G$ rollouts, each a query set $Q=\{q_{1},\ldots,q_{m}\}$ . Every query $q_{i}$ is issued to the production engine. Each set $Q$ is rewarded at the query level by the mean recall of its queries’ results against the user’s future plays $P_{u}$ ( $r^{\mathrm{q}}$ ), and at the set level by how much of $P_{u}$ the union of results covers ( $r^{\mathrm{set}}$ ). The policy is updated with GDPO  Liu et al. (2026) using both rewards.
+
+In production, a query suggestion should be judged not only by the query itself but also by what it returns. An appealing query whose search results do not interest the user offers little value. Yet existing systems are typically trained with signals defined on the query, most commonly predicted clicks  Min et al. (2025) ; Li et al. (2019) . The few works that use search outcomes rank logged query candidates  Ozertem et al. (2012) ; Block et al. (2022) or reward a single generated query against an offline retrieval sandbox  Sun et al. (2026) , leaving open how to train a query set against the production search pipeline that actually serves it.
+
+In this work, we train a small LLM to generate personalized query suggestions through reinforcement learning (RL), using the production search engine of a large-scale online gaming platform 1 1
+1
+
+An online platform where users discover and play games from a large and continually growing catalog, with search serving as one of the main entry points alongside recommendation feeds. The platform name is withheld for anonymity. as the environment. Given a user’s play history over the past $n$ days, the model generates a set of queries, each executed by the production search engine during training. We reward the set at two levels against the games the user plays over the following $k$ days, which serve as a proxy for the user’s upcoming interests (Figure  2 ). Each query is rewarded by how well its results cover these games, and the set by how well its queries cover them together, keeping the set comprehensive. Both rewards are optimized with GDPO  Liu et al. (2026) , an on-policy RL method that normalizes each separately. Since the rewards come from the engine that serves the suggestions, this design is expected to steer the model (i) toward phrasings in the style of natural search queries, which the engine is tuned to handle, and (ii) toward query sets whose results together cover games likely to interest the user.
+
+We evaluate the trained models on a test set of unseen users and later time periods. Training with the query-level reward improves per-query search effectiveness over the initial model, raising Hit@10 from 16.8 to 18.4 and Recall@10 from 3.00 to 3.34 (9.5% and 11.3% relative gains). Training with both rewards raises set-level recall@10 from 16.8 to 18.4 (a 9.5% relative gain over the initial model). The generated queries also remain fluent and suitable for display, as checked by an LLM judge. Our contributions are summarized as follows:
+
+•
+
+We train personalized query suggestion with on-policy RL, using search results from the production engine directly as rewards rather than signals on the queries alone.
+
+•
+
+We design complementary rewards at two levels, rewarding each query for its own search results and the set for how well its queries jointly cover the user’s future interests.
+
+•
+
+Experiments on a large-scale gaming platform evaluate the contribution of each reward to search effectiveness and examine the quality of the resulting queries.
+
+2 Related Work
+
+Query suggestion.
+
+Query suggestion has traditionally relied on search logs, mining related queries through query clustering, click graphs, and session data  Baeza-Yates et al. (2004) ; Cao et al. (2008) ; Mei et al. (2008) . Neural models later learned to generate the next query from a search session  Sordoni et al. (2015) and to personalize suggestions with long- and short-term search history  Chen et al. (2018) . In the pre-search setting, where queries are recommended before any user input, systems have matched users to logged candidate queries through learned representations  Fan et al. (2019) , and recent work generates personalized queries directly from user behavior with LLMs  Xu et al. (2026) ; Sun et al. (2026) . We share this pre-search setting and generate a set of personalized query suggestions.
+
+Training signals for query suggestion.
+
+Most generative query suggestion models are trained with signals defined on the queries themselves, typically click-through rates predicted from suggestion logs  Min et al. (2025) ; Xu et al. (2026) ; Yuan et al. (2026) . Also generating query lists, ReList  Bi et al. (2026) encourages exploration with multiple rewards, but these rewards likewise target the queries, such as predicted clicks and the diversity of query texts. A few works instead assess queries by their search results, either ranking logged candidates with feedback on their results  Ozertem et al. (2012) ; Block et al. (2022) or rewarding a generated query by its results in an offline retrieval sandbox  Sun et al. (2026) .
+
+Learning query generation from search feedback.
+
+Beyond query suggestion, retrieval feedback has been widely used to train query generators. Query rewriters have been optimized against real search engines with answer quality  Ma et al. (2023) or labeled relevant documents  Jiang et al. (2025) as rewards, and in e-commerce with offline search systems  Peng et al. (2024) ; Agrawal et al. (2023) or simulated user feedback  Nguyen et al. (2025) . Search agents similarly learn to issue queries while reasoning over retrieved results  Jin et al. (2025) . These methods start from a given query and target a non-personalized information need. Closer to our setting, recommendation methods generate queries from a user’s history and use them to retrieve items  Li et al. (2023) , in some cases optimizing them with retrieval-based rewards  Lin et al. (2026) , but they rely on offline retrievers and target only the next item.
+
+3 Method
+
+We train an LLM policy that maps a user’s recent play history to a set of query suggestions for game search. Each query is executed by the production search engine, and the set is rewarded by how well the search results cover the games the user plays afterwards, so no gold queries are required.
+
+3.1 Task
+
+Input.
+
+For a user $u$ , let $H_{u}$ be the play history over an input window of $n$ days, which records the games played on each day through any entry point of the platform, such as search or recommendation feeds. A play is counted only if it meets a minimum engagement threshold defined by internal criteria, and we keep at most 20 such games per user per day, which rarely binds in practice. In the prompt (Appendix  A.1 ), each game is represented by its title, an overview, its play duration, and whether it was played with others. The overview texts come from an internal feature store that holds text attributes for each game.
+
+Output.
+
+Given $H_{u}$ , the policy $\pi_{\theta}$ generates a set of queries,
+
+$Q=\{q_{1},\ldots,q_{m}\}\sim\pi_{\theta}(\cdot\mid H_{u}),\qquad m\geq 1,$
+
+(1)
+
+where the number of queries $m$ is not fixed.
+
+Targets.
+
+The search results of the queries are compared against the games the user plays in the target window, the $k$ days following the $n$ -day input window (we use $n{=}14$ and $k{=}7$ ; see Section  4.1 ). Let $P_{u}$ be the set of games played in the target window, using the same engagement threshold as the input. As in the input, $P_{u}$ includes plays from any entry point, since all of them serve as a proxy for the user’s upcoming interests.
+
+3.2 Production search environment
+
+The RL environment is the production search engine that would execute a suggested query shown to a user. The engine is a multi-stage system that retrieves candidate games and ranks them with learned models, and we treat it as a black box. Given a query $q$ , it returns a ranked list of games $\mathrm{TopK}(q)$ , and we use $K{=}100$ . Since surfacing the specific games a user will play from a large catalog with a single query is inherently difficult, a smaller cutoff would leave most queries with zero reward and little signal for group-relative comparison.
+
+3.3 Rewards
+
+The query-level reward of a query set is the mean recall of its queries over $P_{u}$ ,
+
+$r^{\mathrm{q}}(Q)=\frac{1}{m}\sum_{i=1}^{m}\frac{\lvert P_{u}\cap\mathrm{TopK}(q_{i})\rvert}{\lvert P_{u}\rvert}.$
+
+(2)
+
+It measures what fraction of $P_{u}$ appears in each query’s search results on average. Because it averages over queries, adding a low-performing query lowers it. We also reward the fraction of $P_{u}$ covered by the union of the result lists,
+
+$r^{\mathrm{set}}(Q)=\frac{\left\lvert P_{u}\cap\bigcup_{i=1}^{m}\mathrm{TopK}(q_{i})\right\rvert}{\lvert P_{u}\rvert},$
+
+(3)
+
+where a future play surfaced by more than one query is counted once. This reward encourages queries that complement each other rather than surface the same games. Since it never decreases as queries are added, it is balanced by the query-level reward, which penalizes queries that do not contribute on their own.
+
+3.4 Decoupled group advantages
+
+For each training instance, we sample $G$ query sets from the current policy,
+
+$Q_{1},\ldots,Q_{G}\sim\pi_{\theta}(\cdot\mid H_{u}),$
+
+(4)
+
+and compute $r_{j}^{\mathrm{q}}$ and $r_{j}^{\mathrm{set}}$ for each set. Summing the raw rewards before group normalization would let the reward with the larger scale dominate. Following GDPO  ( Liu et al., 2026 ) , we instead standardize each reward separately within the group:
+
+$A_{j}^{x}=\frac{r_{j}^{x}-\mu^{x}}{\sigma^{x}},\qquad x\in\{\mathrm{q},\mathrm{set}\},$
+
+(5)
+
+where $\mu^{x}$ and $\sigma^{x}$ are the group mean and standard deviation of each reward. If a reward is constant within the group, its advantages are set to zero. The two advantages are summed with equal weight,
+
+$\tilde{A}_{j}=A_{j}^{\mathrm{q}}+A_{j}^{\mathrm{set}},$
+
+(6)
+
+and $\tilde{A}_{j}$ is standardized again within the group to obtain the final advantage $A_{j}$ . Without the set-level reward, the procedure reduces to standard group-relative normalization  ( Shao et al., 2024 ) .
+
+3.5 Policy update
+
+The policy is initialized from an instruction-tuned LLM, and a frozen copy of this initial model serves as the reference policy $\pi_{\mathrm{ref}}$ . Since the $G$ query sets are sampled from the current policy, updates are on-policy. We minimize
+
+$\begin{split}\mathcal{L}(\theta)={}&-\frac{1}{G}\sum_{j=1}^{G}A_{j}\,\log\pi_{\theta}(Q_{j}\mid H_{u})\\
+&+\beta\,\mathrm{KL}\!\left(\pi_{\theta}\,\|\,\pi_{\mathrm{ref}}\right),\end{split}$
+
+(7)
+
+where the KL term prevents the policy from drifting too far from the initial model. We use Gemma-4-E2B-IT   ( Gemma, 2026 ) , an instruction-tuned small LLM with about 2B effective parameters, as the policy model in all experiments.
+
+4 Experiment
+
+4.1 Dataset
+
+We collect six months (26 consecutive weeks) of game play logs from 15,000 users of a large-scale online gaming platform in 2026.
+
+Splits and instances.
+
+We assign users to disjoint training, validation, and test sets of 10,000, 2,000, and 3,000 users. The sampling is stratified by the number of active play days in 2026, so each split covers light and heavy users in similar proportions. In addition to being user-disjoint, we divide the 26-week log period chronologically into 13, 4, and 9 weeks for training, validation, and testing, respectively. Evaluation therefore measures generalization to unseen users at later points in time, as in deployment. Each training or evaluation instance corresponds to one user at one point in time. As described in Section  3 , it consists of an input window of $n{=}14$ days, which gives the history $H_{u}$ , and a target window of the following $k{=}7$ days, which gives the future plays $P_{u}$ . The windows slide by one week within each split (Figure  3 ), and we keep only instances with at least one play in the input window and at least one new game (absent from the input window) in the target window. Table  1 summarizes the resulting dataset statistics.
+
+Weeks Train Val Test detail below W1 W2 W3 W4 W5 Inst. 1 Inst. 2 Inst. 3 $\vdots$   input window   target window
+
+Figure 3: Data splits and instance construction. Users and time periods are both disjoint across splits. Within each split, an instance pairs a two-week input window with the following one-week target window, and consecutive instances shift by one week.
+
+Split
+Weeks
+Users
+Instances
+Input
+Target
+New
+
+Train
+1–13
+10,000
+21,185
+18.5
+11.1
+8.3
+
+Val
+14–17
+2,000
+1,440
+17.8
+10.5
+7.8
+
+Test
+18–26
+3,000
+4,430
+18.0
+11.1
+8.3
+
+Table 1: Dataset statistics. Input and Target give the average number of distinct games played in each window, and New counts target games absent from the input window. About three quarters of target games are new.
+
+$K{=}10$
+$K{=}30$
+$K{=}50$
+$K{=}100$
+
+Method
+Hit
+NDCG
+Rec.
+Set
+Hit
+NDCG
+Rec.
+Set
+Hit
+NDCG
+Rec.
+Set
+Hit
+NDCG
+Rec.
+Set
+
+Popular
+9.5
+1.85
+1.41
+8.1
+16.3
+2.07
+2.53
+15.1
+18.4
+2.19
+2.90
+17.6
+28.4
+2.93
+5.44
+28.7
+
+Shuffled
+6.4
+1.00
+0.86
+6.3
+10.6
+1.13
+1.48
+10.9
+13.5
+1.28
+1.95
+13.9
+21.3
+1.74
+3.56
+22.3
+
+Base
+16.8
+3.32
+3.00
+16.8
+26.0
+3.78
+4.80
+25.2
+31.1
+4.17
+6.02
+30.4
+40.1
+4.88
+8.50
+38.3
+
++ $r^{\mathrm{q}}$
+18.4 ∗
+3.68 ∗
+3.34 ∗
+17.0
+27.8 ∗
+4.14 ∗
+5.20 ∗
+25.3
+32.9 ∗
+4.54 ∗
+6.47 ∗
+30.3
+41.9 ∗
+5.27 ∗
+9.04 ∗
+38.7
+
++ $r^{\mathrm{q}}$ , $r^{\mathrm{set}}$
+18.1 ∗
+3.69 ∗
+3.31 ∗
+18.4 ∗
+27.2 ∗
+4.14 ∗
+5.11 ∗
+26.8 ∗
+32.3 ∗
+4.54 ∗
+6.38 ∗
+31.7 ∗
+41.3 ∗
+5.28 ∗
+8.95 ∗
+40.1 ∗
+
+Table 2: Search effectiveness on the test set at different cutoffs $K$ , with all queries executed on the production search engine. Hit, NDCG, and Rec. (recall) are computed per query and averaged, and Set is the set-level recall of the union of all queries’ results. Popular suggests the most frequent queries issued during each instance’s input window, and Shuffled evaluates each instance with the queries the initial model generated for a randomly chosen other user. Best results per $K$ are in bold . ∗ denotes a significant improvement over Base ( $p<0.01$ , paired $t$ -test over users).
+
+4.2 Evaluation
+
+We evaluate query suggestions on the test set in terms of search effectiveness , measured on search results, and query alignment , measured against the queries users actually issue in the target window.
+
+Search effectiveness.
+
+We issue each query to the production search engine and evaluate its top- $K$ results at two levels, using the user’s future plays $P_{u}$ as a proxy for the games the user would find interesting. At the query level, Hit@ $K$ indicates whether any game in $P_{u}$ is surfaced, NDCG@ $K$ also accounts for their ranks, and Recall@ $K$ is the fraction of $P_{u}$ surfaced. Each is averaged over the queries of an instance, then over the instances of a user, and finally over users, so adding more queries does not by itself raise the score and each user contributes equally. At the set level, set recall@ $K$ is the fraction of $P_{u}$ covered by the union of the top- $K$ results of all queries in a set, averaged in the same way over instances and users. We report results at $K\in\{10,30,50,100\}$ .
+
+Query alignment.
+
+Since users’ own searches directly express their interests, we also compare the suggestions with them as a complementary reference. We take the queries each user issued during the target window as references, excluding navigational queries such as those consisting only of a game title, since pre-search suggestions aim to support exploration rather than looking up a specific game. For each instance with at least one reference, we compare the sets of lowercased words in the generated and reference queries, and report word-level precision , recall , and F1 , averaged over each user’s instances and then over users.
+
+Popular and shuffled controls.
+
+We also compare with two controls. Popular suggests the 11 most frequent queries issued during each instance’s input window, comparable to the average set sizes of the other methods (Table  3 ). Shuffled pairs each instance with the queries the initial model (Base) generated for a randomly chosen other user.
+
+5 Results
+
+Table  3 shows statistics of the generated query sets. Training with the query-level reward (+ $r^{\mathrm{q}}$ ) leaves the number of queries per set unchanged and shifts queries slightly toward longer, more specific phrasings, with the share of three-word queries rising from 37.6% to 42.1%. Adding the set-level reward (+ $r^{\mathrm{q}}$ , $r^{\mathrm{set}}$ ) leads the model to generate slightly more queries per set (+0.8 on average).
+
+Words per query (%)
+
+Method
+# Q
+Avg. words
+1
+2
+3
+$\geq$ 4
+
+Base
+10.47
+2.51
+0.8
+55.0
+37.6
+6.7
+
++ $r^{\mathrm{q}}$
+10.47
+2.57
+0.4
+50.2
+42.1
+7.2
+
++ $r^{\mathrm{q}}$ , $r^{\mathrm{set}}$
+11.29
+2.57
+0.7
+51.0
+40.0
+8.3
+
+Table 3: Statistics of the generated query sets. # Q is the average number of queries per set, Avg. words is the average number of words per query, and length columns give the share of queries with each number of words.
+
+To check that the queries remain suitable to show users, we score every query set with an LLM judge ( gpt-4o-mini ; Appendix  A.1 ) that flags disfluent, malformed, or repeated queries. Only one set from the initial model, two with $r^{\mathrm{q}}$ , and none with both rewards are flagged, and these were acceptable on manual inspection. Optimizing the search-based rewards during on-policy RL training thus does not degrade how the queries read.
+
+5.1 Search effectiveness
+
+Table  2 reports search effectiveness at different cutoffs $K$ , and Figure  4 shows the relative gain of each trained model over Base. Both controls perform far worse than Base, with a Recall@10 of 1.41 for Popular and 0.86 for Shuffled compared with 3.00, showing the value of personalization.
+
+Figure 4: Relative gain (%) of the trained models over Base at different cutoffs $K$ (x-axis), computed from Table  2 . Query-level gains are largest at small $K$ , and set recall improves only with the set-level reward.
+
+Training with the query-level reward alone improves every query-level metric over the initial model at all cutoffs ( $p<0.01$ ), raising Hit@10, Recall@10, and NDCG@10 by 9.5%, 11.3%, and 10.8%. The gains are largest at small $K$ and shrink as $K$ grows, which is desirable since top-ranked results matter most to users. Set-level recall, however, barely changes at any cutoff. A good suggestion set should cover the breadth of the user’s interests rather than merely consist of individually effective queries. Adding the set-level reward raises set-level recall at every cutoff, by 9.5% at $K{=}10$ and 4.7% at $K{=}100$ ( $p<0.01$ ), while the query-level gains are largely retained, with NDCG matching or slightly exceeding that of $r^{\mathrm{q}}$ alone.
+
+Since set-level recall cannot decrease as queries are added, part of this gain comes from the slightly larger sets (Table  3 ). To separate the two effects, we match each set from $+r^{\text{q}},r^{\text{set}}$ to the length of the Base set for the same instance, either by keeping its first queries or by sampling the same number of queries at random (averaged over 20 draws). At $K{=}10$ , the gain over Base remains under both matchings (+0.68 and +0.58 points; $p<0.01$ ). Together, the two rewards improve query suggestions at complementary levels, with the query-level reward making each query more effective and the set-level reward making the set more comprehensive. Appendix  A.3 presents qualitative examples showing how the trained models generate different queries and how these change the search results.
+
+5.2 Query alignment
+
+While our main goal is queries that lead to games users would like, users’ own searches also directly express their interests, so we compare the suggestions with the exploratory queries users issued in the target window (Table  4 ). The overlap is low, as such searches are short, varied, and need not match a suggestion word for word, but the trends follow the two rewards. The query-level reward slightly raises precision (0.0128 to 0.0133) with the same number of queries, and the set-level reward raises recall (0.0579 to 0.0646), partly via slightly larger sets. Although training optimizes only for search results, the generated queries thus tend to stay close to the interests users express in their own searches.
+
+Precision
+Recall
+F1
+
+Shuffled
+0.0076
+0.0343
+0.0111
+
+Base
+0.0128
+0.0579
+0.0186
+
++ $r^{\mathrm{q}}$
+0.0133
+0.0584
+0.0192
+
++ $r^{\mathrm{q}}$ , $r^{\mathrm{set}}$
+0.0130
+0.0646
+0.0193
+
+Table 4: Query alignment, measured by word overlap between generated queries and the exploratory queries users issued during the target window. Shuffled uses the queries the initial model generated for a randomly chosen other user. Best results are in bold .
+
+5.3 Throughput and Latency
+
+In deployment, pre-search suggestions are precomputed in periodic batches and served when the user opens the search page, so throughput matters more than single-request latency. We measure the final model (+ $r^{\mathrm{q}}$ , $r^{\mathrm{set}}$ ) in BF16 on a single A100 80GB GPU, with a median input length of 1,944 tokens (90th percentile 5,231) and about 95 output tokens per request. A single request takes 0.52 seconds, and throughput rises to 15.52 users/s at 128 concurrent requests, staying near 14 users/s through 512 (Table  5 ). At this peak, generating query sets for 100 million users takes about 18 hours on 100 GPUs, making periodic batch refreshes practical even without quantization or speculative decoding.
+
+Concurrency
+Batch time (s)
+Users/s
+
+1
+0.52
+1.94
+
+8
+1.51
+5.31
+
+64
+4.90
+13.07
+
+128
+8.25
+15.52
+
+256
+18.55
+13.80
+
+512
+36.08
+14.19
+
+Table 5: Inference throughput on one A100 80GB GPU with test prompts and compiled inference. Batch time is the time to complete all concurrent requests, and users/s is concurrency divided by batch time.
+
+6 Conclusion
+
+In this work, we showed that a production search engine can serve directly as a training environment for personalized query suggestion, optimizing suggestions for the search results they return. Rewarding queries by the items their search results surface improves every query-level metric over the initial model, yet more effective queries alone do not make the set more comprehensive, as set-level coverage improves only when the set is rewarded as a whole. These gains come without loss of readability, as the trained queries remain fluent and suitable for display. With a small model that can precompute suggestions for a large user population at modest cost, these findings point to a practical path toward query suggestions judged by what users find after clicking them.
+
+Ethical Considerations
+
+Our experiments use gameplay and search logs collected under the platform’s privacy policy and terms of service. All logs are anonymized, and we use only behavioral signals without personally identifiable information.
+
+Limitations
+
+We evaluate personalized query suggestions by simulating them on production logs, using users’ future plays and searches as a scalable proxy for their upcoming interests across many users and time periods. Since all queries are executed on the production search engine, an online A/B test is a natural next step to measure the effect on user engagement directly. Our evaluation focuses on users active in both the input and target windows, and extending it to new or returning users would broaden its coverage. How to combine signals on the query itself, such as engagement, with signals on its search results is a promising direction for future work.
+
+References
+
+Agrawal et al. (2023)
+S. Agrawal, S. Merugu, and V. Sembium
+
+Enhancing e-commerce product search through reinforcement learning-powered query reformulation .
+
+In Proceedings of the 32nd ACM International Conference on Information and Knowledge Management ,
+
+CIKM ’23 , New York, NY, USA , pp. 4488–4494 .
+
+External Links: ISBN 9798400701245 ,
+Link ,
+Document
+
+Cited by: §2 .
+
+Baek et al. (2024)
+J. Baek, N. Chandrasekaran, S. Cucerzan, A. Herring, and S. K. Jauhar
+
+Knowledge-augmented large language models for personalized contextual query suggestion .
+
+In Proceedings of the ACM Web Conference 2024 ,
+
+WWW ’24 , New York, NY, USA , pp. 3355–3366 .
+
+External Links: ISBN 9798400701719 ,
+Link ,
+Document
+
+Cited by: §1 .
+
+Baeza-Yates et al. (2004)
+R. Baeza-Yates, C. Hurtado, and M. Mendoza
+
+Query recommendation using query logs in search engines .
+
+In Proceedings of the 2004 International Conference on Current Trends in Database Technology ,
+
+EDBT’04 , Berlin, Heidelberg , pp. 588–596 .
+
+External Links: ISBN 3540233059 ,
+Link ,
+Document
+
+Cited by: §1 ,
+§2 .
+
+Bi et al. (2026)
+S. Bi, C. Wang, W. Wang, Y. Mou, F. Feng, T. Biao, and P. Yan
+
+ReList: a multi-objective reasoning framework for diversified listwise query recommendation .
+
+In Proceedings of the 64th Annual Meeting of the Association for Computational Linguistics (Volume 6: Industry Track) , Y. Li, G. Rehm, and M. Tu (Eds.) ,
+
+San Diego, California, USA , pp. 1392–1405 .
+
+External Links: Link ,
+Document ,
+ISBN 979-8-89176-394-4
+
+Cited by: §1 ,
+§2 .
+
+Block et al. (2022)
+A. Block, R. Kidambi, D. N. Hill, T. Joachims, and I. S. Dhillon
+
+Counterfactual learning to rank for utility-maximizing query autocompletion .
+
+In Proceedings of the 45th International ACM SIGIR Conference on Research and Development in Information Retrieval ,
+
+SIGIR ’22 , New York, NY, USA , pp. 791–802 .
+
+External Links: ISBN 9781450387323 ,
+Link ,
+Document
+
+Cited by: §1 ,
+§2 .
+
+Cai and de Rijke (2016)
+F. Cai and M. de Rijke
+
+Selectively personalizing query auto-completion .
+
+In Proceedings of the 39th International ACM SIGIR Conference on Research and Development in Information Retrieval ,
+
+SIGIR ’16 , New York, NY, USA , pp. 993–996 .
+
+External Links: ISBN 9781450340694 ,
+Link ,
+Document
+
+Cited by: §1 .
+
+Cao et al. (2008)
+H. Cao, D. Jiang, J. Pei, Q. He, Z. Liao, E. Chen, and H. Li
+
+Context-aware query suggestion by mining click-through and session data .
+
+In Proceedings of the 14th ACM SIGKDD International Conference on Knowledge Discovery and Data Mining ,
+
+KDD ’08 , New York, NY, USA , pp. 875–883 .
+
+External Links: ISBN 9781605581934 ,
+Link ,
+Document
+
+Cited by: §2 .
+
+Chen et al. (2018)
+W. Chen, F. Cai, H. Chen, and M. de Rijke
+
+Attention-based hierarchical neural query suggestion .
+
+In The 41st International ACM SIGIR Conference on Research & Development in Information Retrieval ,
+
+SIGIR ’18 , New York, NY, USA , pp. 1093–1096 .
+
+External Links: ISBN 9781450356572 ,
+Link ,
+Document
+
+Cited by: §1 ,
+§2 .
+
+Fan et al. (2019)
+S. Fan, J. Zhu, X. Han, C. Shi, L. Hu, B. Ma, and Y. Li
+
+Metapath-guided heterogeneous graph neural network for intent recommendation .
+
+In Proceedings of the 25th ACM SIGKDD International Conference on Knowledge Discovery & Data Mining ,
+
+KDD ’19 , New York, NY, USA , pp. 2478–2486 .
+
+External Links: ISBN 9781450362016 ,
+Link ,
+Document
+
+Cited by: §1 ,
+§2 .
+
+Gemma (2026)
+Gemma
+
+Gemma 4 technical report .
+
+External Links: 2607.02770 ,
+Link
+
+Cited by: §3.5 .
+
+Hu et al. (2022)
+E. J. Hu, yelong shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen
+
+LoRA: low-rank adaptation of large language models .
+
+In International Conference on Learning Representations ,
+
+External Links: Link
+
+Cited by: §A.2 .
+
+Jiang et al. (2025)
+P. Jiang, J. Lin, L. Cao, R. Tian, S. Kang, Z. Wang, J. Sun, and J. Han
+
+DeepRetrieval: hacking real search engines and retrievers with large language models via reinforcement learning .
+
+External Links: 2503.00223 ,
+Link
+
+Cited by: §2 .
+
+Jin et al. (2025)
+B. Jin, H. Zeng, Z. Yue, J. Yoon, S. Arik, D. Wang, H. Zamani, and J. Han
+
+Search-r1: training llms to reason and leverage search engines with reinforcement learning .
+
+External Links: 2503.09516 ,
+Link
+
+Cited by: §2 .
+
+Li et al. (2023)
+J. Li, W. Zhang, T. Wang, G. Xiong, A. Lu, and G. Medioni
+
+GPT4Rec: a generative framework for personalized recommendation and user interests interpretation .
+
+External Links: 2304.03879 ,
+Link
+
+Cited by: §2 .
+
+Li et al. (2019)
+R. Li, L. Li, X. Wu, Y. Zhou, and W. Wang
+
+Click feedback-aware query recommendation using adversarial examples .
+
+In The World Wide Web Conference ,
+
+WWW ’19 , New York, NY, USA , pp. 2978–2984 .
+
+External Links: ISBN 9781450366748 ,
+Link ,
+Document
+
+Cited by: §1 .
+
+Lin et al. (2026)
+J. Lin, T. Wang, and K. Qian
+
+Rec-r1: bridging generative large language models and user-centric recommendation systems via reinforcement learning .
+
+External Links: 2503.24289 ,
+Link
+
+Cited by: §2 .
+
+Liu et al. (2026)
+S. Liu, X. Dong, X. Lu, S. Diao, P. Belcak, M. Liu, M. Chen, H. Yin, Y. F. Wang, K. Cheng, Y. Choi, J. Kautz, and P. Molchanov
+
+GDPO: group reward-decoupled normalization policy optimization for multi-reward RL optimization .
+
+In Forty-third International Conference on Machine Learning ,
+
+External Links: Link
+
+Cited by: Figure 2 ,
+§1 ,
+§3.4 .
+
+Ma et al. (2023)
+X. Ma, Y. Gong, P. He, H. Zhao, and N. Duan
+
+Query rewriting in retrieval-augmented large language models .
+
+In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , H. Bouamor, J. Pino, and K. Bali (Eds.) ,
+
+Singapore , pp. 5303–5315 .
+
+External Links: Link ,
+Document
+
+Cited by: §2 .
+
+Mei et al. (2008)
+Q. Mei, D. Zhou, and K. Church
+
+Query suggestion using hitting time .
+
+In Proceedings of the 17th ACM Conference on Information and Knowledge Management ,
+
+CIKM ’08 , New York, NY, USA , pp. 469–478 .
+
+External Links: ISBN 9781595939913 ,
+Link ,
+Document
+
+Cited by: §2 .
+
+Min et al. (2025)
+E. Min, H. Huang, X. Yang, M. Yang, X. Jia, Y. Wu, H. Cai, J. Wang, S. Wang, and D. Yin
+
+CTR-guided generative query suggestion in conversational search .
+
+In Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing: Industry Track , S. Potdar, L. Rojas-Barahona, and S. Montella (Eds.) ,
+
+Suzhou (China) , pp. 2624–2634 .
+
+External Links: Link ,
+Document ,
+ISBN 979-8-89176-333-3
+
+Cited by: §1 ,
+§2 .
+
+Nguyen et al. (2025)
+D. A. Nguyen, R. K. Mohan, S. Yang, P. S. Akash, and K. C. Chang
+
+MiniELM: a lightweight and adaptive query rewriting framework for E-commerce search optimization .
+
+In Findings of the Association for Computational Linguistics: ACL 2025 , W. Che, J. Nabende, E. Shutova, and M. T. Pilehvar (Eds.) ,
+
+Vienna, Austria , pp. 6952–6964 .
+
+External Links: Link ,
+Document ,
+ISBN 979-8-89176-256-5
+
+Cited by: §2 .
+
+Ozertem et al. (2012)
+U. Ozertem, O. Chapelle, P. Donmez, and E. Velipasaoglu
+
+Learning to suggest: a machine learning framework for ranking query suggestions .
+
+In Proceedings of the 35th International ACM SIGIR Conference on Research and Development in Information Retrieval ,
+
+SIGIR ’12 , New York, NY, USA , pp. 25–34 .
+
+External Links: ISBN 9781450314725 ,
+Link ,
+Document
+
+Cited by: §1 ,
+§2 .
+
+Peng et al. (2024)
+W. Peng, G. Li, Y. Jiang, Z. Wang, D. Ou, X. Zeng, D. Xu, T. Xu, and E. Chen
+
+Large language model based long-tail query rewriting in taobao search .
+
+In Companion Proceedings of the ACM Web Conference 2024 ,
+
+WWW ’24 , New York, NY, USA , pp. 20–28 .
+
+External Links: ISBN 9798400701726 ,
+Link ,
+Document
+
+Cited by: §2 .
+
+Shao et al. (2025)
+N. Shao, J. Wang, C. Wang, Q. Li, and X. Zang
+
+GREAT: guiding query generation with a trie for recommending related search about video at kuaishou .
+
+In Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining V.2 ,
+
+KDD ’25 , New York, NY, USA , pp. 4818–4826 .
+
+External Links: ISBN 9798400714542 ,
+Link ,
+Document
+
+Cited by: §1 .
+
+Shao et al. (2024)
+Z. Shao, P. Wang, Q. Zhu, R. Xu, J. Song, X. Bi, H. Zhang, M. Zhang, Y. K. Li, Y. Wu, and D. Guo
+
+DeepSeekMath: pushing the limits of mathematical reasoning in open language models .
+
+External Links: 2402.03300 ,
+Link
+
+Cited by: §3.4 .
+
+Shokouhi (2013)
+M. Shokouhi
+
+Learning to personalize query auto-completion .
+
+In Proceedings of the 36th International ACM SIGIR Conference on Research and Development in Information Retrieval ,
+
+SIGIR ’13 , New York, NY, USA , pp. 103–112 .
+
+External Links: ISBN 9781450320344 ,
+Link ,
+Document
+
+Cited by: §1 .
+
+Sordoni et al. (2015)
+A. Sordoni, Y. Bengio, H. Vahabi, C. Lioma, J. Grue Simonsen, and J. Nie
+
+A hierarchical recurrent encoder-decoder for generative context-aware query suggestion .
+
+In Proceedings of the 24th ACM International on Conference on Information and Knowledge Management ,
+
+CIKM ’15 , New York, NY, USA , pp. 553–562 .
+
+External Links: ISBN 9781450337946 ,
+Link ,
+Document
+
+Cited by: §2 .
+
+Sun et al. (2026)
+D. Sun, Z. Zou, J. Zang, Q. Sun, H. Z. T. Luo, and X. Zeng
+
+QueryAgent-r1: bridging query generation and product retrieval for e-commerce query recommendation .
+
+External Links: 2606.05671 ,
+Link
+
+Cited by: §1 ,
+§2 ,
+§2 .
+
+Xu et al. (2026)
+J. Xu, J. Zou, R. Yang, Z. Geng, Q. Liu, and H. Tang
+
+AIGQ: an end-to-end hybrid generative architecture for e-commerce query recommendation .
+
+In Proceedings of the 32nd ACM SIGKDD Conference on Knowledge Discovery and Data Mining V.2 ,
+
+KDD ’26 , New York, NY, USA , pp. 8324–8333 .
+
+External Links: ISBN 9798400722592 ,
+Link ,
+Document
+
+Cited by: §1 ,
+§2 ,
+§2 .
+
+Yuan et al. (2026)
+S. Yuan, M. Ding, L. Liu, R. Xiao, and X. Zeng
+
+EAGER: enrich-and-align generative query recommendation from clicked items in e-commerce search .
+
+External Links: 2609.07143 ,
+Link
+
+Cited by: §1 ,
+§2 .
+
+Appendix A Appendix
+
+A.1 Prompts
+
+Figure  5 shows the system prompt used to generate queries, which is shared by all methods. Each user message contains the input window, a catalog entry for every distinct game played in the window, and a day-by-day play log, as illustrated in Figure  6 . Figure  7 shows the prompt for the LLM judge that checks whether generated query sets are suitable for display (Section  5 ).
+
+\iow_now:Ne ¨ \iow_now:Ne ¨Based on the user’s game play history, infer search queries the user would be interested in. \iow_now:Ne ¨You do one task: \iow_now:Ne ¨1. user-to-query: generate a bag of keywords based on the user’s inferred taste. \iow_now:Ne ¨ \iow_now:Ne ¨## Input Description \iow_now:Ne ¨Each user message states the log window (YYYY-MM-DD to YYYY-MM-DD), then: \iow_now:Ne ¨- Game catalog: metadata once per distinct game_id played in the window. Entries are keyed by [id:…]. Each entry has a game title and description if available. \iow_now:Ne ¨- Play log: only days with play; each play line is title + [id:…] + timespent (+ coplay/coplay_time when coplay is True). Join play lines to catalog rows by id. \iow_now:Ne ¨ \iow_now:Ne ¨## Output Requirements \iow_now:Ne ¨- Output must be valid JSON only; no preamble, no markdown code fences, no trailing commentary. \iow_now:Ne ¨ \iow_now:Ne ¨### user-to-query \iow_now:Ne ¨- Based on understanding the user’s taste, infer query-like keywords the user would likely be interested in. \iow_now:Ne ¨- Mind that this could be user-facing; keywords may be shown directly to the user. Start each keyword with a capital letter (e.g. "Social roleplay"). \iow_now:Ne ¨ \iow_now:Ne ¨## Output Format (JSON) \iow_now:Ne ¨{ \iow_now:Ne ¨ "user-to-query": ["…", …, "…"] \iow_now:Ne ¨}
+
+System prompt
+
+Figure 5: System prompt used to generate personalized query suggestions.
+
+\iow_now:Ne ¨ \iow_now:Ne ¨Play log window: 2026-04-01 to 2026-04-14 \iow_now:Ne ¨Play lines reference games by [id:…]. Titles can collide; use id to join the Game catalog. Only days with play are listed; days with no play are omitted. \iow_now:Ne ¨ \iow_now:Ne ¨Game catalog: \iow_now:Ne ¨[id:A] Game A \iow_now:Ne ¨<description of Game A> \iow_now:Ne ¨[id:B] Game B \iow_now:Ne ¨<description of Game B> \iow_now:Ne ¨[id:C] Game C \iow_now:Ne ¨<description of Game C> \iow_now:Ne ¨… \iow_now:Ne ¨ \iow_now:Ne ¨Play log: \iow_now:Ne ¨2026-04-01 \iow_now:Ne ¨1. Game A [id:A] (time_spent:1 hours 5 minutes) \iow_now:Ne ¨2. Game B [id:B] (time_spent:41 minutes, coplay:True; 6 minutes) \iow_now:Ne ¨2026-04-04 \iow_now:Ne ¨1. Game B [id:C] (time_spent:2 hours 59 minutes) \iow_now:Ne ¨… \iow_now:Ne ¨2026-04-14 \iow_now:Ne ¨1. Game A [id:A] (time_spent:58 minutes) \iow_now:Ne ¨2. Game C [id:J] (time_spent:31 minutes)
+
+Example user message (abridged)
+
+Figure 6: Abridged example of a user message. Game titles, descriptions, and identifiers are replaced with placeholders.
+
+\iow_now:Ne ¨ \iow_now:Ne ¨You are checking a list of game search queries before they are shown to a user. \iow_now:Ne ¨ \iow_now:Ne ¨Pass the list when every query is fluent enough to display and the list is not degenerate. \iow_now:Ne ¨ \iow_now:Ne ¨Fail the list when any of these is true: \iow_now:Ne ¨- A query is malformed: empty, leftover JSON or code, an instruction, or cut off mid-token. \iow_now:Ne ¨- A query is not fluent enough to show as a search query. \iow_now:Ne ¨- The list repeats itself degenerately: \iow_now:Ne ¨ - the same query appears more than once, ignoring case \iow_now:Ne ¨ - any query contains the same word twice in a row \iow_now:Ne ¨ - most of the list is the same phrase with only a tiny ending changed, so it reads as one query stuck on repeat \iow_now:Ne ¨ \iow_now:Ne ¨The JSON flags and the reason must agree. If the reason names a defect, the matching flag is true. \iow_now:Ne ¨ \iow_now:Ne ¨Return only JSON with this shape. Use reason "ok" when the list passes. Otherwise one sentence about the defect: \iow_now:Ne ¨{"fluent": true, "display_suitable": true, "repeated": false, "malformed": false, "reason": "ok"} \iow_now:Ne ¨ \iow_now:Ne ¨Queries: \iow_now:Ne ¨<query list>
+
+LLM judge prompt
+
+Figure 7: Prompt for the LLM judge that checks whether a generated query set is suitable for display. Platform-specific examples are omitted for anonymity.
+
+A.2 Implementation Details
+
+Policy.
+
+We train a LoRA adapter Hu et al. (2022) on every linear layer, with rank 32, $\alpha=64$ , and dropout 0.05. The base weights stay frozen and are the KL reference. Training uses bfloat16, gradient checkpointing, and AdamW with learning rate $5\times 10^{-6}$ . Each update uses one prompt and one gradient step. We train for 1 epoch and save and validate a checkpoint every 500 steps. For both trained models, we report results for the checkpoint at step 4,000, selected on the validation set.
+
+On-policy update.
+
+For each prompt, we draw a group of $G=4$ completions at temperature 1. The completion must be a JSON object whose only field is the query list. If every reward in the group is tied, the group is discarded and does not count as a step. Advantages are computed inside the group. The policy loss is the advantage-weighted token log-probability plus a KL penalty of weight 0.1 toward the frozen base model.
+
+Inference.
+
+For validation and testing, each model generates one query set per instance with greedy decoding (temperature 0).
+
+A.3 Qualitative Examples
+
+We present query sets generated for two test examples by the base policy, the policy trained with the query-level reward ( $+r^{\mathrm{q}}$ ), and the policy trained with both rewards ( $+r^{\mathrm{q}},r^{\mathrm{set}}$ ). In the first example, the history is concentrated on a single game, while in the second it is spread across many games. In Figures  8 and  9 , where game titles are anonymized, future plays covered by the base policy are shown in blue, those first covered after adding $r^{\mathrm{q}}$ in orange, and those covered after adding $r^{\mathrm{set}}$ in green.
+
+Example 1: concentrated history.
+
+The 14-day history is dominated by a single supernatural arena fighter (Game A), which takes up almost all of the play time, with only brief sessions on three other games. In the following week, the user returned to Game A but also played two games absent from the history, an action RPG (Game B) and a progression simulator (Game C). All three policies devote most of their queries to the dominant interest, with nearly identical opening queries that retrieve Game A. The base policy covers only Game A; its queries derived from the minor games in the history ( Idle Automation Games , Incremental Mining Games ) retrieve none of the future plays. The $+r^{\mathrm{q}}$ policy additionally generalizes from the combat-heavy history to a broader genre, Action RPG Combat , which retrieves Game B alongside Game A. The policy trained with both rewards retrieves Game B through a similar query ( Action RPG ) and further recovers Game C through Progression Simulator . This query stems from the same source as the base policy’s Idle Automation Games , a brief session on Game E, a beam-combat progression simulator, but only the policy trained with $r^{\mathrm{set}}$ phrases this minor interest in a way that reaches a game the user actually played next. The example also shows the trade-off between the two rewards, as moving from $+r^{\mathrm{q}}$ to the full reward slightly lowers the mean per-query recall ( $0.33\rightarrow 0.30$ ), since two of the nine queries retrieve none of the future plays, but raises set-level coverage from $2/3$ to $3/3$ .
+
+Example 2: exploratory history.
+
+The 14-day history spans 23 distinct games, mostly military roleplay and combat titles but also sci-fi saber combat, flight simulators, racing, horror, and management simulations, with no single game exceeding a third of the play time. The following week was equally broad, with 32 distinct games, most of them absent from the history. Coverage again increases monotonically, from $7/32$ for the base policy to $9/32$ with $r^{\mathrm{q}}$ and $12/32$ with both rewards, while the base and final policies issue the same number of queries. The largest single gain comes from Tactical Shooter CQB , which retrieves four future plays, including two that no other query reaches (Games k and l), and is grounded in a single brief session on a close-quarters combat training game (Game p). The base policy drew on the same session but phrased it generically as FPS Training , which retrieves only Game a, already covered by other queries. Similarly, Corporate Management Simulation , derived from a brief session on a corporate roleplay game (Game q), recovers Game j in addition to the game already retrieved by the base policy’s Corporate Simulation . As in Example 1, the gain under $r^{\mathrm{set}}$ comes not from abandoning the dominant interests but from expressing minor ones specifically enough to reach new games. Unlike Example 1, both reward terms improve together here, with mean per-query recall rising from $0.029$ to $0.037$ and then to $0.046$ .
+
+Play history $H_{u}$
+
+Most play time: Game A    Brief sessions: Games D   E   F
+
+Future plays $P_{u}$
+
+Game A  Game B  Game C
+
+Base
+
+1
+
+Supernatural Arena Fighter
+
+A
+
+2
+
+Multiplayer Combat Games
+
+A
+
+3
+
+Character Ability Sets
+
+A
+
+4
+
+Anime Inspired PvP
+
+A
+
+5
+
+Idle Automation Games
+
+–
+
+6
+
+Incremental Mining Games
+
+–
+
+7
+
+Ranked Combat
+
+A
+
+8
+
+Free-for-All Combat
+
+A
+
+$r^{\mathrm{q}}=0.25$   $r^{\mathrm{set}}=1/3$
+
+$+r^{\mathrm{q}}$
+
+1
+
+Supernatural Arena Fighter
+
+A
+
+2
+
+Multiplayer Combat Games
+
+A
+
+3
+
+Character Ability Sets
+
+A
+
+4
+
+Anime Inspired PvP
+
+A
+
+5
+
+Action RPG Combat
+
+A   B
+
+6
+
+Incremental Mining Games
+
+–
+
+7
+
+Beam Combat Simulator
+
+A
+
+8
+
+Battleground Games
+
+A
+
+$r^{\mathrm{q}}=0.33$   $r^{\mathrm{set}}=2/3$
+
+$+r^{\mathrm{q}},r^{\mathrm{set}}$
+
+1
+
+Supernatural Arena Fighter
+
+A
+
+2
+
+Multiplayer Combat Games
+
+A
+
+3
+
+Action RPG
+
+A   B
+
+4
+
+Idle Mining Games
+
+–
+
+5
+
+Character Ability Sets
+
+A
+
+6
+
+PvP Battlegrounds
+
+A
+
+7
+
+Supernatural Combat
+
+–
+
+8
+
+Progression Simulator
+
+C
+
+9
+
+Free-for-all Combat
+
+A
+
+$r^{\mathrm{q}}=0.30$   $r^{\mathrm{set}}=3/3$
+
+Figure 8: Query sets generated for Example 1, whose history concentrates on a single game. (Top) The user’s play history and future plays $P_{u}$ . Games are anonymized: A is a supernatural arena fighter, B an action RPG, C a progression simulator, D an incremental mining game, E a beam-combat progression simulator, and F an anime PvP battleground. (Bottom) Each row shows a generated query and the games in $P_{u}$ that its results contain; gray queries retrieve none. Each future play is colored by the policy that first covers it (blue: Base, orange: $+r^{\mathrm{q}}$ , green: $+r^{\mathrm{q}},r^{\mathrm{set}}$ ), and bold marks queries that retrieve a future play missed by the base policy. Adding $r^{\mathrm{q}}$ recovers Game B through a broader genre query, and adding $r^{\mathrm{set}}$ further recovers Game C by rephrasing a minor interest from the history (Game E), reaching full coverage of $P_{u}$ .
+
+Play history $H_{u}$
+
+23 games:   Most play time: Games m   c   d   n   o   f   Brief sessions: Games p   q   a   + 14 others
+
+Future plays $P_{u}$
+
+32 games:   a – g covered by Base   h   i first covered with $+r^{\mathrm{q}}$   j   k   l first covered with $+r^{\mathrm{q}},r^{\mathrm{set}}$   20 covered by none
+
+Base
+
+1
+
+Military Roleplay
+
+a   b
+
+2
+
+Tank Combat
+
+c
+
+3
+
+Sci-Fi Roleplay
+
+–
+
+4
+
+Saber Combat
+
+c   d   e   f
+
+5
+
+Flight Simulator
+
+–
+
+6
+
+Cooperative Survival
+
+–
+
+7
+
+Government Roleplay
+
+–
+
+8
+
+Corporate Simulation
+
+g
+
+9
+
+Strategy Tycoon
+
+b
+
+10
+
+FPS Training
+
+a
+
+11
+
+Multiplayer Combat
+
+a   c
+
+12
+
+Racing Games
+
+–
+
+13
+
+Roleplaying Games
+
+–
+
+$r^{\mathrm{q}}=0.029$   $r^{\mathrm{set}}=7/32$
+
+$+r^{\mathrm{q}}$
+
+1
+
+Military Roleplay
+
+a   b
+
+2
+
+Tank Combat
+
+c
+
+3
+
+Sci-Fi Roleplay
+
+–
+
+4
+
+Saber Combat
+
+c   d   e   f
+
+5
+
+Flight Simulator
+
+–
+
+6
+
+Cooperative Survival
+
+–
+
+7
+
+Government Roleplay
+
+–
+
+8
+
+Corporate Simulation
+
+g
+
+9
+
+FPS Military
+
+a   b   h
+
+10
+
+Strategy Game
+
+b   i
+
+11
+
+Roleplaying Games
+
+–
+
+$r^{\mathrm{q}}=0.037$   $r^{\mathrm{set}}=9/32$
+
+$+r^{\mathrm{q}},r^{\mathrm{set}}$
+
+1
+
+Military Roleplay
+
+a   b
+
+2
+
+Tank Combat Multiplayer
+
+c   i
+
+3
+
+Sci-Fi Roleplay
+
+–
+
+4
+
+Saber Combat
+
+c   d   e   f
+
+5
+
+Aircraft Carrier Simulation
+
+a   b
+
+6
+
+Cooperative Survival Games
+
+–
+
+7
+
+Competitive Racing
+
+–
+
+8
+
+Government Security Roleplay
+
+a
+
+9
+
+Corporate Management Simulation
+
+g   j
+
+10
+
+Tactical Shooter CQB
+
+a   h   k   l
+
+11
+
+Strategy Tycoon Games
+
+b
+
+12
+
+Multiplayer FPS
+
+a
+
+13
+
+Roleplaying Games
+
+–
+
+$r^{\mathrm{q}}=0.046$   $r^{\mathrm{set}}=12/32$
+
+Figure 9: Query sets generated for Example 2, whose history spans many games, in the same format as Figure  8 . Games are anonymized and labeled a–l in order of the policy that first covers them: military extraction shooter (a), military tycoon (b), multicrew tank combat (c), saber-combat action (d), sci-fi saber battleground (e), sci-fi roleplay (f), warehouse management tycoon (g), military FPS (h), Napoleonic-era battle game (i), storage-auction simulator (j), CQB training shooter (k), and tactical shooter (l). Games m–q appear only in the history: military roleplay (m), helicopter simulator (n), military strategy tycoon (o), CQB training game (p), and corporate roleplay (q); p and q are the sources of the queries discussed in the text. Coverage rises from $7/32$ to $12/32$ with the same number of queries as the base policy. Most of the gain comes from Tactical Shooter CQB and Corporate Management Simulation , which express minor interests from the history more specifically than their base-policy counterparts ( FPS Training , Corporate Simulation ) and reach games outside the base set.
+
+Experimental support, please
+view the build logs
+for errors. Generated by
+
+L
+A
+T
+E
+
+xml
+
+.
+
+Instructions for reporting errors
+
+We are continuing to improve HTML versions of papers, and your feedback helps enhance accessibility and mobile
+support. To report errors in the HTML that will help us improve conversion and rendering, choose any of the
+methods listed below:
+
+Click the "Report Issue" (
+
+) button, located in the page header.
+
+Tip: You can select the relevant text first, to include it in your report.
+
+Our team has already identified the following issues . We appreciate your time reviewing and reporting rendering errors we
+may not have found yet. Your efforts will help us improve the HTML versions for all readers, because disability
+should not be a barrier to accessing research. Thank you for your continued support in championing open access for
+all.
+
+Have a free development cycle? Help support accessibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion , and welcome developer contributions .
+
+We gratefully acknowledge support from our major funders ,
+member institutions , ,
+and all contributors.
+
+About ·
+Help ·
+Contact ·
+Subscribe ·
+Copyright ·
+Privacy ·
+Accessibility ·
+Operational Status (opens in new tab)
+

@@ -106,9 +106,9 @@ Table4固定框架比较direct/soft/hard/ZILN，10K的PEHE由25.94到20.26（下
 | 失败判据 | 极少转化者、硬支持关系不成立、收益仅来自成本变化/测试集锚定、同solver强基线持平，或长尾人群净损失超阈值。 |
 | 后续投入条件 | 多窗口同实际成本下稳定超强对照，再补代码/效应区间构造；监控是否影响动作需另做固定回退率试验。 |
 
-[返回阅读入口](因果营销论文地图/00-阅读入口.md) · [CanniUplift](CanniUplift.md) · [ReAlloc](ReAlloc.md)
+[[因果营销论文地图/00-阅读入口|返回阅读入口]] · [CanniUplift](CanniUplift.md) · [ReAlloc](ReAlloc.md)
 
-[本地原文 PDF](FunnelCausalNet_漏斗与收入.pdf)
+[[因果营销论文地图/原文/FunnelCausalNet_漏斗与收入.pdf|本地原文 PDF]]
 
 
 ## 2026-11-20 原文补核

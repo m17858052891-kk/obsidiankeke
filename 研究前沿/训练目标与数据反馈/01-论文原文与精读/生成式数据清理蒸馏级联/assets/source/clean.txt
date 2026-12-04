@@ -1,0 +1,727 @@
+Generative Curation Yields Bigger and Better Data for Pretraining LLMs
+
+Modern large language models (LLMs) are pretrained largely on data curated from the internet. Because of the web’s vast scale, pretraining relies on inexpensive curation: heuristic rules and classifiers to extract text from HTML and filter documents. We introduce Generative Curation with LLMs (GC-LLM), which replaces both stages with an LLM and a natural language specification of useful training data. The LLM follows the spec to transform raw HTML into training text or discard unsuitable documents. On a fixed pool of Common Crawl data, GC-LLM yields $13.5\times$ as many training tokens as DCLM and $1.3\times$ as many as Nemotron-CC. Across models with 157M, 1B, & 2.9B parameters and two LM evaluation suites, models pretrained on these tokens achieve lower bits per byte (bpb) than both baselines by up to $12.9\%$ . To make this approach practical at web scale, we distill GC-LLM into a fast cascade comprising FastText, a 26M-param transformer, and a 68M-param BERT model, which we call Generative Curation with Cascade (GC-Cascade). GC-Cascade agrees with the LLM curator on $94.6\%$ of filtering decisions and further reduces best observed bpb by $5.3$ – $9.1\%$ on 1B and 2.9B models. We use this cascade to construct Atlantic-CC, a 17.1T-token dataset, and release code and models to reproduce our data.
+
+
+
+1 Introduction
+
+Figure 1: Traditional Web Data Curation relies on a chain of rule-based extractors and filters, while GC-LLM and GC-Cascade perform the process with models. Generative Curation yields more tokens and lower loss on Uncheatable Eval using the DCLM-400M-1x Pool, extending the Pareto Frontier for data curation. True and projected corpus sizes, measured in tokens, are in parentheses.
+
+The internet is a rich source of diverse data for pretraining large language models (LLMs) ( Trinh and Le, 2019 ; Radford et al., 2019 ; Brown et al., 2020b ) . Specifically, the Common Crawl, a growing archive of websites dating back to 2008 ( Common Crawl Foundation, 2026 ) , contains over one quadrillion raw tokens of HTML and comprises a large share of the data used to train LLMs. Most of this data cannot be used directly for training: the web is full of boilerplate, spam, malformed text, and other material we would rather leave out of a training set. Filtering is therefore a necessity, but at the scale of the web, filtering itself becomes a computational problem: whatever method we use has to be cheap enough to run over trillions of tokens. As such open-source efforts like DCLM ( Li et al., 2024 ) , Nemotron-CC ( Su et al., 2025 ) , FineWeb ( Penedo et al., 2024 ) , and others ( Wenzek et al., 2020 ; Penedo et al., 2023 ; Soldaini et al., 2024 ) , rely heavily on heuristic filters & lightweight classifiers. These are fast enough to operate at web scale, but they can also be imprecise, leading to cascading errors in the resulting training data (see Figure 2 , left).
+
+Figure 2: Left : Traditional data curation pipeline (here DCLM ( Li et al., 2024 ) ) drops a math page due to the language ID and token repetition, and deletes code due to extraction rules. Right : On the same pages, our spec-driven curator retains both and preserves math and code formatting.
+
+Instead of writing heuristic rules, what if a human could review every website, decide what is useful, and manually reformat it into training data? Although humans cannot do this at scale, strong LLMs approach human capabilities on related tasks ( Zheng et al., 2023 ; Xu et al., 2024a ) . Inspired by this vision, we propose Generative Curation , where an LLM is provided with a document or “spec” describing useful training data and how to extract it (§ 3 ). The LLM follows the spec to transform raw HTML into training text or discard unsuitable documents. This yields both more data and better data when powered by a custom fine-tune of Qwen3 8B (See Figure 2 , right).
+
+Unfortunately, running even an 8B model on the entire Common Crawl would take an estimated $1.78\times 10^{26}$ FLOPs with a single spec, or about half of the compute needed to pre-train GPT-4.5 ( Epoch AI, 2026 ) . Since this is so expensive, we must distill further (§ 4 ). We condense our LLM + spec into a cascade of models and an extractor: a FastText classifier ( Joulin et al., 2017 ) , a small 25.9M parameter transformer ( Vaswani et al., 2017 ) , and a 68.4M parameter variant of ModernBERT ( Warner et al., 2025 ) , plus a Rust fork of Resiliparse ( Bevendorff et al., 2018 ) , all optimized to match the outputs of the Qwen3-8B model on the target spec. Our cascade brings the cost of a full pass down to at most $5.3\times 10^{21}$ FLOPs, closer to pretraining GPT-2 ( Epoch AI, 2026 ) .
+
+Testing on 10,364 Web Archive (WARC) files from the Common Crawl, the DCLM 400M-1x pool ( Li et al., 2024 ) , we find that 2.9B-parameter models trained on our GC-Cascade data achieve 7.6 to 36.3% lower bits per byte (bpb) on the Olmix LM eval suite ( Chen et al., 2026 ) compared to a set of five common Common Crawl datasets (§ 5 ). Additionally, our method curates up to 13.5 $\times$ more tokens than DCLM on the same fixed data pool. This broad coverage lets us tailor data mixes to specific domains and build stronger models for the social sciences, humanities, and STEM.
+
+In Section 6 , we show that Generative Curation leads to better extraction, filtering, and diversity than existing data curation approaches. We also address limitations, including LLM-induced preferences and hallucinations. Our final cascade resolves hallucinations by using our Resiliparse-based extractor. Using our cascade, we curate Atlantic-CC: a 17.1T-token dataset. We release our code, models, and data to enable reproduction and study of open-source pretraining data.
+
+2 Related Work
+
+Prior work uses LLMs for pretraining data curation through
+three broad approaches: selecting useful data, transforming
+its content, or extracting content from raw HTML.
+
+Perhaps the most common use of LLMs for pretraining data curation is to provide supervision for selecting useful pretraining data. The work introducing Phi-1 ( Gunasekar et al., 2023 ) uses GPT-4 annotations of educational value to train a classifier for selecting data. FineWeb-Edu similarly scales LLM judgments through an educational-quality predictor trained on synthetic annotations from an LLM ( Penedo et al., 2024 ; Lozhkov et al., 2024 ) . AskLLM ( Sachdeva et al., 2026 ) directly prompts an instruction-tuned language model to assess candidate training examples, using its predictions to rank and select data. Finally, QuRating ( Wettig et al., 2024 ) trains a quality scorer from pairwise LLM judgments across multiple criteria and samples documents to balance quality and diversity.
+
+Language models can transform existing documents to improve their utility for pretraining ( Niklaus et al., 2026 ; Nguyen et al., 2025 ; Yu and Xiong, 2026 ) . WRAP rephrases web text into different styles in order to train models more efficiently ( Maini et al., 2024 ) , and Nemotron-CC adds synthetic rephrasing on top of the data processing pipeline to increase diversity ( Su et al., 2025 ) . One of the most systematic explorations is HuggingFace’s FinePhrase, which investigates how rephrasing formats, generator models, and source data affect downstream performance ( Niklaus et al., 2026 ) .
+
+LLMs and neural models have also been used in extracting content from HTML. NeuScraper develops neural web extraction for pretraining corpora ( Xu et al., 2024b ) , while ReaderLM-v2 supports HTML-to-Markdown conversion and instruction-conditioned extraction ( Wang et al., 2025 ) . Dripper (MinerU-HTML) uses a lightweight language model for constrained HTML block labeling ( Liu et al., 2026 ; Ma et al., 2025 ) . DataOrchestra learns to coordinate selection, editing, and rewriting operations for individual text chunks as a compound system of models and tools ( Huang et al., 2026 ) . Concurrent to our work, ReScraper ( Yu et al., 2026 ) trains a single 0.6B model to remove boilerplate lines and output keep/delete/edit/rewrite decisions for a given page after preprocessing with MinerU-HTML’s renderer ( Liu et al., 2026 ) and BeautifulSoup. They similarly find that LLM based curation yields higher quality and more diverse data.
+
+Unlike most prior work, which focuses on plugging LLMs in as a single component on top of existing curation approaches, Generative Curation brings selection, extraction, and refinement together in a single LLM transformation from raw HTML to training text, governed by a shared natural-language specification. We then approximate a fixed specification with a lightweight classifier cascade and an adapted extractor, enabling large-scale curation.
+
+3 Introducing Generative Curation with LLMs (GC-LLM)
+
+Heuristic rules are tricky to get right for web data curation. As Figure 2 shows, rule-based extraction and filtering often break down when applied to new content domains: the web’s diversity makes it hard to anticipate every edge case, even when the right decision is easy to recognize from context. We instead propose Generative Curation: using an LLM and a natural-language spec to both filter and transform the data. The spec describes the desired behavior at a high level, while the LLM uses context to determine how to apply it to each example. Though the concept is simple, there are three components that require careful design: (1) the LLM, (2) the scaffolding for the LLM, (3) the spec.
+
+3.1 Model Selection
+
+Desiderata. We evaluate LLMs for Generative Curation on two properties. Content preservation asks if the output faithfully reproduces the content without dropping or adding material. Spec adherence tests if the output follows the formatting, filtering, and transformation in the specifications. We measure both by having gemini-3-flash-preview judge the extraction against the source HTML and the spec. Judge prompts are in Appendix A .
+
+Evals. We use the article extraction benchmark from Zyte ( Lopuhin, 2020 ) , which provides token-level ground truth for content preservation across 181 pages, but cannot measure spec adherence. We also create a custom benchmark of 50 HTML pages spanning seven categories (10 articles, 5 code, 5 math, 10 scientific, 5 tables, 5 long, 10 generic) paired with 11 specs drawn from prior work such as Rephrase the Web ( Maini et al., 2024 ) and Nemotron-CC-Math ( Mahabadi et al., 2026 ) , for a total of 550 (page, spec) pairs. Qwen3’s 32k context limits us to 124 / 181 article-extraction pages and 280 / 550 custom pairs. We eval everything on the same set of documents. We test Trafilatura ( Barbaresi, 2021 ) , Resiliparse ( Bevendorff et al., 2018 ) , GPT-OSS-120B, GPT-OSS-20B, Kimi-K2.5, GPT-5.1, and the off-the-shelf Qwen3 {8B, 1.7B, 0.6B}. We also distill Qwen3 {8B, 1.7B, 0.6B} using GPT-OSS-120B as a teacher (See Appendix C for details).
+
+Article extr. Custom benchmark
+
+Method Token F1 $\uparrow$ Cont. pres. $\uparrow$ Spec adh. $\uparrow$
+
+Existing Extractors
+
+Trafilatura 0.940 $\pm$ 0.01 0.320 $\pm$ 0.06 —
+
+Resiliparse 0.868 $\pm$ 0.01 0.960 $\pm$ 0.03 —
+
+LLMs ( $<$ 20B)
+
+Qwen3-0.6B 0.485 $\pm$ 0.03 0.129 $\pm$ 0.02 0.136 $\pm$ 0.02
+
+Qwen3-0.6B (Ours) 0.904 $\pm$ 0.01 0.575 $\pm$ 0.03 0.561 $\pm$ 0.03
+
+Qwen3-1.7B 0.820 $\pm$ 0.02 0.386 $\pm$ 0.03 0.361 $\pm$ 0.03
+
+Qwen3-1.7B (Ours) 0.921 $\pm$ 0.01 0.761 $\pm$ 0.03 0.675 $\pm$ 0.03
+
+Qwen3-8B 0.907 $\pm$ 0.01 0.825 $\pm$ 0.02 0.800 $\pm$ 0.02
+
+Qwen3-8B (Ours) 0.930 $\pm$ 0.01 0.900 $\pm$ 0.02 0.900 $\pm$ 0.02
+
+LLMs ( $\geq$ 20B)
+
+GPT-OSS-20B 0.908 $\pm$ 0.01 0.871 $\pm$ 0.02 0.836 $\pm$ 0.02
+
+GPT-OSS-120B 0.942 $\pm$ 0.01 0.950 $\pm$ 0.01 0.904 $\pm$ 0.02
+
+GPT-5.1 0.957 $\pm$ 0.01 0.961 $\pm$ 0.01 0.957 $\pm$ 0.01
+
+Kimi-K2.5-1T 0.969 $\pm$ 0.00 0.964 $\pm$ 0.01 0.993 $\pm$ 0.00
+
+Table 1: Token F1, Content Preservation & Spec Adherence pass rates. Distilled Qwen3-8B (Ours) leads in its class and approaches the GPT-OSS-120B teacher on all metrics. $\pm$ 1000-sample bootstrap stdev.
+
+Results. Table 1 shows that distillation from GPT-OSS-120B helps at every Qwen3 scale. Our final 8B distill is best-in-class below 100B parameters, even outperforming GPT-OSS-20B despite using 2.5 $\times$ fewer params. Its content preservation approaches Resiliparse, and its article-extraction Token F1 matches trafilatura. Unlike these rule-based extractors, however, it also achieves 90% spec adherence. Kimi-K2.5 leads with near-perfect spec adherence, but at a high cost. Considering these tradeoffs, we use our Qwen3-8B distill for the remainder of this report.
+
+3.2 Scaffolding
+
+Beyond the model, we also consider how to present the context and call the model. We use a DSPy-compatible prompt template ( Khattab et al., 2024 ) . We split curation into two specs, one for filtering and one for extraction; Appendix M shows an example of an earlier single-spec system for comparison. First, we use Resiliparse to provide plain text to the model and the filtering spec decides whether the document belongs in the corpus, (24k tokens input, 4k tokens for reasoning). Documents that survive this filter are passed to the extraction spec, which extracts training text from the raw HTML, limited to the <body> tags with <script> blocks removed. Extraction is performed without reasoning, in 18k-token chunks of input HTML. 1 1 1 Chunks are split at HTML block boundaries, never inside a code block, table row, or math span. Because chunked extraction without reasoning introduces more errors than short-document extraction with reasoning enabled, we run automatic guardrail checks and trigger repairs on failure; see Appendix Table 5 . In total, a kept document takes a minimum of two calls and an average of 3.05. Appendix Figure 7 illustrates the full GC-LLM harness.
+
+3.3 Spec Selection
+
+Spec changes enable rapid iteration on the system’s filtering and extraction behavior. We sampled 1,934 HTML pages from Common Crawl spanning 2013 to 2026, stratified across science, medical, Q&A forums, news, how-to, commerce, fiction, code, navigation, and index pages/junk using a keyword search. An author labeled all pages as “keep” or “drop”. 134 pages were flagged as top-quality, with the intention that they should certainly be kept. We set aside 585 pages (30 top-quality) as a held-out test set, and use the remainder to iterate on the spec. The resulting spec is quite permissive with the philosophy of optimizing for coverage of all forms of informative web content. On the test split, the two-spec system reaches 93.4% keep/drop accuracy with 100% of top-quality pages kept. We also produce gold extractions with Claude Sonnet 5, Gemini 3 Flash, and DeepSeek V4, and adjudicate disagreements with Opus 4.8 on 420 pages to test extraction. Our extraction spec reaches 0.805 token F1 agreement with our gold extractions. This filter and extraction pair is the spec behind every Generative Curation corpus in the remainder of the paper. Aligning with human judgment is a unique strength of Generative Curation. The full specs are in Appendix D .
+
+4 Converting Generative Curation into a Cascade (GC-Cascade)
+
+Running Qwen3-8B even in just the single-spec setting would cost $1.78\times 10^{26}$ FLOPs on the full Common Crawl. We distill this into an efficient model cascade that completes it in at most $5.3\times 10^{21}$ FLOPs, while maintaining our simplicity over existing data curation pipelines. Appendix F explains this figure and the cost of building the cascade. First, we distill the extractor into a rule-based program that reproduces the spec’s output on the pages the spec keeps. Then we distill the filter into a cascade of classifiers that reproduce the spec’s keep/drop decisions.
+
+Distillation Data. We run the two-spec system (§ 3 ) over the 10,364 WARC files of DCLM 400M-1x pool ( Li et al., 2024 ) . This produces extraction/filtering decisions on $\sim$ 474 million pages, which we sample to train our models. We randomly select 200 WARC files, at least one from every year from 2013 to 2022, for evaluation.
+
+Distilling the Extractor. We set aside 12,000 documents: 10k/1k/1k for train/dev/test. We start from Resiliparse ( Bevendorff et al., 2018 ) , a library for HTML-to-text extraction, and use Claude Fable 5 to port its extractor from Cython to Rust. First, we ensure the Rust port outputs identical text to Cython on the training data. Then we set Fable to optimize the extractor in an agent-driven research loop. Each cycle, the agent categorizes failures, forms a hypothesis to test, edits the extractor, re-scores the 1,000 dev pages, and benchmarks extraction efficiency. After 179 cycles, the agent introduced Markdown formatting, comment forum parsing, and a feature-based classifier for deleting HTML blocks, bringing ROUGE-5 F1 agreement with Qwen3-8B on the test split from 0.625 to 0.707.
+
+Figure 3: Relative Throughput and Agreement of our classifiers versus the full GC-LLM Qwen 8B system. We build our cascade by taking a Pareto-dominant config from each model family and tuning thresholds so they work together. Our final cascade achieves an F1 of 0.871 with $921\times$ the throughput.
+
+Distilling the Filter. We selected five pretrained encoders and three transformers trained from scratch and trained on 1M documents to inform our architecture selection (Appendix E ). Of these eight models, we selected two on the Pareto frontier of throughput and accuracy to scale to more data: Ettin-68M ( Weller et al., 2026 ) , a smaller ModernBERT ( Warner et al., 2025 ) variant, and a 25.9M-parameter pooled transformer trained from scratch that compresses each 64-token window into one vector before attention, scaling down its cost in context length. We also used FastText ( Joulin et al., 2017 ) for efficient CPU-based classification alongside extraction. We swept the following configurations, plotted in Figure 3 : Input representation (HTML or extracted text) for the selected models; Context length (1k, 2k, 4k, and 8k tokens) for the ModernBERT family; Data size (1M and 10M documents for Ettin-68M and ModernBERT-base; 1M, 10M, and 90M for the pooled transformer); and Data diversity (3.4–6.7M documents drawn from 80, 160, 256, or 640 WARC files) for FastText.
+
+Figure 3 shows the sweep and selected configurations for each family. The deployed pipeline chains the best configuration of each family and tunes the thresholds jointly. The final GC Cascade consists of the FastText classifier trained on 640 diverse WARC files for text input, the Pooled Transformer trained on 90M pages with a context length of 8k tokens, and the 68M-parameter Ettin variant of modernBERT with a 2k-token context length. Although pooled transformer variants Pareto-dominate FastText, we still include it because it runs on CPU, which lets us massively parallelize that segment of the pipeline across devices. After tuning the thresholds, it reaches 0.871 F1 agreement with our GC-LLM system while achieving $921\times$ the throughput.
+
+5 Generative Curation Trains Better Models
+
+5.1 Experimental Setting
+
+Here we ask whether data from Generative Curation trains better language models than data from existing pipelines. To isolate curation, we run every pipeline on the same pool of Common Crawl WARCs, re-weight each resulting corpus with Olmix, and train over 500 models across three model sizes and twelve compute budgets.
+
+5.1.1 Baseline Datasets
+
+For baseline data pipelines, we reproduce each dataset’s published pipeline on the raw WARC files of the DCLM 400M-1x Pool (2013-2022). We showcase an alternative reproduction strategy for the baselines in Appendix L . We include five baseline datasets. DCLM ( Li et al., 2024 ) applies URL filtering, language ID, heuristic filtering, deduplication, and model-based filtering. Nemotron-CC ( Su et al., 2025 ) uses a similar pipeline and adds synthetic rewrites of the data. We also report its organic (non-synthetic) data alone as Nemotron-CC (org) . Fineweb is a larger and less curated set of Common Crawl data ( Penedo et al., 2024 ) . FineWeb-Edu is a quality subset of Fineweb ( Lozhkov et al., 2024 ) . The authors used Llama 3 70B-Instruct to score FineWeb for educational quality and distilled that judgment into a small embedding-based linear regressor. Using this, the authors reduce FineWeb to the best 1.3T tokens. On our pool it keeps only 3.9B tokens, too few for Olmix to re-weight, so we report FineWeb-Edu only without mixing (Appendix H ). Resiliparse ( Bevendorff et al., 2018 ) is a rule-based HTML-to-text conversion tool used in data pipelines like DCLM. As a “no-filtering” baseline, we convert all WARC files’ HTML to text with Resiliparse and train on it all.
+
+5.1.2 Data Processing
+
+We use the DCLM 400M-1x WARC Pool as a fixed curation pool, a list of WARC files spanning 2013-2022. For GC-LLM, we use the spec we selected in Section 3 , and for GC-Cascade, we use the system described in Section 4 . For the Resiliparse baseline, we extract every page in the pool with Resiliparse and apply no filtering. For DCLM, Nemotron-CC, FineWeb, and FineWeb-Edu, we run our reproduction of each pipeline, including its own HTML extraction, on the same WARCs.
+
+We next turn to deduplication. The baselines include their own deduplication, which our reproductions run as published on our pool, but Resiliparse and Generative Curation need it. For both, we follow Marin’s deduplication ( Held, 2026a ) : exact-match deduplication, then MinHash-LSH with 286 permutations in 26 bands over 5-character n-grams (targeting a Jaccard similarity of 0.75) to find near-duplicate candidates. We remove a candidate only if a longer document in its cluster contains at least 75% of its word 3-grams, so pages linked only through a chain of partial matches survive.
+
+We decontaminate Resiliparse and Generative Curation against the nine Artificial Analysis Intelligence Index benchmarks, 339 lm-eval-harness tasks, and the validation sets our training runs track (Paloma, Uncheatable Eval, and LIMA). Following Marin’s pipeline ( Held, 2026a ) , we drop any document with a paragraph where at least half of the 13-grams (and at least two distinct ones) appear in an eval set. As in GPT-3 ( Brown et al., 2020a ) , 13-grams that are common in other text are treated as boilerplate rather than leakage. Beyond the common 13-grams Marin’s pipeline finds in a sample of Atlantic-CC, we count a 13-gram as common if it appears in at least 1,000 Atlantic-CC documents from three or more crawls, or in at least 100 StarCoderData files ( Li et al., 2023 ) (for licenses, imports, and other code scaffolding). This removes 0.01–0.06% of documents. We do not decontaminate the baselines.
+
+Last, rather than training on each corpus at its natural distribution, we re-weight it with Olmix ( Chen et al., 2026 ) , applied independently to every pipeline. This matters because evaluating on natural mixes forces an a priori decision about which data type to filter to. For instance, evaluating on math means the optimal curation decisions would cut non-math data. By mixing the data for our evals post-filtering, we are not penalized for retaining documents like literature, recipes, etc. To perform mixing we partition each corpus into 120 cells crossing 24 WebOrganizer topics ( Wettig et al., 2025 ) with five quality bins ( Held, 2026a ) , train a swarm of 363 small proxy models on sampled mixtures of these cells, fit a per-task law to scores on the 51-task Olmix evaluation suite, and solve for the mix that minimizes predicted score subject to a KL penalty toward the natural distribution and a cap on how many times any cell may be repeated. We additionally solve one mix per MMLU category (STEM, Humanities, Social Science) from the same swarm, fitting to the mean choice log-probability over that category’s subjects. Because these objectives pool far fewer tasks, the fitted laws are noisier, so we regularize the solve more strongly. Full settings are in Appendix G , and results without mixing are in Appendix H .
+
+5.1.3 Training and Evaluation
+
+We choose 3 parameter sizes from the Delphi scaling suite ( Held, 2026b ) : 157M, 998M, and 2.9B (hidden dimensions 512, 1536, and 2432), using a Qwen3 architecture with the Llama 3 tokenizer. Using the heuristic $\text{FLOPs}\approx 6ND$ for $N$ parameters and $D$ tokens ( Kaplan et al., 2020 ) , we set 12 distinct token budgets from $1e17$ to $9e20$ FLOPs. On this pool our reproductions yield 9.5B tokens for DCLM, 95.2B for Nemotron-CC (69.2B organic), and 44.8B for FineWeb, against 103.5B for GC-Cascade, 128.3B for GC-LLM, and 387.5B for Resiliparse. We still train every dataset at every budget, epoching whenever a budget needs more tokens than a dataset has. This simulates full scale, where a frontier model trained on 15T+ tokens would epoch over DCLM (3.8T) or Nemotron-CC (6.3T) several times. Since such models are beyond our compute budget, we shrink the data instead, and expect larger models on the full datasets to saturate the same way. We use the AdamH hyperparameters derived for the Delphi suite at each model size and compute budget (Appendix I ).
+
+For evaluation, we compute validation loss on Uncheatable Eval ( Jellyfish042, 2024 ) , a constantly changing corpus of recent high-quality tokens from BBC News, arXiv, GitHub, Wikipedia, and similar sources intended to postdate LLM training data cutoffs. In particular, we evaluate on the September 1–14, 2025 split. We also compute and average 51 tasks from the Olmix evaluation suite ( Chen et al., 2026 ) , comprising 19 coding tasks, 7 math tasks, 15 question-answering and reading-comprehension tasks, 6 basic-skills probes, and four MMLU categories. Every task is scored as bits per byte of the gold answer, and we report the unweighted mean over the 51.
+
+5.2 Results
+
+Figure 4: Olmix eval bpb on data mixes tuned for Olmix evals. All data from DCLM-400M-1x pool. At the 1B and 2.9B scales GC-Cascade reaches the lowest best observed bpb of any curation strategy, and at 157M GC-LLM does. DCLM is lowest at small budgets, but degrades quickly upon exhausting its unique tokens. FineWeb is not pictured because it filters code data, which makes it dramatically worse on our evals. Methods that curate fewer tokens degrade when trained on more tokens (due to epoching), but GC-LLM, GC-Cascade, and Resiliparse push the data frontier.
+
+Figure 5: Highest MMLU choice log-probability per target domain at the 1B scale (higher is better) swept from 3e18 to 3e20 FLOPs. Each plot represents training on a different data mix optimized for that domain. GC-Cascade dominates the top spot in every domain.
+
+GC-Cascade gets 7.6–14.6% lower best observed bpb on Olmix Evals than baselines at 2.9B. Figure 4 shows bits per byte (bpb) on the Olmix evals, and Figure 11 (appendix) shows results for Uncheatable Eval. DCLM leads at smaller budgets, but at 1B and 2.9B, GC-Cascade reaches the lowest best observed bpb on both evals. GC-LLM is slightly better than GC-Cascade at 157M, though both level out around 1.4 bpb on Olmix evals at that size.
+
+More tokens push the data frontier. Smaller datasets like DCLM saturate after 15–45B tokens, since this fixed pool only affords DCLM 9.5B unique tokens, after which it needs to epoch. Meanwhile, our datasets continue to improve well into the 100B token range. Although we impose these token limits, this reasonably simulates what would happen at higher data-limited budgets. Scaled up, this will enable training models well beyond the data limit of current released corpora (between 4-15T tokens) to regimes like Qwen3’s 36T-token run ( Yang et al., 2025 ) .
+
+Generative Curation enables more diverse data mixes. In Figure 5 we showcase the results of mixing each dataset towards MMLU domains: STEM, Humanities, and Social Science. For each, we report the average choice log-probability of correct answers, which Held et al. (2026) finds to be the most predictive of accuracy at scale. We find that our Generative Curation data is best across all domains. We attribute this steerability to the high coverage of data that we target with our spec (§ 3 ).
+
+6 Analyzing Generative Curation
+
+Section 5 shows that Generative Curation trains better models. Here we ask why, by checking each of the three things the spec asks the LLM to do: extract the page, decide whether to keep it, and transform it into training text. We also address failure modes of Generative Curation. Where possible, we compare against ReScraper ( Yu et al., 2026 ) , a concurrent LLM curator (§ 2 ), using the authors’ released code.
+
+WebMainBench ( $n{=}7{,}809$ ) Our Devset ( $n{=}412$ ) Our Devset: Target Content Recall
+
+Method F1 $\uparrow$ P $\uparrow$ R $\uparrow$ F1 $\uparrow$ P $\uparrow$ R $\uparrow$ Attr $\uparrow$ Code $\uparrow$ Math $\uparrow$ Table $\uparrow$
+
+Existing Extractors
+
+Trafilatura 0.609 0.695 0.590 0.753 0.847 0.735 0.398 0.793 0.440 0.766
+
+Resiliparse 0.628 0.602 0.725 0.817 0.787 0.880 0.836 0.933 0.823 0.895
+
+MinerU-HTML 0.900 0.893 0.945 0.815 0.812 0.845 0.362 0.908 0.823 0.966
+
+ReScraper (0.6B) 0.529 0.582 0.508 0.743 0.815 0.716 0.346 0.787 0.823 0.755
+
+Generative Curation with LLMs (GC-LLM)
+
+Qwen3-8B Distill 0.646 0.614 0.753 0.805 0.784 0.845 0.973 0.924 0.859 0.949
+
+GPT-OSS-120B 0.658 0.642 0.726 0.755 0.753 0.783 0.908 0.845 0.855 0.864
+
+GLM-5.3 0.708 0.693 0.769 0.895 0.887 0.917 0.984 0.942 0.900 0.988
+
+Generative Curation with Cascade (GC-Cascade)
+
+Resiliparse (Our fork) 0.696 0.663 0.795 0.828 0.797 0.889 0.918 0.942 0.823 0.972
+
+Table 2: Extraction quality on WebMainBench (WMB) and our devset. Generative curation leads every devset column and recovers the most target content. On WMB, it beats all baselines except MinerU-HTML, which was developed alongside WMB and makes similar editorial decisions.
+
+6.1 Better Extraction
+
+We evaluate extraction using our 412-document gold dev set (§ 3 ) and WebMainBench ( Liu et al., 2026 ) , a collection of 7,809 human-annotated pages indicating which DOM blocks should remain and ultimately be extracted with html2text ( Swartz, ) . We use ROUGE-5 scores for both benchmarks, and specifically for our devset we measure recall of specific content we have flagged as important (e.g., attributions such as in comments sections, math, code, tables). For all of our GC-LLM runs, we use the two-stage config with the same spec described in (§ 3 ).
+
+Generative Curation recovers content that existing extractors drop. Table 2 shows results on WebMainBench and our devset for all extractors. On our devset, the Cascade and GLM-5.3 lead. Trafilatura keeps 40% of comment attributions and 44% of math. MinerU-HTML keeps 36% of attributions and ReScraper, whose boilerplate removal is distilled from MinerU-HTML, keeps 35%, while every Generative Curation extractor keeps over 90% of attributions and over 82% of math. MinerU-HTML performs best on WebMainBench; however, MinerU-HTML was developed alongside WebMainBench and thus makes similar decisions on edge cases. Our extractors outperform Trafilatura and Resiliparse on WebMainBench. We also find that stronger models extract better . GLM-5.3 is the best extractor on our devset and second on WebMainBench. This suggests that better language models will improve Generative Curation’s efficacy.
+
+6.2 Better Coverage
+
+The web contains far more than math, code, and science, but today’s evaluations reward filtering toward those areas ( Li et al., 2024 ) . Generative Curation instead keeps every page a reader would find informative and leaves domain emphasis to mixing (§ 5 ).
+
+Figure 6: By filtering less aggressively (right), our data produces similar topic distributions to the web (demonstrated by Resiliparse), while other datasets produce more skewed distributions (left).
+
+Figure 6 shows the distribution of topics covered in the datasets we compare. We use WebOrganizer ( Wettig et al., 2025 ) to bucket data into 24 buckets, which we group into these six categories. Here, resiliparse serves as a useful representation of the true distribution of data on the web. Our systems share similar topic coverage to the web for all domains besides adult content. This contrasts with data like FineWeb-Edu, which is very opinionated about what counts as high-quality content. Using a simple URL match between kept documents, we determine that our data contains at least $87.3\%$ of the documents in DCLM and $82.8\%$ of the documents in FineWeb Edu. This breadth lets mixing target any domain, and it is consistent with our leading every MMLU category in Figure 5 .
+
+A natural worry for GC-LLM is that an LLM may collapse pages into templated, formulaic text, trading the web’s diversity for cleanliness. We test this on 1,000 pages kept by both GC systems, using the self-repetition score (SRS): the rate of 4-grams repeated across documents ( Salkar et al., 2022 ) . We use the SRS implementation from Shaib et al. (2025) . We also rephrase the same pages’ Resiliparse text with four WRAP prompts ( Maini et al., 2024 ) : Q/A, Easy, Medium, and Hard.
+
+WRAP Rephrasing
+
+Model Our Spec Q/A Easy Med Hard
+
+Qwen3-8B SFT 2.66 8.82 7.17 6.35 4.99
+
+GPT-OSS-120B 2.52 8.06 4.53 4.19 2.70
+
+GLM-5.3 2.68 7.02 5.55 4.72 4.75
+
+Table 3: Self-repetition score of extracted/rephrased text on 1k pages. Extraction with our spec is close to rule-based ( $\sim$ 2.75), while rephrasing often raises cross-doc repetition 1.7-3.3 $\times$ .
+
+6.3 Better Diversity
+
+Table 3 contains the self-repetition score for extractions using our spec versus rewrites from WRAP. On the same docs, Trafilatura scores 2.43 $\pm$ 0.19; Resiliparse scores 3.07 $\pm$ 0.18; and our GC Cascade Resiliparse Fork scores 2.78 $\pm$ 0.19. Our extractions have a self-repetition similar to the rule-based extractors, all within one standard deviation or below. ReScraper deletes 84 of the 1,000 pages, extracts nothing for 10 more, and scores 2.28 $\pm$ 0.21 on the remaining 906. Meanwhile, LLM rephrases are much less diverse, sometimes reaching $3.3\times$ . This suggests that our extractions preserve the page’s diversity rather than rewriting/rephrasing the text into a less diverse form.
+
+Hallucinations $\downarrow$ Spacing
+
+Method Major Med Minor Errors
+
+Rule-Based Extraction
+
+Trafilatura 0.0% 1.3% 0.7% 11.5%
+
+Resiliparse 0.0% 1.9% 1.9% 13.6%
+
+GC Cascade 0.1% 3.1% 1.7% 17.8%
+
+LLM-Based Extraction
+
+ReScraper (0.6B) 2.4% 4.3% 3.7% 5.2%
+
+Qwen3-8B Distill 1.6% 5.4% 8.5% 4.0%
+
+GPT-OSS-120B 2.0% 7.1% 7.3% 5.4%
+
+GLM-5.3 0.3% 2.9% 2.2% 1.9%
+
+Table 4: Share of 1,000 Common Crawl pages with hallucinations and spacing issues, by extraction method, judged by gemini-3-flash-preview. Among LLM extractors, stronger models have lower hallucination rates, suggesting this limitation is mitigated by scale.
+
+6.4 Limitations
+
+We examine two GC-LLM risks: hallucination , when the model writes text the page does not contain, and instruction-following failure , when the model decides on data irrespective of the spec.
+
+Hallucinations risk introducing incorrect information into the pretraining dataset. We use the same 1,000 documents from our diversity check. We first find $n$ -gram sequences that appear in the extraction but not in the HTML, which we flag and pass to gemini-3-flash as a judge to mark hallucinations. We define four types of issues. Major : invented claims, quotes, code, or facts that would mislead, or a corruption that changes a fact, quantity, name, or link target. Medium : a plausible detail the page never states (a name, number, date, or attribution), or a typo from the extractor. Minor : filler that adds no claim, such as an invented “Introduction” heading. Whitespace : the page’s own words with spaces lost where HTML elements were joined.
+
+Table 4 reports the share of pages with at least one finding of each kind. The few hallucinations from Rule-Based extractors come from things like misattributing a forum quote to the wrong user. The LLMs’ failures can be more serious, such as inventing routes in API documentation or entering repetition loops. Our distillation from GC-LLM to GC-Cascade resolved this issue. Of the 906 pages ReScraper extracts, it rewrites 34 of them. These 34 rewritten pages include 21 of the 24 pages with a major hallucination. Notably, GLM-5.3 had significantly fewer hallucinations, suggesting this is a limitation that may go away with scale. Still, fewer than 2% of pages had major errors even with our Qwen3-8B distilled model.
+
+LLM Influence (Instruction Following) arises when the model makes editorial decisions about how to curate the data that were not covered by the spec (or the model deliberately disregards the spec). In our experience, this was most likely to happen with refusals surrounding unsafe content or adult content. Occasionally the model refuses to extract a page. In practice, this may signal low-quality data if the model refuses to extract it; however, LLM preferences may taint data curation.
+
+Changing the spec requires rebuilding the cascade. The fine-tuned Qwen3-8B follows new specs without retraining, so the teacher data and fine-tuning are not repeated, but a new spec needs fresh GC-LLM labels and retrained classifiers, and a new extractor if it changes how pages are extracted. Labeling dominates this cost. Our classifiers need labels for only about 90M pages, which costs about $8\times 10^{21}$ FLOPs (Appendix F ).
+
+7 Conclusion
+
+Web curation pipelines have relied on chains of fast but imprecise rule-based extractors and filters, each step compounding the last, resulting in pretraining datasets stripped of useful web content. We introduce GC-LLM, which uses an LLM and a natural language spec to curate data, enabling a single readable document to debug and improve rather than rules spread across code and classifier weights. In order to run Generative Curation more efficiently, we distill it into a cascade small enough to run on the full Common Crawl (just 94M parameters total). Applied to the full Common Crawl, GC-Cascade produces Atlantic-CC, a 17.1T-token dataset. This pushes the frontier of open data availability. We find that models trained on our data achieve between $7.6\%$ and $36.3\%$ lower bpb on Olmix compared to models trained on existing datasets. We further validated the extraction quality, coverage, and diversity of our data. We release our code, models, and data to enable reproduction and to contribute to improved open-source pretraining data scale and quality.
+
+AI use statement
+
+In this work, we used generative AI tools for implementing methods with AI coding agents, cleaning datasets (as described in Section 4 ), developing figures, searching for related literature, editing human-written content for the main paper, drafting content for the appendix, and formatting bibtex for non-academic citations such as github repositories. We have not used generative AI tools during the ideation phase of this project, in devising our methodology, in proposing hypothesis, or in interpreting results. The rest of the required disclosure tasks are not applicable to this work. The lead author has reviewed all AI-assisted work. The methods were carefully tested against human-designed test conditions. The 420 cleaned extractions were manually spot checked. The figure and writing process was heavily human-in-the-loop as the content was being produced. The citation information was manaully validated. We take responsibility for the final content of this work, including text, claims or artifacts produced with the aid of generative AI.
+
+Reproducibility statement
+
+We take great care to ensure reproducibility of our data and results. We plan to release the source code for all of our experiments upon publication. In addition to the code, we describe the details of our method at length in Section 3 and Section 4 , with the Qwen3 distillation in Appendix C , the extraction guardrails in Appendix B , and the cascade architecture sweep and classifier training in Appendix E . We provide experimental details for reproducing our setting in Section 5 , the data mixing procedure in Appendix G , and the training hyperparameters for every model size and compute budget in Appendix I . We include both curation specs in Appendix D and the prompts for every LLM judge in Appendix A . In addition to our source code and experimental details, we will also release metadata pointing to the precise HTML documents in the WARC files that our GC-Cascade preserved when running over the entire Common Crawl, as well as the source code for our efficient Resiliparse fork. Together, these artifacts will enable the reproducibility of our Atlantic-CC dataset.
+
+Acknowledgments
+
+This work is part of the Marin Project and was supported by the Google TPU Research Cloud (TRC), Schmidt Sciences, and the DARPA AIQ program. We received additional support from the Stanford HAI–Google Cloud Credits Program and the Laude Institute Slingshots program. MR is supported by the Knight-Hennessy Scholars program, a Laude Institute Residency, and a Stanford School of Engineering Fellowship (the James D. Plummer Graduate Fellowship and the Johnston Family Graduate Fellowship). The authors would like to thank Jennifer Wang, Yanzhe Zhang, Vincent Huang, Valerie Chen, Changyu Chen, Caleb Ziems, Weixian Xu, Konwoo Kim, Jared Moore, David Heineman, Kaiyue Wen, Steven Cao, Ahmed Ahmed, Alec Radford, David Hall, Romain Yon, Rafal Wojdyla, Larry Dial, Mark Muchane, Saurabh Shah, Aryaman Arora, and Rohan Pandey, as well as the members of P-Lambda Lab, Open Athena, SALT Lab, and X Lab for helpful discussions and feedback on this work. We thank the Common Crawl Foundation, especially Greg Lindahl and Malte Ostendorff, for crawling the web, hosting our data, and their help along the way. Finally, we thank everyone who contributed to the World Wide Web, gathering the wealth of human knowledge for all to benefit and learn. This work does not necessarily reflect the position or policy of the government, and no official endorsement should be inferred.
+
+References
+
+Appendix
+
+Table of Contents
+
+Appendix A LLM Judge Prompts
+
+All three judges run gemini-3-flash-preview as DSPy ChainOfThought programs ( Khattab et al., 2024 ) . Each receives the spec given to the extractor, the page’s raw HTML, and the extracted text, and returns a structured list of findings; the boxes below reproduce each signature’s instructions and fields verbatim.
+
+Content preservation and spec adherence (Table 1 ). The content preservation judge lists omissions and the spec adherence judge lists spec violations, each rated minor, medium, or major. A (page, spec) pair passes a metric when its judge reports no major finding; a judge error counts as a failure. When the judge refuses a page, we retry once with the same prompt extended by a note explaining the research setting and allowing a high-level answer that does not quote the page.
+
+Hallucination (Table 4 ). A pre-filter first looks up every word trigram of the extraction in the page and marks the runs of words that no trigram covers. These candidate spans are highlighted inline with [[ ]] and passed to the judge, which confirms or dismisses each one. Afterwards, we discard mechanically any invented or corrupted finding whose span occurs verbatim on the page after normalizing case, whitespace, and dash and quote glyphs. Pages the judge refuses on the raw HTML are re-judged on the page’s visible text.
+
+Appendix B GC-LLM Harness
+
+We illustrate the complete GC-LLM Harness used in the main paper in Figure 7 . First we use Resiliparse to extract the main text which is passed to the LLM alongside the filter spec, and the LLM makes a determination to keep or drop the page. If the page is deemed worth keeping it is passed to the extraction LLM as HTML in chunks of 18k tokens.
+
+Figure 7: The GC-LLM harness. An LLM with the filter spec reads the Resiliparse text of each document and decides whether to keep it. Kept documents are extracted from HTML in chunks by an LLM with the extraction spec, and guards check extractions and trigger repairs (Table 5 ).
+
+Extraction fails in a small number of recognizable ways, and we add a check for each. Before extraction, we preprocess the HTML by removing <script> blocks, slicing to <body> , and stripping styles, comments, SVG, and layout attributes, and we place chunk boundaries after block-level closing tags, never inside a <pre> , <code> , table row, or math span. We categorize the failure modes as stemming from either the processing (script removal or chunk boundaries) or the extraction itself (repetition or dropped content). We invoke repair actions based on each. Our guardrails are described in Table 5 .
+
+Check Fires when Action
+
+View selection The page’s text lives inside its <script> blocks rather than its body Extract from the script-preserving view of the page
+
+Re-extraction The output covers much less of the chunk than the chunk’s readable text, drops most of its code, or ends mid-sentence Re-extract the chunk once at temperature 0.3, keeping it only if it is substantially longer and not itself repetitive
+
+Re-chunking The output is both short and largely made of text that does not appear in the input, the signature of a summary rather than a transcription Re-extract the page at half the chunk size, keeping it only if it is substantially longer
+
+Span removal Part of the output is a repeated line, a wall of index or tag entries, machine data copied out of a script, or a feed of other articles after the page ends Delete that span
+
+Table 5: Guardrails applied around the LLM extraction. Each triggers a fix: adjusting the preprocessing, re-extracting the chunk, re-chunking the document, or removing spans from the extraction.
+
+Appendix C Distilling Qwen for Generative Curation
+
+Preliminary experiments showed that GPT-OSS-120B handles specs of up to three distinct instructions with 93.3% adherence accuracy, so we train on three-instruction specs. Instructions are drawn from a pool of 40 atomic instructions in four categories: cleaning (e.g. remove PII or tracking IDs), filtering (drop documents not meeting a criterion such as language ID), syntax (output formatting, e.g. Markdown vs. plain text), and transform (add or restructure content, e.g. prepend a TL;DR). The pool contains 10 cleaning, 13 filtering, 10 syntax, and 7 transform instructions. Some instruction pairs are inherently incompatible (e.g. “extract only code blocks” with “output a summary at the end of the doc”); we maintain a manifest of incompatible pairs and reject sampled combinations that trigger it. To produce naturalistic training specs, we sample valid three-instruction combinations, slot them into a template, and have GPT-OSS-120B paraphrase the result using verbalized sampling ( Zhang et al., 2026 ) for surface diversity, yielding 127 unique training specs.
+
+Using these specs, we extract 84,389 documents from Common Crawl WARC files released in 2023 or later, after DCLM’s data cutoff ( Li et al., 2024 ) ; the post-cutoff constraint avoids contamination with the Section 5 evaluation. The resulting dataset comprises 39 million reasoning tokens and 21 million extraction tokens. We fine-tune Qwen3-8B for 1,319 steps using AdamW with a peak learning rate of $1\!\times\!10^{-5}$ , a cosine schedule with 3% linear warmup, weight decay 0.01, batch size 64, and sequence length 32,768 on a TPU v5p-16. Qwen3-0.6B and Qwen3-1.7B use the same recipe with three changes: they train on a larger distillation set of 601,502 extractions of 522,926 documents (about $7\times$ the 8B set) for 9,399 steps, with a peak learning rate of $2\!\times\!10^{-5}$ , on a TPU v5p-8, packing several documents into each 32,768-token sequence.
+
+Appendix D Final Extraction Specs
+
+D.1 Paired Specs (Separate Filter and Extraction)
+
+The two-phase pipeline uses two specs. The filter spec judges a plain-text rendering of the page with thinking on and emits a verdict. The extraction spec transcribes the script-stripped HTML with thinking off; long pages are split into chunks, and chunks after the first use the same spec with only its opening paragraph reworded to say that the input is one section of a longer page.
+
+D.2 Independent Specs
+
+Appendix E Filter Classifier Sweep and Training Details
+
+This appendix documents how we chose the classifiers in the cascade in Section 4 : what they predict and how we score them, what they train on, which architectures we considered, and every configuration plotted in Figure 3 .
+
+Our reference is ModernBERT-base ( Warner et al., 2025 ) , 149M parameters, which reaches 0.834 F1 at 1M training pages but processes only 21.5 documents per second per chip. We looked for architectures that keep its accuracy at higher throughput along three routes: smaller pretrained encoders of the same family (the Ettin encoders at 17M, 32M and 68M parameters ( Weller et al., 2026 ) , and ModernBERT-base pruned to its bottom 8 of 22 layers), shorter sequences inside the model (a funnel hybrid that runs four ModernBERT layers, mean-pools 8 $\times$ , and runs four more, warm-starting the first half; and a pooled transformer trained from scratch that pools every 64 tokens before its first attention layer), and small encoders trained from scratch (2- and 4-layer ModernBERT configurations). Table 6 lists the eight candidates with their throughput and F1 after training on 1M HTML pages.
+
+Model Init Params $L$ / $d$ Docs/s/chip F1
+
+ModernBERT-base (reference) pretrained 149M 22 / 768 21.5 0.834
+
+Ettin-68M pretrained 68M 19 / 512 36.4 0.830
+
+Ettin-32M pretrained 32M 10 / 384 85.1 0.816
+
+Ettin-17M pretrained 17M 7 / 256 172.3 0.805
+
+Pruned ModernBERT-base pretrained 79M 8 / 768 54.9 0.813
+
+Funnel hybrid partial 79M 8 / 768 92.9 0.808
+
+Tiny-4 scratch 24M 4 / 384 192.6 0.797
+
+Tiny-2 scratch 14M 2 / 256 516.1 0.777
+
+Pooled transformer scratch 25.9M 4 / 512 3,932.6 0.778
+
+FastText (640 WARC files) — — — 364 / core 0.796
+
+Table 6: Architecture sweep. Every model is trained on the same 1,000,000 HTML pages at 8,192
+tokens of context and scored on the 100k evaluation sample. $L$ is the number of transformer
+layers and $d$ the hidden width. Parameter counts include the 50,368-entry embedding table, which
+is why the pruned model keeps more than half of ModernBERT-base’s parameters with a third of its
+layers.
+
+The pooled transformer is the one architecture in the sweep that is not a ModernBERT variant. It tokenizes the page with the ModernBERT tokenizer and embeds each token in 256 dimensions. It then splits the sequence into 64-token windows and replaces each window with a single vector made by concatenating the window’s element-wise mean, maximum, and minimum, so an 8,192-token page becomes 128 vectors. A 4-layer transformer with hidden width 512, 8 attention heads, and an MLP ratio of 4 runs over these 128 vectors; it averages the outputs, and a linear layer produces the keep/drop logits. Attention therefore costs $128^{2}$ rather than $8{,}192^{2}$ per layer, which is why the model’s runtime barely changes between 1k and 8k tokens. Of its 25.9M parameters, 12.9M are the embedding table.
+
+Model Input Pages Context Docs/s/chip F1
+
+FastText HTML 3.35M (80 files) — 361 / core 0.789
+
+FastText HTML 6.66M (160 files) — 362 / core 0.798
+
+FastText HTML 6.00M (256 files) — 357 / core 0.792
+
+FastText HTML 5.63M (640 files) — 364 / core 0.796
+
+FastText text 5.63M (640 files) — 4,876 / core 0.810
+
+ModernBERT-base HTML 1M 8k 21.5 0.834
+
+ModernBERT-base HTML 10M 8k 21.5 0.860
+
+ModernBERT-base text 1M 8k 21.5 0.859
+
+ModernBERT-base text 10M 8k 21.5 0.874
+
+ModernBERT-base text 10M 2k 90.3 0.873
+
+Ettin-68M HTML 1M 8k 36.4 0.830
+
+Ettin-68M HTML 10M 8k 36.4 0.856
+
+Ettin-68M text 1M 8k 36.4 0.856
+
+Ettin-68M text 10M 8k 36.4 0.874
+
+Ettin-68M text 10M 4k 48.4 0.873
+
+Ettin-68M text 10M 2k 141.5 0.872
+
+Ettin-68M text 10M 1k 244.4 0.871
+
+Pooled transformer HTML 1M 8k 3,932.6 0.778
+
+Pooled transformer HTML 10M 8k 3,932.6 0.813
+
+Pooled transformer HTML 10M, 3 epochs 8k 3,932.6 0.806
+
+Pooled transformer, 62.7M HTML 10M 8k 3,591.3 0.814
+
+Pooled transformer HTML 90M 8k 3,932.6 0.827
+
+Pooled transformer text 1M 8k 3,932.6 0.813
+
+Pooled transformer text 10M 8k 3,932.6 0.833
+
+Pooled transformer text 90M 8k 3,932.6 0.842
+
+Table 7: Every configuration of the selected models in Figure 3 . “Pages” is the
+number of training pages (10M is 10,002,709 and 90M is 88,839,133); for FastText it is the number
+of training lines after subsampling, with the number of source WARC files in parentheses.
+“Context” is the number of tokens the model reads at scoring time. Text-input FastText is faster
+per core because extracted text is about 14 $\times$ shorter than the HTML.
+
+We follow the DCLM recipe ( Li et al., 2024 ) : 5 epochs, learning rate 0.1, 100-dimensional embeddings, word bigrams and a softmax loss, with the minimum token count raised from 1 to 500 so that singleton markup tokens do not bloat the model. Training pages are sampled with up to 3.5 drop-labeled pages per keep-labeled page, stratified across the source WARC files.
+
+All encoders are trained with AdamW at batch size 256 for one epoch over their training pages, with 200 warmup steps, gradient clipping at 1.0, and a maximum sequence length of 8,192 tokens, on TPU v6e. Pretrained encoders use a peak learning rate of $5\times 10^{-5}$ ; models trained from scratch use $3\times 10^{-4}$ . The 10M and 90M runs use the same recipe over more pages. Ettin-68M is deployed on the first 2,048 tokens of a page; because the pooled transformer’s cost is nearly flat in context (1.7 ms per 32-page batch at 1k tokens and 2.0 ms at 8k, where ModernBERT-base takes 37 and 362 ms), it always reads all 8,192.
+
+Table 7 lists every configuration of the selected models in the figure: both input representations, the context length sweep for the ModernBERT family, and the data-size sweep for all three families. Three patterns are visible. Text input beats HTML input for every model at every scale, by 0.014–0.035 F1 for the transformers and 0.014 for FastText. Context length does not matter for Ettin-68M once the input is text (0.871 to 0.874 from 1k to 8k tokens), but throughput falls 6.7 $\times$ across that range. Data size matters most for the pooled transformer, which gains 0.029 F1 from 1M to 90M text pages but nothing from 2.4 $\times$ more parameters (a 62.7M variant with embedding 384, hidden 768 and 6 layers) or from three epochs over the same 10M pages.
+
+Appendix F Compute Cost
+
+Section 4 compares the cost of running GC-LLM and GC-Cascade over Common Crawl. Here we explain both the cost of running and building the cascade. Throughout, we count forward-pass FLOPs as in Hoffmann et al. (2022, Appendix F) , with a multiply-add as two FLOPs.
+
+A request with $P$ prompt tokens and $O$ generated tokens, including reasoning, costs
+
+$F(P,O)=2N\,(P+O)+A\left(P^{2}+OP+\tfrac{O(O-1)}{2}\right).$
+
+The first term covers the weight matrices: each token passes through the $N=7.6\times 10^{9}$ parameters of Qwen3-8B outside its input embedding. The second covers attention, which costs $A=L\,(4n_{h}d_{h}+3n_{h})$ FLOPs for each pair of a token and a position it attends to, with $L=36$ layers of $n_{h}=32$ heads of size $d_{h}=128$ ( Yang et al., 2025 ) . As in Hoffmann et al. (2022) , the prompt contributes $P^{2}$ pairs, and each generated token attends to the prompt and to the tokens generated before it. We apply $F$ to a large sample of the single-spec system’s requests on 3,000 WARCs and scale to all of them, which gives $6.72\times 10^{22}$ FLOPs. Scaling by WARC count to the 7,925,398 WARCs of Common Crawl gives $1.78\times 10^{26}$ .
+
+The $5.3\times 10^{21}$ FLOPs count only the forward passes of the three classifiers. Each classifier runs only on the documents that the stage before it sends on, so the expected cost of an extracted document is
+
+$\mathbb{E}[F]=c_{\text{ft}}+p_{\text{ft}}\,c_{\text{pool}}+p_{\text{ft}}\,p_{\text{band}}\,c_{\text{ettin}},$
+
+where $c_{\text{ft}}$ , $c_{\text{pool}}$ , and $c_{\text{ettin}}$ are the mean forward-pass FLOPs of FastText, the pooled transformer, and Ettin-68M on the documents that reach them, $p_{\text{ft}}=0.58$ is the share of documents that pass FastText, and $p_{\text{band}}=0.35$ is the share of those that the pooled transformer is unsure about and sends to Ettin-68M. We measure both rates on 12,824 WARCs from our Common Crawl run, and the documents’ token lengths on a 100k-document sample. We charge each document the padded length the TPU processes rather than its true length, which overstates the cost. Ettin-68M is the largest model and accounts for 98% of $\mathbb{E}[F]$ . Multiplying by the 38,560 extracted documents in an average WARC and the 7,925,398 WARCs of Common Crawl gives $5.3\times 10^{21}$ FLOPs. HTML decoding and text extraction run on CPU and are not included.
+
+Building the classifiers takes four steps. First, GPT-OSS-120B writes the 84,389 teacher documents (Appendix C ). Second, fine-tuning Qwen3-8B on them took 60 hours on 8 TPU chips and $2.9\times 10^{20}$ FLOPs. Third, the fine-tuned model labels our pool with the two-spec system, which took 39.5 days and also produced the GC-LLM corpus of Section 5 . From a 40-WARC sample, we estimate that labeling costs $8$ – $10\times 10^{13}$ FLOPs per page, or about $4\times 10^{22}$ FLOPs for the pool’s 474M pages. Finally, training the two deployed classifiers took 513 TPU chip-hours and under $10^{20}$ FLOPs. Labeling dominates, so building the classifiers costs about $4\times 10^{22}$ FLOPs.
+
+Fitting the extractor uses no TPUs. The agent loop of Section 4 runs Claude through a subscription and scores each candidate extractor on CPU. Its 179 cycles ran in 3.8 days and made 228 commits.
+
+Rebuilding GC-Cascade for a new spec reuses the fine-tuned Qwen3-8B, so it skips generating teacher data and fine-tuning. It also needs labels for only about 90M pages, the size of the largest classifier’s training set, rather than the whole pool. At $8$ – $10\times 10^{13}$ FLOPs per page, labeling them and retraining the classifiers (under $10^{20}$ FLOPs) costs about $8\times 10^{21}$ FLOPs in total.
+
+Building GC-Cascade and running it once over Common Crawl costs about $5\times 10^{22}$ FLOPs, over 3,000 times less than running GC-LLM with a single spec.
+
+Every corpus except FineWeb-Edu, ours and the baselines alike, is mixed with the same procedure (Appendix G ): 363 proxy models trained at $3\times 10^{18}$ FLOPs each, or $1.1\times 10^{21}$ FLOPs per corpus. Since this cost does not depend on the curation method, we leave it out of the comparison.
+
+Appendix G Data Mixing Details
+
+Each corpus is partitioned into $24\times 5=120$ cells, crossing the 24 WebOrganizer topics ( Wettig et al., 2025 ) with five bins of the calibrated quality score of Held (2026a) (cut at $0.2,0.4,0.6,0.8$ ). Each cell is a mixing domain, and every pipeline is mixed independently over its own cells.
+
+For each corpus we train $K=363$ proxy models,
+one per candidate mixture. Mixtures are drawn from a Dirichlet centered on
+the corpus’s natural token distribution with concentration log-spaced in $[1,20]$ , and weights below $0.01$ are clipped to zero. $K=3(m+1)$ satisfies Olmix’s recommended over-determination for $m=120$ domains, and
+we hold $K$ fixed across corpora so that proxy compute does not confound the
+comparison. Each proxy is the 157M model from our ladder trained at $3\times 10^{18}$ FLOPs ( $\approx 4.3$ B tokens).
+
+Every proxy is evaluated on the 51-task Olmix suite
+of bits-per-byte scores over QA, code, and math benchmarks, including the
+four MMLU categories ( Hendrycks et al., 2021 ) , the seven Minerva MATH
+subjects ( Lewkowycz et al., 2022 ) , HumanEval ( Chen et al., 2021 ) , and
+MBPP ( Austin et al., 2021 ) in 17 languages. 2 2 2 OLMix reports 52
+metrics; we drop the basic_skills parent aggregate, which
+duplicates its six subskill entries in the flat mean. For the
+domain-targeted mixtures, every proxy is instead scored on all 57 MMLU
+subjects 5-shot, and the objective is the mean choice log-probability over
+the target category’s subjects (18 STEM, 13 Humanities, 12 Social Science).
+This contrastive signal scores the distractors along with the gold answer
+and remains informative at 157M, where accuracy sits at chance.
+
+For every task $i$ we fit a log-linear law $\hat{f}_{i}(\mathbf{p})=c_{i}+\exp(\mathbf{t}_{i}^{\top}\mathbf{p})$ from
+mixture $\mathbf{p}$ to score, and solve
+
+$\min_{\mathbf{x}\in\Delta^{m}}\;\frac{1}{n}\sum_{i=1}^{n}\exp(\mathbf{t}_{i}^{\top}\mathbf{x})\;+\;\lambda\,\mathrm{KL}(\mathbf{x}\,\|\,\mathbf{p}_{\text{nat}})\quad\text{s.t.}\quad x_{j}\leq kN_{j}/R,$
+
+where $N_{j}$ is the token count of cell $j$ , $R$ the target training budget,
+and $k$ the maximum number of epochs any cell may be repeated. Cells that no
+swarm mixture sampled (23 of 120 for GC-LLM, 35 for GC-Cascade,
+holding $<1\%$ of tokens) have no identifiable coefficient and are held at
+their natural share. We solve once per corpus and reuse the mixture at every
+point on the compute ladder.
+
+The general mixture uses $\lambda=0.01$ , $R=30$ B
+tokens, and $k=20$ . The domain-targeted mixtures use $\lambda=0.05$ and $R=100$ B tokens with $k=20$ unchanged; since the per-cell cap is $kN_{j}/R$ , the larger $R$ tightens it by a further $3.3\times$ on top of the
+stronger KL penalty.
+
+Appendix H Impact of Data Mixing
+
+In our main results we mix every dataset with Olmix (Appendix G ). We do this because we believe this is a more sound way to evaluate pretraining data as it more closely aligns to the downstream setting where the data will be used. Still, this raises the question of whether our gains come from curation itself or from data mixing. To test this, we remove Olmix entirely and train every dataset on its natural distribution, keeping everything else from Section 5 fixed.
+
+Figure 8 shows the results. Without mixing, DCLM edges out GC-Cascade (by 0.014 bpb, or 1.0%, on average across 25 matched model size and compute budget pairs), while GC-Cascade keeps nearly 11 $\times$ as many tokens (103.5B vs. 9.5B). GC-Cascade beats Nemotron-CC (with and without its synthetic data), Resiliparse, FineWeb, and FineWeb-Edu at every matched budget. GC-LLM beats FineWeb, FineWeb-Edu, and Nemotron-CC (org) at every matched budget but trails DCLM by 5.0% on average. Mixing helps every dataset on average, and it helps the broad corpora most: Olmix lowers bpb by 8.0% for GC-Cascade, 9.2% for GC-LLM, 9.0% for Nemotron-CC, and 10.5% for Resiliparse, compared to 4.8% for DCLM and 4.9% for FineWeb. We attribute this to coverage (§ 3 ): a corpus that keeps more kinds of content gives the mixer more to work with.
+
+Figure 8: Olmix eval bpb on natural data mixes, with no Olmix re-weighting. All data from DCLM-400M-1x pool. Dashed ticks mark where each dataset finishes its first epoch, so to the left of a tick that dataset has not seen any token twice. Without mixing, GC-Cascade comes within 1% of DCLM while keeping nearly 11 $\times$ as many tokens, and beats Nemotron-CC, Resiliparse, FineWeb, and FineWeb-Edu at every model scale and token budget.
+
+Appendix I AdamH Hyperparameter Configuration
+
+All pretraining runs in Section 5 use the AdamH optimizer
+and the closed-form hyperparameter recipe from the Delphi scaling suite ( Held, 2026b ) . Rather than tune hyperparameters per run, every setting is
+extrapolated from a single calibrated reference point along the scaling laws in
+Table 8 . This lets us train every model $\times$ budget
+cell with no per-cell tuning while keeping the comparison across curation
+methods fair.
+
+AdamH ( Wen et al., 2025 ) is a norm-preserving variant of Adam. For every linear weight matrix $W$ it replaces standard weight decay with a projection that holds the Frobenius
+norm $\lVert W\rVert$ fixed at its initialization value: after each Adam step the
+matrix is rescaled back to its original norm. Consequently AdamH has no weight-decay term; its learning rate $\eta$ plays the role of $\sqrt{\eta_{\text{Adam}}\cdot\lambda}$ (the peak LR $\times$ weight decay) in a
+conventional AdamW setup. All other parameters (embeddings, normalization gains,
+and biases) are excluded from the projection and updated by ordinary Adam with a
+separate learning rate $\eta_{\text{Adam}}$ . The recipe therefore carries two learning rates that scale by different laws.
+
+The anchor is the empirically optimal AdamH configuration for a $\sim$ 130M Qwen3
+model on a Nemotron mixture: batch $B_{0}{=}64$ , tokens $D_{0}{=}2.5\!\times\!10^{9}$ ,
+hidden size $512$ , sequence length $4096$ , with $\eta_{0}{=}6.30\!\times\!10^{-3}$ , $\eta_{\text{Adam},0}{=}6.56\!\times\!10^{-4}$ , $\epsilon_{0}{=}1.85\!\times\!10^{-8}$ , and $\beta_{2,0}{=}0.9999$ .
+
+Each model is fixed by its hidden size $d\in\{512,1536,2432\}$ , which sets
+the remaining architecture: $d/128$ attention heads, $d_{\text{ff}}{=}4d$ , and $L{=}\mathrm{round}\big(d/(55+4\log_{2}d)\big)$ layers. Given a FLOP budget $C$ ,
+the token count is $D=C/(3F)$ , where $F$ is the model’s forward FLOPs per token
+including attention (i.e. $6ND$ with attention counted). We choose the batch
+size to land near a fixed $S{=}2^{16}$ training steps, rounding up to the
+nearest power of two: $B=\lceil D/(S\cdot L_{\text{seq}})\rceil_{2}$ . All remaining
+hyperparameters then follow from $B$ and $D$ by the laws in
+Table 8 . If a law would leave its range (a learning rate
+at or above $10^{-2}$ , or $\beta_{2}$ at its floor of $0.9$ ), the batch is halved and
+steps extended until all values are in range. When $D$ is too small for even $B{=}8$ to reach $S$ steps (the smallest budget or two for each model), we hold $B{=}8$ and train for fewer steps.
+
+The recipe is a function of model size and FLOP budget only ; the dataset
+enters nowhere in the optimizer. At a fixed model and budget, every curated
+corpus and mixture therefore trains with identical optimizer settings, and
+any difference in loss is attributable to the data rather than to
+hyperparameters.
+
+Hyperparameter Scaling law Ref. value
+
+Learning rate $\eta$ $\eta_{0}\,\sqrt{B/B_{0}}\,(D_{0}/D)^{0.3}$ $6.30\!\times\!10^{-3}$
+
+Adam LR $\eta_{\text{Adam}}$ $\eta_{\text{Adam},0}\,\sqrt{r/r_{0}}$ $6.56\!\times\!10^{-4}$
+
+Epsilon $\epsilon$ $\epsilon_{0}\,\sqrt{r_{0}/r}$ $1.85\!\times\!10^{-8}$
+
+$\beta_{2}$ $\mathrm{clip}\!\big(\beta_{2,0}^{\,B/B_{0}},\,0.9,\,0.9999\big)$ $0.9999$
+
+$\beta_{1}$ fixed $0.9$
+
+Batch $B$ $\lceil D/(S\,L_{\text{seq}})\rceil_{2}$ , $S{=}2^{16}$ $64$
+
+Grad clip fixed $0.1$
+
+LR schedule 10% linear warmup, constant, linear decay to 0 over the final 20%
+
+$z$ -loss fixed $1\!\times\!10^{-7}$
+
+Table 8: AdamH hyperparameter recipe. $B$ / $D$ are the run’s batch size and token
+count; $B_{0}$ / $D_{0}$ the reference values; $r/r_{0}=(B\,D_{0})/(B_{0}\,D)$ . Learning
+rates are capped at $10^{-2}$ . The bottom block lists settings that are not
+scaled; both learning rates follow the same schedule.
+
+Appendix J Data Curation Ablations
+
+In this section we seek to answer the question: “what component makes GC-Cascade better than existing baselines?” In order to do this we propose two key ablations: filtering and extraction. For each ablation we hold all else fixed and just modify the object of study.
+
+Experimental Setup. For the filtering ablation we hold the Cascade Extractor (our Resiliparse fork, Section 4 ) fixed and vary the filter: No-Filter, the LLM Filter, and the Cascade Filter. The Cascade Filter arm is just GC-Cascade. For the LLM Filter arm we build a new corpus: we take every document GC-LLM keeps after deduplication, refetch its WARC record from Common Crawl by record ID, and re-extract it with the Cascade Extractor. For a No-Filter comparison we include the Resiliparse run on the same pool of WARCs.
+
+For the extraction ablation we hold the LLM Filter fixed and compare GC-LLM (LLM Extractor) to the re-extracted corpus from above (Cascade Extractor). Since both corpora contain the same documents, the new corpus keeps GC-LLM’s topic and quality labels, so every document stays in the same mixing cell, and it reuses GC-LLM’s Olmix mixture weights without re-fitting. We train 157M, 998M, and 2.9B parameter models across the same compute budgets as in Section 5 .
+
+Results. In Figure 9 we see that the LLM Filter (GC-LLM’s documents with the Cascade Extractor) and Cascade Filter (GC-Cascade) are remarkably similar in performance on the Olmix suite. This largely makes sense because the Cascade filter agrees on 94.6% of filtering decisions with the LLM filter. Filtering itself is significant as the “No-Filter” Resiliparse baseline underperforms both LLM Filtering and Cascade filtering. In Figure 10 we find that GC-Cascade gains an edge over GC-LLM because of the extraction quality. This doesn’t appear to matter for the small scale 157M parameter models, but at larger scales this grows until at 2.9B parameters the Cascade Extractor wins by 0.080 bpb on average (6.1% lower), and at all 6 compute budgets. In total we conclude both filtering and extraction matter for GC-Cascade’s success over baselines, but extraction is where it outperforms GC-LLM. This relates to the hallucination issues in GC-LLM discussed in Section 6 .
+
+Figure 9: Olmix eval bpb on data mixes tuned for Olmix evals, holding the Cascade Extractor fixed and varying the filter. All data from DCLM-400M-1x pool. Both the LLM Filter and the Cascade Filter beat No-Filter at every model size and token budget, even though No-Filter has 3.6 $\times$ as many tokens. The two filters are close, with the Cascade Filter slightly ahead (0.022 bpb on average).
+
+Figure 10: Olmix eval bpb on data mixes tuned for Olmix evals, holding the LLM Filter fixed and varying the extractor. All data from DCLM-400M-1x pool. Both corpora contain the same documents with the same mixture weights. The Cascade Extractor matches the LLM Extractor at 157M parameters, but wins at every token budget at 998M and 2.9B, despite producing 15% fewer tokens.
+
+Appendix K Additional Results
+
+Figure 11 repeats Figure 4 on Uncheatable Eval, and Figure 12 repeats Figure 5 at the 157M scale. Both show the same trends as the main results.
+
+Figure 11: Uncheatable eval bpb on data mixes tuned for Olmix evals. All data from DCLM-400M-1x pool. GC-Cascade achieves the lowest bpb of any curation strategy in 15 of 25 settings and GC-LLM in 4 more. DCLM is lowest only at smaller budgets. Additionally, methods that curate fewer tokens degrade when trained on more tokens (due to epoching), but GC-LLM, GC-Cascade, and Resiliparse push the data frontier.
+
+Figure 12: Highest MMLU choice log-probability per target domain at the 157M scale (higher is better) swept from 1e17 to 3e20 FLOPs. Each plot represents training on a different data mix optimized for that domain. GC-LLM or GC-Cascade methods dominate the top spot in every domain.
+
+Appendix L Alternative Baseline Reproduction
+
+In Section 5 , we reproduce each baseline by running its published pipeline on the raw WARC files of the DCLM 400M-1x pool. An earlier version of this work took a simpler approach: we collected each released dataset and kept only the documents that came from WARCs in the pool. Here we report results against these filtered releases and explain why we moved to reproductions.
+
+Filtering a release penalizes cross-crawl deduplication. The released datasets were deduplicated over far more data than our pool, which changes what survives filtering. For instance, suppose the same article was crawled in 2016 and again in 2019, and only the 2016 copy is in our pool. A dataset that deduplicates across crawls keeps just one of the two copies. If it keeps the 2019 copy, filtering to the pool removes the article entirely, even though running the pipeline on the pool alone would have kept it. The more data a dataset deduplicates over, the more documents it loses this way. DCLM-baseline deduplicates across crawls, but only within shards about 3.5 $\times$ the size of our pool, and FineWeb deduplicates within each crawl. Their filtered releases keep 77% (DCLM-baseline) and about 60% (FineWeb and FineWeb-Edu) of the tokens in our reproductions (Table 9 ). Nemotron-CC and Atlantic-CC, our released GC-Cascade dataset, deduplicate across every crawl they cover, so their filtered releases keep only 11% and 23%. At full scale, cross-crawl deduplication is a strength, since it removes repeated documents that per-crawl deduplication leaves in. On a small pool, it instead throws away documents that the pool contains, leaving these datasets fewer tokens and forcing them to epoch at lower budgets.
+
+Dataset Released, filtered to pool Reproduced on pool Kept
+
+DCLM 7.3B 9.5B 77%
+
+Nemotron-CC 10.1B 95.2B 11%
+
+FineWeb 28.0B 44.8B 63%
+
+FineWeb-Edu 2.3B 3.9B 60%
+
+Atlantic-CC / GC-Cascade 23.5B 103.5B 23%
+
+Table 9: Llama 3 tokens on the DCLM 400M-1x pool. Released, filtered to pool keeps the documents of each released dataset that come from the pool’s WARCs. Reproduced on pool runs the dataset’s pipeline on the pool (the corpora of Section 5 ). Kept is the ratio of the two. For GC-Cascade, the released dataset is Atlantic-CC. Nemotron-CC counts include its synthetic rewrites (2.8B released, 26.1B reproduced).
+
+GC-Cascade still beats the released baselines. Figures 13 and 14 repeat Figures 4 and 11 with the filtered releases of DCLM-baseline and Nemotron-CC in place of our reproductions. Resiliparse, GC-LLM, and GC-Cascade are unchanged. At 2.9B parameters, GC-Cascade gets 9.3% lower best observed bpb than DCLM-baseline and 17.5% lower than Nemotron-CC on Olmix evals (9.2% and 18.6% on Uncheatable Eval). GC-LLM also beats both at every model size, though only by 0.2% against DCLM-baseline at 2.9B on Olmix evals.
+
+Our reproductions are stronger baselines than the releases. With Olmix mixing, our DCLM reproduction gets lower bpb than DCLM-baseline in all 25 matched model size and compute budget pairs (by 0.035 bpb on average), and our Nemotron-CC reproduction beats its release in all 25 (by 0.125 bpb). For FineWeb, neither is consistently better. Comparing against our reproductions, as we do in Section 5 , is therefore the harder test for our data.
+
+Without mixing, GC-Cascade matches DCLM-baseline. Figure 15 repeats Figure 8 with the released baselines, and adds Atlantic-CC filtered to the pool the same way. Without Olmix, GC-Cascade comes within 0.5% of DCLM-baseline on average across the 25 matched pairs (DCLM-baseline is lower in 17), and beats Nemotron-CC, FineWeb, and FineWeb-Edu at every matched budget. Mixing helps the released baselines less than it helps our data: Olmix lowers bpb by 2.8% for DCLM-baseline, 2.6% for Nemotron-CC, and 7.3% for FineWeb, compared to 8.0% for GC-Cascade (Appendix H ). For FineWeb-Edu, mixing actually raises bpb by 2.1%. We attribute this to its size: 2.3B tokens leave the mixer little room. 3 3 3 For FineWeb and FineWeb-Edu, over the 22 pairs where both the natural and the mixed run exist.
+
+Atlantic-CC pays the same deduplication penalty. Atlantic-CC is the GC-Cascade data we release, deduplicated across all of its crawls, so filtering it to the pool leaves 23.5B tokens against GC-Cascade’s 103.5B. Without mixing, Atlantic-CC is worse than GC-Cascade and DCLM-baseline at every matched budget (by 3.3% and 3.8% on average), but it still beats Nemotron-CC (by 5.1%) and both FineWeb datasets (by over 27%) at every matched budget.
+
+Figure 13: Olmix eval bpb on data mixes tuned for Olmix evals, as in Figure 4 , but with the released DCLM-baseline and Nemotron-CC datasets filtered to the DCLM-400M-1x pool. Resiliparse, GC-LLM, and GC-Cascade are the corpora of Section 5 . GC-Cascade or GC-LLM has the lowest bpb in 18 of 25 settings, including every setting at $2\times 10^{20}$ FLOPs and above. DCLM-baseline is lowest only at smaller budgets.
+
+Figure 14: Uncheatable Eval bpb for the data mixes of Figure 13 . GC-Cascade has the lowest bpb in 21 of 25 settings, and GC-LLM in the other 4.
+
+Figure 15: Olmix eval bpb on natural data mixes, with no Olmix re-weighting, as in Figure 8 , but with the released baselines filtered to the DCLM-400M-1x pool. Atlantic-CC (released) is our GC-Cascade release, filtered the same way; it is missing one run (157M parameters at $2\times 10^{20}$ FLOPs). Dashed ticks mark where each dataset finishes its first epoch. Without mixing, GC-Cascade comes within 0.5% of DCLM-baseline, and beats Nemotron-CC, FineWeb, FineWeb-Edu, Resiliparse, and Atlantic-CC at every matched budget.
+
+Appendix M An Example of Single-Spec Curation
+
+Before settling on the two-spec design of Section 3.2 , we built a Single-Spec system and ran it over the same 10,364-WARC DCLM-400M-1x pool. A
+single Qwen3-8B call, with reasoning, reads a page’s raw HTML and either discards it or
+emits training text. We include the resulting corpus, Single-Spec (High Quality), as an
+example of single-spec curation next to our two-spec systems. It is not a controlled
+ablation. Besides the change in structure, it uses a different and much stricter spec:
+the page must be in English, contain roughly 300 or more words of prose, and meet a high
+bar for educational value, with a target of keeping about one page in ten. Our final
+filter spec is permissive by design (Section 3.3 ).
+
+A Single-Spec call must fit the raw HTML, the reasoning trace,
+and the extracted text within the model’s 32,768-token context, with 6,144 tokens
+reserved for output. Pages whose raw HTML was too long to fit were dropped before reaching
+the model, and so were never judged. The two-spec design avoids this limit: the filter
+reads a plain-text rendering of the page, which is far more compact than HTML, and
+extraction runs on 18k-token chunks, so pages of any length can be kept.
+
+Figure 16 shows Olmix eval bpb for Single-Spec
+(High Quality), GC-LLM, and GC-Cascade, using the same data-mixing procedure as
+Figure 4 . At small and moderate token budgets, Single-Spec (High
+Quality) reaches slightly lower bpb than GC-Cascade (by up to 0.05 at 1B and 2.9B) and lower bpb than GC-LLM at the 1B and 2.9B scales.
+It yields 21.3B tokens, against 128.3B for GC-LLM and 103.5B for GC-Cascade. 4 4 4 Single-Spec (High Quality) predates the deduplication and decontamination of Section 5 and uses an earlier version of both. At the
+largest budgets, its bpb flattens or rises as training repeats its data, while GC-Cascade
+continues to improve.
+
+Figure 16: Olmix eval bpb on data mixes tuned for Olmix evals, for an example single-spec
+corpus, Single-Spec (High Quality), and our two-spec systems, GC-LLM and GC-Cascade. All
+data from the DCLM-400M-1x pool. Single-Spec (High Quality) also uses a much stricter
+spec, so this is not a controlled comparison of the two designs.
+
+Appendix N Better Domain-Specific Data with GC-LLM
+
+In Section 5 we used GC-LLM to control which web content entered the training corpus. Here we use the same tool to control the format of that content once it has been selected. As a case study, we continue pretraining Qwen3 base models on URL pools drawn from math, coding, and medical domains, and compare data curated by GC-LLM against data extracted by Resiliparse. We show that applying a small amount of LLM filtering and rephrasing, rather than training on Resiliparse plain text, leads to significant improvements.
+
+For each domain we hold the input source URLs constant and vary only the curation step. Resiliparse converts HTML to plain text. GC-LLM, using our Qwen3-8B distill (§ 3 ), takes the same HTML and a single domain-specific spec that asks it to reformat content into a question/reasoning/answer structure where applicable (mostly forum sites). The pools differ in size and character: code draws from 47 hosts spanning Q&A communities, language and framework documentation, and tutorial sites; math is restricted to three Q&A forums drawn from sources flagged by Nemotron-CC-Math ( Mahabadi et al., 2026 ) as rich in mathematical content; medical draws from 13 sources, comprising six Q&A forums, six clinical-reference sites, and PubMed/NCBI for biomedical literature. The spec content is in Appendix D .
+
+For each domain we define a validation set (for hyperparameter selection) and a test set (the headline metric in Table 10 ). For math we use Minerva Math 4-shot ( Lewkowycz et al., 2022 ) as the test set and GSM8K Platinum 8-shot CoT ( Vendrow et al., 2025 ) for validation. For code we use HumanEval 0-shot pass@1 ( Chen et al., 2021 ) as the test set and Mostly Basic Python Puzzles (MBPP) 3-shot pass@1 ( Austin et al., 2021 ) for validation. For medicine we use 5-shot MMLU ( Hendrycks et al., 2021 ) scored by log-likelihood, since the task is multiple choice rather than generative. We use mmlu_college_medicine for validation and mmlu_clinical_knowledge for test.
+
+We continue pretraining Qwen3 base models at 0.6B, 8B, and 14B. Each model trains for one epoch over the curated corpus, so Resiliparse runs take more optimizer steps (Resiliparse yields 2–4 $\times$ more tokens than GC-LLM). For each (model, domain, curation method) cell we sweep learning rate and batch size, with weight decay and warmup tuned for the largest sweeps. At 8B and 14B we run a fresh sweep on code and transfer three configurations to math and medical rather than sweeping per domain. We hold the cosine schedule, maximum sequence length of 4096, and single epoch fixed for all runs, and report the test score of the cell with the highest validation accuracy.
+
+Tokens Qwen3-0.6B-Base Qwen3-8B-Base Qwen3-14B-Base
+
+Domain Benchmark G R Base $\Delta$ G $\uparrow$ $\Delta$ R $\uparrow$ Base $\Delta$ G $\uparrow$ $\Delta$ R $\uparrow$ Base $\Delta$ G $\uparrow$ $\Delta$ R $\uparrow$
+
+Code HumanEval 260M 793M 30.5 +3.0 +0.6 64.6 +3.7 -7.9 54.3 +23.1 +15.2
+
+Math Minerva Math 253M 490M 26.7 +3.1 -3.8 49.4 +3.2 +0.8 53.6 +8.4 +1.2
+
+Medical MMLU Clinical 560M 2.43B 62.3 -0.4 -0.4 80.4 +0.8 +0.4 83.0 +1.1 +0.4
+
+Table 10: Continued pretraining of Qwen3 base models, by curation method and scale. GC-LLM (G) matches or beats Resiliparse (R) in every (scale, domain) cell despite training on 2–4 $\times$ fewer tokens. $\Delta$ values are gains over base.
+
+In every (scale, domain) cell, GC-LLM data improves over base by more than Resiliparse data (Table 10 ). The one exception is 0.6B medical, where both sources slightly decrease performance. At 14B the gap between GC-LLM and Resiliparse reaches 7.9 points on HumanEval and 7.3 on Minerva Math. The 14B HumanEval gain comes with a caveat: Qwen3-14B-Base wraps its outputs in markdown code fences that lm-evaluation-harness does not strip, breaking pass@1 grading. Re-grading the baseline samples with the fences stripped lifts pass@1 from 54.3 to 72.6, so $\sim$ 18 points of the raw +23.1 reflect format hygiene and only $\sim$ 5 reflect genuine capability improvement. The artifact does not appear at 0.6B or 8B, where base models rarely emit fences. These results show that GC-LLM delivers real gains for domain-specific data curation.
+
+Appendix O Budget-Aware Generative Curation
+
+Goyal et al. (2024) show that data filtering should be compute-budget aware: training with a larger compute budget benefits from less aggressive filtering. Mohri et al. (2026) extend this insight to LLMs and argue that at $10^{30}$ FLOPs it will be possible to drop data filtering altogether. Nemotron-CC argues that DCLM filters too aggressively and proposes relaxed filters ( Su et al., 2025 ) . Finally, Rathi and Radford (2026) argue for filtering at the token level rather than the document level, to preserve as much content as possible.
+
+GC-LLM offers a single mechanism that covers each of these recommendations: by changing only the instructions in the spec, we can make curation less (or more) aggressive, down to deciding which parts of a page to keep. In this appendix we ask whether choosing the spec according to the compute budget keeps GC-LLM on the Pareto frontier as the budget grows.
+
+O.1 Setup
+
+We write three specs that apply progressively weaker quality filters. High Quality (HQ) sets an extreme quality bar and keeps only pages that “teach the reader” with at least $\sim$ 300 words of carefully written prose. Medium Quality (MQ) keeps coherent prose that conveys information, ideas, narrative, or experience, and drops pages with fewer than five substantive sentences. Low Quality (LQ) is a minimal filter that removes only boilerplate, site machinery (login, error, and index pages), and pages with under $\sim$ 50 words of content. These specs predate the final spec in Appendix D . Each is a single spec that both filters and extracts in one call, and all three are run with our Qwen3-8B distill (§ 3 ). The full specs are in Appendix D .
+
+We extract subsets of $\{100,500,1\mathrm{k},2\mathrm{k},3\mathrm{k}\}$ WARC files from the DCLM 400M-1x pool with each spec, and apply exact-match and MinHash-LSH fuzzy deduplication with the parameters of Section 5 , keeping one document per near-duplicate cluster. Unlike Section 5 , we train on each corpus as extracted, without Olmix re-weighting, and epoch whenever a budget requires more tokens than the corpus contains.
+
+We follow the procedure of Section 5 , using the AdamH hyperparameters derived for the Delphi suite ( Held, 2026b ) at each model size and compute budget, but additionally vary the size of the source pool. Starting from the 3,000-WARC pool, we scale the pool down to $\{2000,1000,500,100\}$ WARCs and choose model sizes that keep the ratio of model size to pool size roughly fixed. The hyperparameter recipe depends only on model size and compute budget, so runs with the same model size and budget use identical optimizer settings at every pool size, and differences in loss are attributable to the data. We evaluate every run by macro-averaged loss on the same Uncheatable Eval split as Section 5 ( Jellyfish042, 2024 ) .
+
+O.2 Results
+
+Figure 17: Uncheatable Eval macro loss for a 157M-parameter model trained on data curated from 100 WARC files with five curation strategies (unique tokens in the legend). Dashed vertical lines mark one epoch of each corpus, and shading marks the best strategy. HQ is best up to 1.6B tokens, MQ up to about 4.6B tokens, and LQ up to about 6.6B tokens, after which Resiliparse overtakes at the largest token budgets.
+
+Figure 18: Predicted best spec as a function of parameter count and compute budget, from our modified version of the Sedova et al. (2026) scaling law (Appendix O.3 ). Pink (LQ), yellow (MQ), and green (HQ) regions mark where the fit prefers that spec in more than 95% of 100 bootstrap resamples. Orange (LQ/MQ) and lime (MQ/HQ) mark regions where the resamples do not confidently separate the two adjacent specs. Dotted lines mark the transitions under the point-estimate fit. Points are configurations we trained, colored by the spec with the lowest observed loss. Along the Chinchilla-optimal line (orange), HQ remains the best of the three specs up to 10T parameters.
+
+Figure 17 shows a sweep of token budgets for a 157M-parameter model trained on data from 100 WARC files with five curation strategies: the three specs, DCLM, and Resiliparse. GC-LLM is best up to $\sim$ 6.6B tokens: the HQ spec wins below 1.6B tokens, MQ wins until about 4.6B tokens, and LQ wins until 6.6B tokens, beyond which unfiltered Resiliparse text is best. 6.6B tokens is roughly twice the Chinchilla compute-optimal budget for this model size ( $20\times 157\mathrm{M}\approx 3.1$ B tokens). This example uses a small, fixed pool, which raises the question of how the choice of spec behaves at the scale of the full Common Crawl.
+
+To answer this, Figure 18 shows the spec predicted to be best for a given parameter count and compute budget, according to the scaling law fit in Appendix O.3 . At the Chinchilla compute-optimal ratio of 20 tokens per parameter, the point-estimate fit prefers the HQ spec through 10T parameters, and HQ is preferred in more than 95% of bootstrap resamples through 10B parameters. When training well beyond compute-optimal, however, the fit predicts regimes in which a less aggressive spec is the better choice.
+
+O.3 Scaling Law Fit
+
+This section gives the full form of the modified scaling law behind Figure 18 and details how we fit it. We fit the law to all runs across the three specs (LQ, MQ, HQ) and the WARC scales $\{100,500,1\mathrm{k},2\mathrm{k},3\mathrm{k}\}$ , varying model size $N$ and tokens trained $D$ ( $299$ runs in total). The fitted quantity is Uncheatable Eval macro loss.
+
+We build on the size-dependent, data-constrained scaling law of Sedova et al. (2026) , which itself extends Muennighoff et al. (2025) . It predicts loss from three quantities—model size $N$ , total tokens trained $D$ , and the number of unique tokens $U$ —as
+
+$L(N,D,U)=E+C\,N^{-\beta}+B\,N^{\delta}\,D_{\mathrm{eff}}(D,U)^{-\alpha}.$ (1)
+
+Here $E$ is the irreducible loss, the term $C\,N^{-\beta}$ captures the gain from more parameters, and the term $B\,N^{\delta}\,D_{\mathrm{eff}}^{-\alpha}$ captures the gain from data, where $D_{\mathrm{eff}}$ is the effective number of tokens: the raw count discounted for repetition. The exponent $\delta$ , the contribution of Sedova et al. (2026) over Muennighoff et al. (2025) , couples the value of data to model size, encoding that larger models exhaust a fixed corpus faster and then become data-bottlenecked. The behavior of the law therefore hinges on the form of $D_{\mathrm{eff}}$ .
+
+Writing $\varepsilon=D/U$ for the number of epochs over the unique corpus, prior work models effective data as a monotonically increasing, saturating function of repetition,
+
+$D_{\mathrm{eff}}^{\,\mathrm{sat}}(D,U)=U\,R_{D}\!\left(1-e^{-\varepsilon/R_{D}}\right),$ (2)
+
+which approaches a finite ceiling as $\varepsilon$ grows: each additional epoch helps less than the last, but never hurts. The horizon $R_{D}$ sets how quickly returns flatten. Empirically, however, past a corpus-dependent number of epochs, loss does not merely plateau but rises as the model overfits a small, heavily repeated corpus (e.g., DCLM and Nemotron in Figure 4 , and Figure 17 ). No monotone $D_{\mathrm{eff}}$ such as equation 2 can express this upturn.
+
+We therefore multiply the saturating term by a decaying factor, so that effective data peaks and then declines with excess repetition:
+
+$D_{\mathrm{eff}}(D,U)=\underbrace{U\,R_{D}\!\left(1-e^{-\varepsilon/R_{D}}\right)}_{\text{saturation}}\times\underbrace{e^{-\varepsilon/R_{\mathrm{decay}}}}_{\text{over-epoching}}.$ (3)
+
+The first factor is the saturation of equation 2 . The second is our addition: it discounts effective data once repetition becomes excessive, governed by an independent scale $R_{\mathrm{decay}}$ that sets when over-epoching begins. The two scales must be decoupled, since a single parameter cannot set both where the curve flattens and where it bends upward. Substituting equation 3 into equation 1 gives our complete model. Because $D_{\mathrm{eff}}$ now decreases for $\varepsilon\gg R_{\mathrm{decay}}$ , the data term $B\,N^{\delta}D_{\mathrm{eff}}^{-\alpha}$ turns upward at high epoch counts, reproducing the observed over-epoching degradation while recovering the saturating behavior of prior work in the low-repetition regime.
+
+We fit equation 1 jointly across the three specs. The irreducible loss $E$ , the parameter-scaling constants $(C,\beta)$ , and the two repetition scales $(R_{D},R_{\mathrm{decay}})$ are shared across specs, while the data-term parameters $(B,\delta,\alpha)$ are fit per spec, for a total of $5+3{\times}3=14$ free parameters. We minimize the Huber loss between predicted and observed log-loss over all $299$ runs, using basin-hopping with $100$ random restarts of an L-BFGS-B inner optimizer to escape poor local minima. We fit on all runs, including those past the loss minimum: the over-epoching upturn is exactly the signal that identifies $R_{\mathrm{decay}}$ , so clipping it would remove the information the new term is meant to capture. Table 11 reports the fitted parameters. The fit attains an aggregate RMSE of $0.085$ in loss units, with per-spec $R^{2}\geq 0.98$ .
+
+LQ MQ HQ
+
+Shared
+
+$E$ $1.810$
+
+$C$ $1156.9$
+
+$\beta$ $0.349$
+
+$R_{D}$ $1.468$
+
+$R_{\mathrm{decay}}$ $67.96$
+
+Per spec
+
+$B$ $52.5$ $67.4$ $82.8$
+
+$\delta$ $0.185$ $0.187$ $0.198$
+
+$\alpha$ $0.378$ $0.398$ $0.425$
+
+$R^{2}$ $0.994$ $0.992$ $0.983$
+
+Table 11: Fitted parameters of the modified scaling law equation 1 . $(E,C,\beta,R_{D},R_{\mathrm{decay}})$ are shared across specs; $(B,\delta,\alpha)$ are fit per spec. Aggregate RMSE $=0.085$ across $299$ runs.

@@ -1,0 +1,640 @@
+YUANBAO
+
+Yuanbao-Reranker v1.5
+
+Joint Pruning of FFN Width, Attention Heads, and Layers
+
+Jiahao Cao  Dezhi Ye ‡ Hongyuan Xu  Jie Liu  Haijin Liang  Haibo Shi  Jin Ma
+
+Yuanbao Search, Tencent Inc. $\cdot$ Technical Report, November 2026
+
+1 Introduction
+
+Foundation-model rerankers provide strong relevance modeling across languages, domains, and query types [ 1 , 2 ] . A pointwise cross-encoder jointly encodes the query with each candidate [ 3 ] , repeating substantial computation across the candidate set. The practical question is how much of an already trained reranker’s structure can be removed while retaining useful ranking quality.
+
+Yuanbao-Reranker v1 improves relevance modeling through document-grounded supervision and preference distillation [ 2 ] . Yuanbao-Reranker v1.5 turns that capability into compact dense models through structured pruning and recovery training. We prune FFN intermediate channels, complete attention-head groups, and a contiguous decoder suffix. Width and layer reduction provide the main savings in the evaluated shapes, while optional head pruning offers a more compact operating point. Figure 1 summarizes the pipeline.
+
+Figure 1: Three-axis structured pruning of a decoder-based reranker. FFN-channel selection reduces intermediate width, GQA-group selection removes coupled query and key/value heads, and contiguous-prefix truncation removes the decoder-layer suffix. The illustrative 4B target retains I8192, Q24/KV6, and 24 layers. Ranking recovery and prefix alignment are used only during training, without changing the residual width or head dimension.
+
+Two checkpoints are released at 0.410B and 2.370B parameters, reaching Avg. 69.50 and 71.59. A 2.527B intermediate variant reaches 72.14 against 73.63 for the published v1 baseline, and a 0.382B variant provides a smaller operating point. All four configurations come from the same pipeline. Validation on Qwen2 and Gemma further tests whether structural selection and truncation transfer across native scoring interfaces. Across the ten joint targets, parameter count decreases by 31.16–41.07% with at most a 2.06-point Avg. decrease relative to the published baselines after additional training.
+
+The resulting models offer different quality–resource budgets rather than a single preferred pruning ratio. Component-wise comparisons separate the operating points reached by FFN-only, layer-only, and joint compression. Single-accelerator measurements on the released Yuanbao checkpoints test whether architectural savings translate to lower measured inference time.
+
+$\blacktriangleright$ Contributions.
+
+A structured compression pipeline that combines activation–weight FFN and GQA-group selection with ranking-aware prefix recovery and fixed-depth export.
+
+Two released compact checkpoints (0.410B and 2.370B) with measured quality–size operating points, and validation of the same pipeline on Qwen2- and Gemma-based rerankers.
+
+Component-wise quality–resource comparisons for FFN, layer, and head-group pruning, complemented by measured inference costs on Yuanbao checkpoints.
+
+2 Method
+
+2.1 Scoring and structural units
+
+For Qwen3 and Yuanbao, let $x=(\iota,q,c)$ contain a task instruction, query, and candidate document under the native prompt template. At the relevance-prediction position,
+
+$s_{\theta}(x)=z_{\theta}^{\mathrm{yes}}(x)-z_{\theta}^{\mathrm{no}}(x),\qquad p_{\theta}(\mathrm{yes}\mid x;\texttt{yes}/\texttt{no})=\sigma(s_{\theta}(x)).$ (1)
+
+The probability normalized over the two decision tokens is monotonic in the margin. Recovery uses the Yuanbao v1 groupwise formulation [ 2 ] : one positive and three negatives form $g=(\iota,q,c_{0},c_{1},c_{2},c_{3})$ with labels $(\mathrm{yes},\mathrm{no},\mathrm{no},\mathrm{no})$ . Supervision couples candidate scores during training, while inference remains pointwise.
+
+Let $I$ be the source FFN intermediate size, $L$ the depth, and $n_{q}/n_{kv}$ the query/KV head counts. A target retains $I^{\prime}$ channels, $n_{kv}^{\prime}$ complete GQA groups, and a prefix of $D$ layers. Group-preserving head pruning maintains $G=n_{q}/n_{kv}$ , so $n_{q}^{\prime}=Gn_{kv}^{\prime}$ . Residual width $d$ and head dimension $d_{h}$ remain unchanged. I+L denotes FFN-and-layer pruning. I+H+L additionally prunes head groups. Retained FFN widths are multiples of 512, and the retained network consists of the first $D\leq L$ layers. Appendix A specifies the evaluated architectures.
+
+2.2 Activation–weight structural selection
+
+The first two pruning axes remove FFN channels and coupled attention-head groups. Channel selection reduces the large FFN projections, while head selection narrows the attention projections and QK/AV products. Both operations remove complete structural units rather than imposing elementwise sparsity. Saliency is measured on the source network before slicing, and the resulting layers remain dense with unchanged residual width and per-head dimension.
+
+2.2.1 Calibration
+
+Calibration uses 4,096 prompt-only reranking examples sampled from the recovery training mixture in proportion to its components, with seed 42 and a 4,096-token cutoff. Inputs follow the source tokenizer and prompt template, without a generated relevance answer. Statistics are collected at the FFN down-projection and attention output-projection inputs. Squared activations are accumulated over valid tokens, excluding padding, and normalized by the token count.
+
+2.2.2 FFN channels
+
+For an input $u\in\mathbb{R}^{d}$ , a Qwen SwiGLU block computes
+
+$\mathrm{FFN}(u)=W_{\mathrm{down}}A(u),\qquad A(u)=\mathrm{SiLU}(W_{\mathrm{gate}}u)\odot(W_{\mathrm{up}}u),$ (2)
+
+with $W_{\mathrm{gate}},W_{\mathrm{up}}\in\mathbb{R}^{I\times d}$ and $W_{\mathrm{down}}\in\mathbb{R}^{d\times I}$ . Channel $j$ couples row $j$ of the gate and up projections with column $j$ of the down projection. At layer $\ell$ , we define its activation RMS and saliency as
+
+$\displaystyle r_{j}^{(\ell)}$ $\displaystyle=\sqrt{\frac{1}{N_{\mathrm{tok}}}\sum_{t}\big(A_{t,j}^{(\ell)}\big)^{2}},$ (3)
+
+$\displaystyle S_{j}^{(\ell)}$ $\displaystyle=r_{j}^{(\ell)}\,\|W_{\mathrm{gate}}^{(\ell)}[j,:]\|_{2}\|W_{\mathrm{up}}^{(\ell)}[j,:]\|_{2}\|W_{\mathrm{down}}^{(\ell)}[:,j]\|_{2}.$
+
+Let $K^{(\ell)}$ contain the $I^{\prime}$ highest-scoring channels, ordered by their source indices. We slice the coupled tensors:
+
+$W_{\mathrm{gate}}^{\prime}=W_{\mathrm{gate}}[K,:],\quad W_{\mathrm{up}}^{\prime}=W_{\mathrm{up}}[K,:],\quad W_{\mathrm{down}}^{\prime}=W_{\mathrm{down}}[:,K].$ (4)
+
+Each layer retains the same channel count, although the selected indices can differ. The Qwen3 and Yuanbao targets reduce intermediate size from 3072 to 2560 at 0.6B and from 9728 to 8192 at 4B. For other backbones, $A$ is the post-gating intermediate activation computed using the source model’s native activation function, while the coupled channel slices remain unchanged.
+
+The criterion follows Wanda’s activation–weight principle [ 4 ] , extending it from individual weights to coupled structural channels. Activation RMS summarizes how strongly a channel is used on calibration inputs, while the three weight norms summarize the scale of its incoming and outgoing projections. Their product ranks complete structural channels at the source checkpoint.
+
+2.2.3 GQA groups
+
+Grouped-query attention shares each KV head among $G=n_{q}/n_{kv}$ query heads [ 5 ] . We prune complete groups to preserve this ratio. Let $z_{t}$ be the concatenated attention output before $W_{o}$ . For query head $h$ and KV group $g$ , define
+
+$\displaystyle q_{h}$ $\displaystyle=\|W_{q}[hd_{h}:(h+1)d_{h},:]\|_{F},$ $\displaystyle o_{h}$ $\displaystyle=\|W_{o}[:,hd_{h}:(h+1)d_{h}]\|_{F},$ (5)
+
+$\displaystyle a_{h}$ $\displaystyle=\frac{1}{d_{h}}\sum_{r=0}^{d_{h}-1}\sqrt{\frac{1}{N_{\mathrm{tok}}}\sum_{t}z_{t,hd_{h}+r}^{2}},$ $\displaystyle k_{g}$ $\displaystyle=\|W_{k}[gd_{h}:(g+1)d_{h},:]\|_{F},$
+
+$\displaystyle v_{g}$ $\displaystyle=\|W_{v}[gd_{h}:(g+1)d_{h},:]\|_{F}.$
+
+Here $a_{h}$ averages per-channel activation RMS within the head. The group score is
+
+$S_{\mathrm{GQA}}(g)=\left(\sum_{h\in\mathcal{H}(g)}q_{h}o_{h}a_{h}\right)\sqrt{k_{g}v_{g}},\qquad\mathcal{H}(g)=\{gG,\ldots,gG+G-1\}.$ (6)
+
+The sum aggregates activation–weight contributions from query heads sharing a KV head; $\sqrt{k_{g}v_{g}}$ weights the group by the geometric mean of its key/value projection norms. The highest-scoring $n_{kv}^{\prime}$ groups determine the coupled rows of $W_{q},W_{k},W_{v}$ and columns of $W_{o}$ retained together. At 4B, the head-pruned Qwen3 and Yuanbao targets retain Q24/KV6 from Q32/KV8, preserving $G=4$ . The Qwen3-0.6B and Yuanbao-0.6B I+H+L targets retain Q12/KV6 from Q16/KV8, preserving $G=2$ . In both cases, $d_{h}=128$ and the dimensions of the shared query/key normalization vectors remain unchanged.
+
+Both channel and group scores rank structural units at a fixed source checkpoint using its weights and calibration activations.
+
+FFN and attention statistics are collected from the same source-model calibration forwards when both axes are pruned. The masks are then applied to their respective tensors, and all retained parameters are updated during ranking-aware recovery.
+
+2.3 Ranking-aware prefix recovery
+
+After structural slicing, Qwen3 and Yuanbao retain full source depth during recovery. External teacher preferences supervise candidate ordering, while full-depth alignment encourages prefix scores to match final scores. The shared native readout lets the trained prefix become the complete reranker after suffix truncation (Figure 2 ).
+
+2.3.1 Shared prefix readout
+
+For a prefix output $h_{D}(x)$ , the shared final normalization $\mathcal{N}$ and tied vocabulary projection $W_{E}\in\mathbb{R}^{V\times d}$ give
+
+$z_{D}(x)=W_{E}\mathcal{N}(h_{D}(x)[p-1]),\qquad s_{D}(x)=z_{D}^{\mathrm{yes}}(x)-z_{D}^{\mathrm{no}}(x).$ (7)
+
+Position $p-1$ predicts the relevance label at position $p$ under causal shifting. Only the answer-prediction representation is projected at each auxiliary depth. Following shared-head intermediate supervision [ 6 ] , readouts after layers 24, 28, and 32 supervise the 4B network, whose exported target retains the first 24 layers. Layer-pruned 0.6B targets use readouts after layers 18, 20, 22, 24, and 26 and retain the first 18 layers. These readouts share parameters and are captured in one full-depth forward pass.
+
+2.3.2 Relevance and ranking objectives
+
+Given prompt $x$ and response sequence $y$ , the full-depth model receives full-vocabulary cross-entropy on the relevance answer and ending token:
+
+$\mathcal{L}_{\mathrm{CE}}=-\frac{1}{|\mathcal{S}|}\sum_{j\in\mathcal{S}}\log P_{\theta}(y_{j}\mid x,y_{<j}).$ (8)
+
+Here $\mathcal{S}$ indexes the response tokens, $y_{<j}$ is the teacher-forced response prefix, and prompt tokens are excluded. Relevance scores are extracted only at the answer-prediction position.
+
+Recovery reuses the v1 training groups and their offline Qwen3-Reranker-8B decision-token margins, $t(x)=z_{T}^{\mathrm{yes}}(x)-z_{T}^{\mathrm{no}}(x)$ [ 1 , 2 ] . For each group, with group indices omitted from the score terms, define
+
+$\displaystyle\delta_{ab}$ $\displaystyle=t_{a}-t_{b},$ $\displaystyle u_{ab}(s)$ $\displaystyle=\operatorname{sign}(\delta_{ab})(s_{a}-s_{b}),$ (9)
+
+$\displaystyle m_{ab}$ $\displaystyle=\min(|\delta_{ab}|,4),$ $\displaystyle\mathcal{P}_{g}$ $\displaystyle=\{(a,b):0\leq a<b\leq 3,\ E_{g}=1,\ |\delta_{ab}|>0.2\},$
+
+where $E_{g}=e_{g}\mathbf{1}[t_{0}\geq\max_{a>0}t_{a}]$ combines annotation validity $e_{g}$ with teacher–label consistency. The capped minimum-gap loss is
+
+$\mathcal{R}(s,t)=\frac{1}{N_{g}}\sum_{g=1}^{N_{g}}\frac{\sum_{(a,b)\in\mathcal{P}_{g}}[m_{ab}-u_{ab}(s)]_{+}}{\max(|\mathcal{P}_{g}|,1)}.$ (10)
+
+An empty pair set contributes zero ranking loss while relevance supervision remains. Each group supplies up to three positive–negative and three negative–negative comparisons. Unlike exact margin regression [ 7 ] , the penalty vanishes once the required teacher-directed separation is met; related teacher-dependent margins appear in Querit-Reranker [ 8 ] . Further details of the v1 objective are given in Appendix D .
+
+2.3.3 Prefix supervision
+
+Each supervised prefix receives external ranking loss and alignment to the detached full-depth output of the current training network, rather than a separate frozen source checkpoint. With $p_{D}=\sigma(s_{D})$ ,
+
+$\displaystyle\mathcal{L}_{\mathrm{MSE}}^{D}$ $\displaystyle=\frac{1}{N_{r}}\sum_{r}(s_{D,r}-\operatorname{sg}(s_{L,r}))^{2},$ (11)
+
+$\displaystyle\mathcal{L}_{\mathrm{KL}}^{D}$ $\displaystyle=\frac{1}{N_{r}}\sum_{r}\mathrm{KL}(\mathrm{Bern}(\operatorname{sg}(p_{L,r}))\|\mathrm{Bern}(p_{D,r})),$
+
+$\displaystyle\mathcal{L}_{D}$ $\displaystyle=w_{r}\mathcal{R}(s_{D},t)+w_{m}\mathcal{L}_{\mathrm{MSE}}^{D}+w_{k}\mathcal{L}_{\mathrm{KL}}^{D}.$
+
+$N_{r}$ counts rows used for alignment, and $\operatorname{sg}$ denotes stop-gradient. The overall objective is
+
+$\mathcal{L}=\lambda_{\mathrm{main}}[\mathcal{L}_{\mathrm{CE}}+\lambda_{\mathrm{KD}}\mathcal{R}(s_{L},t)]+\frac{\lambda_{\mathrm{prefix}}}{|\mathcal{D}|}\sum_{D\in\mathcal{D}}\omega_{D}\mathcal{L}_{D},$ (12)
+
+where $\omega_{D}=\widetilde{\omega}_{D}/(|\mathcal{D}|^{-1}\sum_{J\in\mathcal{D}}\widetilde{\omega}_{J})$ for supervised depths $\mathcal{D}$ . The coefficients are
+
+$(\lambda_{\mathrm{main}},\lambda_{\mathrm{KD}},\lambda_{\mathrm{prefix}},w_{r},w_{m},w_{k})=(1,0.1,1,1,0.02,0.08).$ (13)
+
+Ranking loss shapes relative separations, while MSE and Bernoulli KL align scores and decision probabilities, respectively. Prefix losses update retained blocks and the shared readout despite the detached alignment target. I-only omits prefix supervision, whereas L-only applies the objective at the original width. The appendices detail optimization settings and KL’s local weighting.
+
+Figure 2: Ranking-aware recovery for layer pruning in Qwen3 and Yuanbao rerankers. External teacher preferences supervise both prefix and full-depth outputs with capped minimum-gap ranking targets. Full-depth predictions also receive relevance cross-entropy. Prefix scores align with detached full-depth targets via score MSE and binary KL. Both taps share trainable normalization and vocabulary projection, so the prefix adds no learned parameters.
+
+2.3.4 Other native readouts
+
+The Qwen2-backed mxbai and Gemma-backed BGE validation runs retain native activation, normalization, tokenization, and scalar scoring. mxbai reads the 1 / 0 margin, $s_{D}=z_{D}^{\texttt{1}}-z_{D}^{\texttt{0}}$ , and BGE-Gemma reads the Yes logit at the last valid input position. For mxbai and BGE-Gemma, additional training uses the ranking loss without prefix-alignment terms. These variants evaluate structural compression across native scoring interfaces using ranking-only recovery.
+
+2.4 Static export and cost definition
+
+After recovery, export retains the first $D$ decoder blocks with the input embedding, trained final normalization, and native readout, and removes the remaining suffix. The prefix does not depend on later blocks, so the exported network implements $s_{D}$ by construction. Cross-implementation numerical equality additionally requires matched inference settings. Vocabulary, embedding dimensions, normalization structure, residual width, and head dimension are retained, using the recovered weights. No auxiliary readout is needed at inference.
+
+Parameters count unique learned weights, including the shared embedding once. Decoder FLOPs count matrix multiplications at $T=2048$ , using two operations per multiply-add: FFN and attention projections plus causal QK/AV products. They exclude normalization, nonlinearities, positional operations, softmax, vocabulary readout, and padding. These architectural counts are distinct from measured runtime cost. Appendix C gives the formulas and full retention table.
+
+Keeping the vocabulary embedding at its original dimensions limits total parameter savings: it contributes 155M parameters, about 38% of the 0.6B I+L target. The evaluated 4B I+L and I+H+L shapes contain 2.527B and 2.370B parameters, respectively, compared with 4.022B for the source.
+
+3 Experiments
+
+3.1 Protocol and baselines
+
+We evaluate six source checkpoints and ten joint targets: Qwen3 and Yuanbao at 0.6B and 4B, mxbai-rerank-base-v2, and bge-reranker-v2-gemma. The scale labels denote source models, not the compressed parameter counts. Evaluation follows Yuanbao v1’s five-panel protocol [ 2 ] , using CMTEB-R, MMTEB-R, BEIR, MLDR, and MTEB-Code [ 9 , 10 , 11 , 12 , 13 , 14 ] . Targets rerank Top-100 candidates retrieved by Qwen3-Embedding-0.6B, with mteb 1.38.9, FP16 inference, and an 8,192-token content-prefix limit. All scores are nDCG@10 $\times 100$ ; CMT, MMT, and Code abbreviate panel names. Appendix B gives the task hierarchy.
+
+$\operatorname{Avg.}=\tfrac{1}{5}(Q_{\mathrm{CMT}}+Q_{\mathrm{MMT}}+Q_{\mathrm{BEIR}}+Q_{\mathrm{MLDR}}+Q_{\mathrm{Code}}),\qquad\Delta\operatorname{Avg.}=\operatorname{Avg.}_{\mathrm{target}}-\operatorname{Avg.}_{\mathrm{Base}}.$ (14)
+
+Baseline scores are quoted from Table 1 of Yuanbao v1 [ 2 ] . The main table uses published models as Base. Compressed models receive additional training, so the differences reflect compression together with subsequent training. Comparisons to the unmerged Yuanbao references are reported in Section 3.3.2 .
+
+Avg. equally weights the five panel means. Baseline aggregates follow the published Yuanbao v1 evaluation. Differences and resource ratios are calculated before display rounding, with scores and percentages shown to two decimals and parameter counts to three decimals in billions.
+
+3.2 Main quality results
+
+Table 1 summarizes all evaluated source and compressed models. Across the ten joint targets, parameters decrease by 31.16–41.07% and decoder FLOPs at $T=2048$ by 39.35–49.25%. The largest Avg. decrease relative to the published baseline is 2.06 points.
+
+Configuration Params (B) CMT MMT BEIR MLDR Code Avg. $\Delta$
+
+Qwen3-Reranker-0.6B
+
+Base $0.596$ $71.43$ $65.61$ $59.61$ $66.89$ $73.03$ $67.32$ —
+
+I+L: I2560, L18 $0.410$ $74.33$ $68.88$ $59.15$ $67.75$ $75.37$ $69.10$ $+1.78$
+
+I+H+L: Q12/KV6 $0.382$ $73.65$ $67.74$ $58.56$ $67.85$ $72.48$ $68.06$ $+0.74$
+
+Yuanbao-Reranker-0.6B
+
+Base $0.596$ $75.60$ $70.49$ $61.30$ $68.94$ $78.44$ $70.96$ —
+
+I+L ⋆ : I2560, L18 $0.410$ $75.32$ $69.42$ $59.53$ $68.05$ $75.19$ $69.50$ $-1.46$
+
+I+H+L: Q12/KV6 $0.382$ $74.77$ $68.67$ $59.09$ $67.64$ $74.31$ $68.90$ $-2.06$
+
+Qwen3-Reranker-4B
+
+Base $4.022$ $76.05$ $71.29$ $63.66$ $69.35$ $80.33$ $72.13$ —
+
+I+L: I8192, L24 $2.527$ $77.28$ $72.13$ $62.72$ $68.27$ $79.41$ $71.96$ $-0.17$
+
+I+H+L: Q24/KV6 $2.370$ $75.70$ $70.84$ $61.82$ $68.02$ $76.95$ $70.67$ $-1.46$
+
+Yuanbao-Reranker-4B
+
+Base $4.022$ $78.31$ $74.08$ $64.74$ $70.04$ $80.98$ $73.63$ —
+
+I+L: I8192, L24 $2.527$ $77.23$ $72.54$ $62.91$ $68.86$ $79.15$ $72.14$ $-1.49$
+
+I+H+L ⋆ : Q24/KV6 $2.370$ $77.05$ $72.27$ $62.73$ $67.61$ $78.28$ $71.59$ $-2.04$
+
+mxbai-rerank-base-v2 (Qwen2)
+
+Base $0.494$ $69.77$ $59.04$ $58.22$ $42.99$ $68.01$ $59.61$ —
+
+I+L: I4096, L14 $0.316$ $73.49$ $67.38$ $57.81$ $64.55$ $71.21$ $66.89$ $+7.28$
+
+bge-reranker-v2-gemma
+
+Base $2.506$ $72.35$ $65.89$ $60.29$ $47.30$ $64.26$ $62.02$ —
+
+I+L: I12288, L14 $1.713$ $74.64$ $69.43$ $58.66$ $46.34$ $72.05$ $64.22$ $+2.20$
+
+Table 1: Unified source–target quality results. Shaded rows are compressed models. $\Delta$ uses the published Base within each source group. All compressed models receive additional training after structural pruning. I+H+L retains the I and L of that group’s I+L target. $\star$ denotes the released checkpoints.
+
+$\blacktriangleright$ Released checkpoints and quality–size budgets. The released models use 0.410B and 2.370B parameters and reach Avg. 69.50 and 71.59 (Table 1 ). Both lie on the observed frontier in Figure 3 . Relative to the published v1 models they derive from, the two releases are 31.16% and 41.07% smaller with 1.46- and 2.04-point decreases. The 2.527B variant reaches 72.14 at 37.15% fewer parameters, a 1.49-point decrease, and the 0.382B variant reaches 68.90 at 35.91% fewer parameters, a 2.06-point decrease. The intermediate variants document the cost of head-group pruning on top of I+L. The released checkpoints define the recommended operating point at each scale, taking I+L at 0.6B and I+H+L at 4B.
+
+$\blacktriangleright$ Transfer and panel sensitivity. The mxbai and Gemma compressed models improve over their published
+baselines by 7.28 and 2.20 Avg. points, respectively.
+Both undergo additional training on the reranking data, so these gains
+reflect pruning together with subsequent training, rather than
+pruning alone.
+Changes vary by panel: mxbai gains 21.56 points on MLDR but loses 0.41 on BEIR, while Gemma gains 7.79 points on Code but loses 1.63 on BEIR.
+Aggregate retention also masks concentrated losses:
+Qwen3-4B I+H+L decreases by 3.38 points on Code relative to its
+source, and Yuanbao-0.6B I+H+L by 4.13.
+The five-panel Avg. is a summary, not a per-panel loss bound.
+
+3.3 Component-wise compression and observed trade-offs
+
+Table 2 compares Qwen3-0.6B I-only, L-only, and I+L operating points after recovery. I-only uses the relevance and ranking objectives, while the layer-pruned configurations additionally use prefix supervision.
+
+Configuration Params (B) CMT MMT BEIR MLDR Code Avg. $\Delta$
+
+Base $0.596$ $71.43$ $65.61$ $59.61$ $66.89$ $73.03$ $67.32$ —
+
+I-only: I2560, L28 $0.552$ $75.05$ $69.79$ $60.42$ $67.70$ $77.01$ $70.00$ $+2.68$
+
+L-only: I3072, L18 $0.438$ $74.77$ $69.16$ $59.22$ $67.84$ $76.07$ $69.41$ $+2.09$
+
+I+L: I2560, L18 $0.410$ $74.33$ $68.88$ $59.15$ $67.75$ $75.37$ $69.10$ $+1.78$
+
+Table 2: Qwen3-0.6B component-wise configurations with their respective recovery objectives. $\Delta$ is relative to the published source. The I+H+L target is included in Table 1 .
+
+FFN-only compression retains the highest Avg. at 0.552B parameters. Layer-only compression sacrifices 0.58 Avg. points relative to I-only while reducing the footprint to 0.438B. I+L removes another 0.028B parameters at a further 0.32-point Avg. cost. These points make the budget trade-off explicit. The I+H+L configuration further reduces size to 0.382B, with Avg. 68.06.
+
+3.3.1 Optional head pruning
+
+At 4B, reducing Q32/KV8 to Q24/KV6 removes a further 6.2% of parameters relative to I+L. The observed Avg. cost is 0.55 points at 4B and 0.61 points at 0.6B for the Yuanbao checkpoints, with larger costs for the Qwen3 checkpoints at the same shapes. Head pruning supplies a tighter budget, with checkpoint-dependent quality cost.
+
+3.3.2 Unmerged-reference and prefix-supervision comparisons
+
+Against the unmerged v1 baselines, the Yuanbao-0.6B I+L and I+H+L targets decrease by 0.93 and 1.53 Avg. points from 70.43. The 4B targets decrease by 0.50 and 1.05 points from 72.64. Table 3 compares two 0.6B configurations at the same I2560, L18, Q12/KV6 shape. The prefix-supervision configuration reaches Avg. 68.90, compared with 68.03 for direct truncation, a difference of 0.87 points.
+
+Configuration Params (B) CMT MMT BEIR MLDR Code Avg.
+
+Unmerged v1 reference 0.596 75.76 69.90 60.61 68.34 77.53 70.43
+
+Direct truncation 0.382 74.29 68.02 58.78 64.85 74.19 68.03
+
+Prefix supervision 0.382 74.77 68.67 59.09 67.64 74.31 68.90
+
+Difference — +0.48 +0.65 +0.31 +2.79 +0.12 +0.87
+
+Table 3: Yuanbao-0.6B unmerged reference and same-shape prefix comparison. Both compressed runs use I2560, L18, Q12/KV6. Difference is prefix supervision minus direct truncation.
+
+3.3.3 All-model quality–size trade-offs
+
+Table 4 lists the main configurations and Figure 3 places them on a common parameter–quality plane, adding the two Qwen3-0.6B component variants from Table 2 . A configuration is non-dominated when no other reported configuration uses both no more parameters and no lower Avg., with one strict improvement. The comparison is descriptive: source-training histories and recovery recipes differ across families.
+
+Model Config Params (B) Avg.
+
+Q0.6 Base 0.596 67.32
+
+Q0.6 I+L 0.410 69.10
+
+Q0.6 I+H+L 0.382 68.06
+
+Y0.6 Base 0.596 70.96
+
+Y0.6 I+L ⋆ 0.410 69.50
+
+Y0.6 I+H+L 0.382 68.90
+
+Q4 Base 4.022 72.13
+
+Q4 I+L 2.527 71.96
+
+Q4 I+H+L 2.370 70.67
+
+Y4 Base 4.022 73.63
+
+Y4 I+L 2.527 72.14
+
+Y4 I+H+L ⋆ 2.370 71.59
+
+mxbai Base 0.494 59.61
+
+mxbai I+L 0.316 66.89
+
+Gemma Base 2.506 62.02
+
+Gemma I+L 1.713 64.22
+
+Table 4: Retained configurations and their five-panel averages. Params count unique learned weights. Base rows use the published models. $\star$ denotes the released checkpoints.
+
+Figure 3: Quality–size trade-offs across model families. Colour denotes model family. Circles denote the sub-1B source families, and squares denote the 4B-source and Gemma families. Hollow markers denote published Base models, and fill intensity distinguishes compressed configurations. The adjacent table uses the same markers. The dashed line connects the non-dominated evaluated configurations.
+
+4 Measured Inference Cost
+
+Runtime measurements use the Yuanbao checkpoints at both scales, which adopt the Qwen3 architecture. At each scale the Yuanbao and Qwen3 models have identical shapes and differ only in trained weights.
+
+4.1 Measurement scope
+
+Models run in BF16 under PyTorch eager execution with scaled dot-product attention (SDPA), on accelerators of the same type in one compute node, one model per device. Quality evaluation uses FP16, whereas timing uses BF16. For the 0.6B query measurements, relevance is scored by the softmax probability of yes , normalized over the no / yes logits.
+
+Aggregate accelerator kernel time sums profiled forward-pass kernel durations per document. It is not elapsed forward or end-to-end latency. Wall-clock query latency includes tokenization, dispatch, scoring, and sorting. Query runs rerank 100 candidates on FiQA2018 and ArguAna after warmup. The FiQA2018 timing workload includes 30 selected queries, so tail percentiles are descriptive rather than estimates of production tail latency.
+
+4.2 End-to-end query latency
+
+Table 5 presents FiQA2018 medians at both scales. At 0.6B, candidate batch 8 gives the lowest median for both targets: 1039.0 ms for I+L and 940.7 ms for I+H+L, corresponding to 1.38 $\times$ and 1.52 $\times$ speedups. At 4B, only candidate batches 1 and 8 were measured. Absolute medians are lowest at batch 1, while relative speedups are higher at batch 8. Larger candidate batches do not necessarily reduce query latency.
+
+On ArguAna at batch 8, the 0.6B source, I+L, and I+H+L medians are 1699.3, 1247.9, and 1134.8 ms, giving speedups of 1.36 $\times$ and 1.50 $\times$ . At batch 1, the compressed models have similar medians (2238.1 and 2246.3 ms), so head-group pruning does not lower the median in every tested setting. Complete 0.6B tail and throughput statistics are reported in Appendix E .
+
+Source scale Batch Base p50 (ms) I+L p50 (ms) I+H+L p50 (ms) I+L speedup I+H+L speedup
+
+Yuanbao-0.6B 1 2648.9 1925.0 1870.5 1.38 1.42
+
+Yuanbao-0.6B 8 1429.1 1039.0 940.7 1.38 1.52
+
+Yuanbao-0.6B 16 1643.7 1193.6 1072.3 1.38 1.53
+
+Yuanbao-0.6B 32 1914.9 1379.6 1234.8 1.39 1.55
+
+Yuanbao-4B 1 4258.3 3008.5 2861.8 1.42 1.49
+
+Yuanbao-4B 8 5133.7 3463.6 3204.6 1.48 1.60
+
+Table 5: Median end-to-end time for 100-candidate FiQA2018 queries. Speedup is the source p50 divided by target p50 at matched batch size. All models use the Qwen3 architecture.
+
+4.3 Fixed-length kernel time
+
+At matched length and batch, measured aggregate kernel time decreases for every listed target. The 0.6B I+L source-to-target ratio is 1.36–1.42 $\times$ ; at 4B it is 1.47–1.49 $\times$ for I+L and 1.54–1.67 $\times$ for I+H+L. Head-group removal provides a further 1.05–1.12 $\times$ kernel-time speedup relative to I+L at 4B. Full length-by-batch matrices are in Appendix E . These ratios quantify the inference-time reductions under the tested scoring path.
+
+The timing results characterize the single-accelerator eager execution path. Concurrency and score-agreement diagnostics are given in Appendix F .
+
+5 Related Work
+
+5.1 Efficient relevance modeling
+
+Cross-encoders jointly encode query–document relevance [ 3 ] . Qwen3 provides instruction-aware reranking [ 1 ] , Yuanbao adds grounded supervision and preference distillation [ 2 ] , and ERank combines supervised and reinforcement learning [ 15 ] . Other approaches change interaction or reuse computation: jina-reranker-v3 introduces listwise interaction [ 16 ] . Lychee, earlier KaLM-Reranker-V1, separates offline passage encoding from online query processing [ 17 ] . Querit develops compact multilingual rerankers [ 8 ] . Multimodal miniReranker uses visual caching, early exit, interaction sparsity, and visual-token pruning [ 18 ] . Layer-wise Token Compression (LTC) reduces sequence length through adaptive pooling at intermediate Transformer layers for document reranking [ 19 ] . PRISM uses training-free monolithic forwarding with progressive candidate-cluster pruning, layer streaming, and chunked execution for on-device semantic selection [ 20 ] . These methods reduce token or candidate computation and reorganize execution. Our method instead prunes static FFN, head, and layer structures and trains the retained network for fixed-depth scoring.
+
+5.2 Structural compression and recovery
+
+Wanda motivates activation–weight selection [ 4 ] , while SparseGPT uses local reconstruction [ 21 ] . Dependency-aware LLM-Pruner [ 22 ] , computation-preserving SliceGPT [ 23 ] , and activation-fluctuation-based FLAP [ 24 ] remove structured dimensions. Minitron combines width/depth pruning with distillation [ 25 ] . GRASPrune jointly gates FFN channels and KV groups [ 26 ] . Putri combine FFN reconstruction with GQA-aware pruning [ 27 ] . Our contribution is a ranking-specific integration: fixed-checkpoint structural selection followed by recovery of relevance and candidate preferences, with shared prefix alignment for Qwen3-based models.
+
+5.3 Fixed prefixes and early exit
+
+ShortGPT removes low-influence layers [ 28 ] . LayerSkip’s shared readout trains intermediate outputs for early exit and self-speculative decoding [ 6 ] , while CALM chooses adaptive inference depths [ 29 ] ; ranking ensembles also use learned early stopping [ 30 ] . We instead export one fixed prefix after recovery, without a per-input exit policy. Ranking supervision builds on cross-architecture margin distillation [ 7 ] and the capped v1 objective [ 2 ] .
+
+6 Limitations
+
+Source–target comparisons reflect structural compression together with recovery training. Comparisons across model families also reflect differences in source training and recovery objectives. Each target is evaluated from a single training run, and the quality–size frontier is limited to the evaluated configurations.
+
+Aggregate quality can mask losses on individual panels. Yuanbao comparisons use published merged v1 baselines and unmerged compressed targets. Source–target score agreement also does not guarantee that source-model score thresholds transfer to compressed models.
+
+Runtime comparisons report query latency and aggregate kernel time under the tested single-accelerator eager execution path. Results are specific to the evaluated workloads, and parameter and FLOP reductions need not yield proportional reductions in runtime memory use. Qwen3-based prefix recovery retains full source depth during training, so inference compression does not imply proportional training-cost savings. Fixed channel budgets and calibration-dependent selection may limit transfer to other architectures or workloads.
+
+7 Conclusion
+
+Yuanbao-Reranker v1.5 produces compact dense rerankers through structural selection, ranking-aware recovery, and fixed-prefix export. The released 0.410B and 2.370B checkpoints reach Avg. 69.50 and 71.59. A 2.527B variant reaches 72.14 against 73.63 for the published v1 baseline at 37.15% fewer parameters. Optional head-group pruning offers tighter size budgets with checkpoint-dependent quality costs. Cross-backbone validation and Yuanbao timing measurements complement these quality results, providing practical quality–resource operating points for compact decoder-based reranking.
+
+References
+
+Appendix A Model Configurations
+
+A.1 Source architectures and retained dimensions
+
+Table 6 lists the architectures of the six source checkpoints, which span four distinct shapes. Qwen3 and Yuanbao share the same architecture at each scale but differ in trained weights. Mxbai and BGE-Gemma use Qwen2 and Gemma backbones. Pruning preserves each source’s residual width, head dimension, activation, normalization, and scoring interface. Table 7 gives the retained shapes.
+
+Source $d$ $d_{h}$ Q/KV $I$ $L$ $V$
+
+Qwen/Yuanbao-0.6B 1024 128 16/8 3072 28 151669
+
+Qwen/Yuanbao-4B 2560 128 32/8 9728 36 151669
+
+mxbai-base-v2 896 64 14/2 4864 24 151936
+
+BGE-Gemma 2048 256 8/1 16384 18 256000
+
+Table 6: Source residual width $d$ , head dimension $d_{h}$ , query/KV heads, FFN intermediate size $I$ , depth $L$ , and vocabulary size $V$ .
+
+Target $I^{\prime}$ $D$ Q/KV Params (B)
+
+Qwen/Yuanbao-0.6B, I+L 2560 18 16/8 $0.410$
+
+Qwen/Yuanbao-0.6B, I+H+L 2560 18 12/6 $0.382$
+
+Qwen/Yuanbao-4B, I+L 8192 24 32/8 $2.527$
+
+Qwen/Yuanbao-4B, I+H+L 8192 24 24/6 $2.370$
+
+mxbai, I+L 4096 14 14/2 $0.316$
+
+BGE-Gemma, I+L 12288 14 8/1 $1.713$
+
+Table 7: Retained architectures. $D$ is the number of retained layers; parameter counts include unique learned weights in the embedding and native readout. Shared shapes are listed once, giving six shapes across ten source–target combinations.
+
+mxbai uses a Qwen2 causal-LM backbone with a native 1 / 0 logit-margin readout, and BGE-Gemma uses the Gemma-2B backbone with its native last-position Yes logit. 1 1 1 Model configurations and reference implementations: mxbai-rerank-base-v2 config.json , bge-reranker-v2-gemma config.json , and the Qwen2 and Gemma attention blocks in Transformers. mxbai’s Q/K/V biases contribute 1,152 parameters per layer. BGE-Gemma’s tied input/output embedding is counted once, with its native normalization and projection terms.
+
+A.2 Recovery data and settings
+
+Recovery reuses the complete 1:3 groups and offline teacher annotations of Yuanbao v1 [ 2 ] . That data construction combines public training-split supervision and document-grounded synthetic query–positive pairs, followed by teacher-screened, difficulty-stratified negatives. The v1 source-preparation protocol reports exact and near-duplicate filtering of training pairs and candidate pools against evaluation splits. Details are given in Sections 2.3–2.4 and Appendix A of Yuanbao v1 [ 2 ] . Calibration samples preserve the component proportions of the recovery training mixture.
+
+The 4B recovery mixture contains approximately 2.75M groups of general reranking and code examples. Optimization uses AdamW with $\beta=(0.9,0.999)$ and $\epsilon=10^{-8}$ , a peak learning rate of $10^{-5}$ under cosine decay with 5% warmup, zero weight decay, and gradient clipping at 1. Each step processes 128 complete groups (512 candidate rows). The schedule uses 4,096-token sequences without packing for 21,502 steps, BF16 model computation, FP32 score and margin arithmetic, ZeRO-2, and FlashAttention-2 [ 31 , 32 ] .
+
+The configuration above applies to the 4B recovery run. Section 2.3 specifies the supervised depths and retained prefixes, and Section 2.3.4 describes ranking-only recovery for the Qwen2/Gemma variants.
+
+Appendix B Benchmark Composition
+
+We use the task subsets and aggregation scheme specified in Appendix C of Yuanbao v1 [ 2 ] . Table 8 summarizes the aggregation hierarchy.
+
+Panel Tasks Units Aggregation
+
+CMTEB-R 8 8 Equal mean across Chinese tasks.
+
+MMTEB-R 16 49 Mean across subsets within each task, then equal mean across tasks.
+
+BEIR 15 26 CQADupstack subforums form one task; equal mean across tasks.
+
+MLDR 1 13 Equal mean across language test subsets.
+
+MTEB-Code 12 39 Mean across subsets within each task, then equal mean across tasks.
+
+Table 8: Benchmark hierarchy. Avg. equally weights the five panel means. Some tasks occur in multiple panels, so Avg. is not an equal-weight mean over unique tasks.
+
+$\blacktriangleright$ CMTEB-R. The eight Chinese tasks are T2Retrieval, MMarcoRetrieval, DuRetrieval, CovidRetrieval, CmedqaRetrieval, EcomRetrieval, MedicalRetrieval, and VideoRetrieval, using development splits.
+
+$\blacktriangleright$ MMTEB-R. The 16 tasks are AILAStatutes, ArguAna, CovidRetrieval, HagridRetrieval, LegalBenchCorporateLobbying, LEMBPasskeyRetrieval, MIRACLRetrievalHardNegatives, SCIDOCS, SpartQA, StackOverflowQA, StatcanDialogueDatasetRetrieval, TempReasonL1, TRECCOVID, TwitterHjerneRetrieval, WikipediaRetrievalMultilingual, and WinoGrande. LEMBPasskeyRetrieval uses test_256 . MIRACL uses 18 language development subsets, StatcanDialogue uses two development subsets, and WikipediaRetrievalMultilingual uses 16 languages. The remaining task and split selections follow the cited v1 protocol.
+
+$\blacktriangleright$ BEIR and MLDR. BEIR contains CQADupstack’s 12 subforums, averaged as one task, plus ArguAna, ClimateFEVER, DBPedia, FEVER, FiQA2018, HotpotQA, MSMARCO, NFCorpus, NQ, QuoraRetrieval, SCIDOCS, SciFact, Touche2020, and TRECCOVID. MSMARCO uses its development split. MLDR uses the ar, de, en, es, fr, hi, it, ja, ko, pt, ru, th, and zh test subsets.
+
+$\blacktriangleright$ MTEB-Code. The 12 tasks are AppsRetrieval, COIRCodeSearchNetRetrieval, CodeEditSearchRetrieval, CodeFeedbackMT, CodeFeedbackST, CodeSearchNetCCRetrieval, CodeSearchNetRetrieval, CodeTransOceanContest, CodeTransOceanDL, CosQA, StackOverflowQA, and SyntheticText2SQL. COIRCodeSearchNetRetrieval, CodeSearchNetCCRetrieval, and CodeSearchNetRetrieval each contribute six language subsets, and CodeEditSearchRetrieval contributes 13. Subsets are averaged within each task before averaging the 12 task scores.
+
+Appendix C Cost Accounting
+
+For a bias-free Qwen3 block, let $P_{\mathrm{lin}}$ count projection weights and $P_{\mathrm{norm}}$ block normalization weights:
+
+$\displaystyle P_{\mathrm{lin}}(I,n_{q},n_{kv})$ $\displaystyle=3dI+2dd_{h}(n_{q}+n_{kv}),$ (15)
+
+$\displaystyle P_{\mathrm{norm}}$ $\displaystyle=2d+2d_{h},$
+
+$\displaystyle P_{\mathrm{deploy}}$ $\displaystyle=Vd+D[P_{\mathrm{lin}}(I^{\prime},n_{q}^{\prime},n_{kv}^{\prime})+P_{\mathrm{norm}}]+d.$
+
+The tied input/output embedding is counted once, and the final norm separately. Native bias and normalization terms are used for Qwen2 and Gemma. This counts weights, not runtime allocations.
+
+At sequence length $T$ , using two operations per multiply-add,
+
+$\displaystyle F_{\mathrm{lin}}(T,D)$ $\displaystyle=2TD[3dI^{\prime}+2dd_{h}(n_{q}^{\prime}+n_{kv}^{\prime})],$ (16)
+
+$\displaystyle F_{\mathrm{dec}}(T,D)$ $\displaystyle=F_{\mathrm{lin}}(T,D)+4Dn_{q}^{\prime}d_{h}A(T),\qquad A(T)=\tfrac{1}{2}T(T+1).$
+
+These are algorithmic matrix-multiplication counts, not executed instruction counts. The causal attention term includes QK/AV products; readout, nonlinearities, normalization, RoPE, softmax, and padding overhead are excluded. Table 9 reports source-normalized retention at $T=2048$ .
+
+Configuration Parameters retained (%) Linear FLOPs retained (%) Decoder FLOPs retained (%)
+
+Qwen3/Yuanbao-0.6B architecture; Base = 100%
+
+Base $100.00$ $100.00$ $100.00$
+
+I-only, I2560 L28 $92.61$ $90.00$ $92.11$
+
+L-only, I3072 L18 $73.60$ $64.29$ $64.29$
+
+I+L, I2560 L18 $68.84$ $57.86$ $59.21$
+
+I+H+L, Q12/KV6 $64.09$ $51.43$ $50.75$
+
+Qwen3/Yuanbao-4B targets; each source Base = 100%
+
+I+L, I8192 L24 Q32/KV8 $62.85$ $58.87$ $59.47$
+
+I+H+L, I8192 L24 Q24/KV6 $58.93$ $54.55$ $54.20$
+
+Additional architectures; each source Base = 100%
+
+mxbai, I4096 L14 $63.96$ $50.26$ $51.14$
+
+BGE-Gemma, I12288 L14 $68.37$ $60.00$ $60.65$
+
+Table 9: Calculated resource retention relative to each source. Linear FLOPs count projections; decoder FLOPs additionally include causal QK/AV at $T=2048$ . Parameters count unique learned weights.
+
+C.1 Native margin computation
+
+For pointwise Qwen3-based scoring,
+
+$s_{D}=(W_{E}[\mathrm{yes},:]-W_{E}[\mathrm{no},:])\mathcal{N}(h_{D}[p-1]).$ (17)
+
+Precomputing the row difference reduces the decision readout to a single length- $d$ dot product while preserving the native margin and input-embedding lookup. The timing results in Section 4 characterize the measured scoring implementation.
+
+Appendix D Ranking-Objective Details
+
+The offline teacher margin is $t=z_{T}^{\mathrm{yes}}-z_{T}^{\mathrm{no}}$ , not a sigmoid probability. The pair-gap cap of 4 and near-tie threshold of 0.2 operate in this score space. Annotation-invalid or teacher–label-conflicting groups contribute zero ranking loss; response supervision is retained. The one-sided hinge transfers minimum teacher-directed separations rather than enforcing exact margin regression [ 2 , 7 ] .
+
+D.1 Local interpretation of prefix alignment
+
+With logit error $e=s_{D}-s_{L}$ , Bernoulli KL has the expansion
+
+$\mathrm{KL}(\mathrm{Bern}(\sigma(s_{L}))\|\mathrm{Bern}(\sigma(s_{L}+e)))=\tfrac{1}{2}\sigma(s_{L})(1-\sigma(s_{L}))e^{2}+O(e^{3}).$ (18)
+
+Its local quadratic weighting is largest at $\sigma(s_{L})=1/2$ and decreases for more confident full-depth predictions. MSE aligns raw scores, while KL aligns the two-token decision probabilities. The full-depth target is detached, and the shared weights receive prefix-loss updates.
+
+Appendix E Detailed Runtime Measurements
+
+The following tables report timing results under the measurement scope in Section 4 . Fixed-length tables give aggregate accelerator-kernel time per document, while query tables give wall-clock latency and throughput.
+
+E.1 Fixed-length forwards
+
+Tokens Batch Base (ms) I+L (ms) Speedup
+
+512 1 14.07 9.98 1.41
+
+512 8 10.13 7.44 1.36
+
+512 32 9.51 6.91 1.38
+
+2048 1 48.56 35.51 1.37
+
+2048 32 42.43 30.87 1.37
+
+8192 1 249.9 176.0 1.42
+
+8192 32 233.0 164.2 1.42
+
+Table 10: Aggregate accelerator kernel time per document for Yuanbao-0.6B on a single accelerator, BF16, SDPA. At candidate batch $B$ , the profiled batch-forward kernel-duration sum is divided by $B$ . Speedup is Base divided by I+L at the same length and batch.
+
+Tokens Batch Base (ms) I+L (ms) I+H+L (ms) I+L Speedup I+H+L Speedup
+
+512 1 56.21 38.27 36.60 1.47 1.54
+
+512 8 43.27 29.42 27.23 1.47 1.59
+
+512 32 41.66 27.92 25.97 1.49 1.60
+
+2048 1 189.11 127.86 118.87 1.48 1.59
+
+2048 32 175.86 118.25 109.24 1.49 1.61
+
+8192 1 905.38 606.39 542.16 1.49 1.67
+
+8192 32 865.44 581.38 518.36 1.49 1.67
+
+Table 11: Aggregate accelerator kernel time per document for Yuanbao-4B on a single accelerator per model, BF16, SDPA. Times are profiled kernel-duration sums divided by candidate batch size. Both speedup columns are relative to Base at the same length and batch.
+
+E.2 Yuanbao-0.6B FiQA2018 tail statistics
+
+Model Batch p50 (ms) p95 (ms) p99 (ms) Pad (%) Queries/s Speedup
+
+Base 1 2648.9 2734.1 2762.7 0 0.38 —
+
+I+L 1 1925.0 2018.2 2039.3 0 0.52 1.38
+
+I+H+L 1 1870.5 1956.7 1991.3 0 0.54 1.42
+
+Base 8 1429.1 2145.6 2177.5 50 0.67 —
+
+I+L 8 1039.0 1548.9 1556.7 50 0.93 1.38
+
+I+H+L 8 940.7 1380.3 1389.8 50 1.02 1.52
+
+Base 16 1643.7 2478.4 3234.3 58 0.58 —
+
+I+L 16 1193.6 1777.2 2273.9 58 0.80 1.38
+
+I+H+L 16 1072.3 1575.3 1975.1 58 0.89 1.53
+
+Base 32 1914.9 3132.9 4474.0 64 0.48 —
+
+I+L 32 1379.6 2233.2 3117.5 64 0.67 1.39
+
+I+H+L 32 1234.8 1974.5 2693.1 64 0.75 1.55
+
+Table 12: Yuanbao-Reranker-0.6B end-to-end statistics on 100-candidate FiQA2018 queries. Base, I+L, and I+H+L contain 0.596B, 0.410B, and 0.382B parameters. Batch denotes candidate batch size. Pad is the percentage of added padding tokens. Queries/s is measured throughput; speedup is Base p50 divided by target p50 at matched batch size.
+
+E.3 Yuanbao-0.6B ArguAna tail statistics
+
+Model Batch p50 (ms) p95 (ms) p99 (ms) Pad (%) Queries/s Speedup
+
+Base 1 2880.0 3113.5 3179.1 0 0.35 —
+
+I+L 1 2238.1 2458.3 2509.4 0 0.45 1.29
+
+I+H+L 1 2246.3 2405.8 2462.8 0 0.45 1.28
+
+Base 8 1699.3 2425.5 2581.0 24 0.57 —
+
+I+L 8 1247.9 1774.0 1880.3 24 0.77 1.36
+
+I+H+L 8 1134.8 1606.5 1697.5 24 0.85 1.50
+
+Base 16 1816.1 2464.2 2643.0 30 0.53 —
+
+I+L 16 1327.0 1795.2 1919.4 30 0.73 1.37
+
+I+H+L 16 1197.9 1609.4 1723.2 30 0.81 1.52
+
+Base 32 1926.6 2596.4 2663.4 35 0.50 —
+
+I+L 32 1386.5 1871.5 1926.9 35 0.69 1.39
+
+I+H+L 32 1254.8 1679.3 1722.2 35 0.77 1.54
+
+Table 13: Yuanbao-Reranker-0.6B end-to-end statistics on 100-candidate ArguAna queries.
+
+Appendix F Additional Diagnostics
+
+F.1 Score agreement
+
+On 3,000 FiQA2018 query–candidate pairs from 30 queries, the Yuanbao-0.6B I+L target produces finite scores. Pearson and Spearman correlations against its source are 0.678 and 0.784, with identical top-1 candidates on 14 queries. These diagnostics compare source and target scores and candidate choices, complementing the five-panel ranking-quality evaluation.
+
+F.2 Concurrency
+
+At candidate batch 16, the Yuanbao-0.6B I+H+L target achieves approximately 1.6 $\times$ the source query throughput at concurrency 1 and 8. Throughput remains similar across these two settings while query latency increases.
+
+Model Concurrency Queries/s p50 (ms) p95 (ms) p99 (ms) Docs/s
+
+Base 1 0.55 1702.5 2570.8 3054.5 55.2
+
+I+H+L 1 0.87 1090.0 1608.7 1861.7 86.8
+
+Base 8 0.56 14910.7 15817.0 15817.0 56.1
+
+I+H+L 8 0.88 9487.0 9947.0 9947.0 88.2
+
+Table 14: Yuanbao-0.6B concurrency statistics at candidate batch 16. Base and I+H+L contain 0.596B and 0.382B parameters. Latency is end-to-end per query; queries/s and documents/s are measured rates shown at different rounding precisions. This comparison includes only concurrency 1 and 8.

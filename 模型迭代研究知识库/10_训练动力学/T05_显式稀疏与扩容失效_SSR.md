@@ -98,4 +98,4 @@ SSR-D相对RankMixer Click AUC绝对+.0046、Pay+.0072，参数接近但FLOPs约
 
 §3式3–9；§4式10–14/算法1、p6表2、p7表3/图3/4、p8表4、p9表5/6。
 
-[论文版本页](https://arxiv.org/abs/2604.08011) · [v4 全文](https://arxiv.org/pdf/2604.08011v4) · [本地原文](<2604.08011.pdf>) · [SIGIR DOI](https://doi.org/10.1145/3805712.3809630) · [作者代码](https://github.com/Atticus666/SSRNet)
+[论文版本页](https://arxiv.org/abs/2604.08011) · [v4 全文](https://arxiv.org/pdf/2604.08011v4) · [[模型迭代研究知识库/90_原文证据/training/2604.08011.pdf|本地原文]] · [SIGIR DOI](https://doi.org/10.1145/3805712.3809630) · [作者代码](https://github.com/Atticus666/SSRNet)

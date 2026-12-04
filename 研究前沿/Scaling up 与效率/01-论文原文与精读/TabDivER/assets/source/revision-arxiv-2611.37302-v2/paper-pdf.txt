@@ -1,0 +1,1364 @@
+[PDF page 1]
+TabDivER: A Diversity-Enhanced Retrieval Framework for
+Tabular Foundation Models
+Haotian Gu1, Hao Liu1, Jiaying Ma1, Jingjun Wang1, Hanqing Zhang1, Haolong Xiang2, Wei Wang3,∗,
+Wenwen Gong1,∗
+1China Agricultural University, Beijing, China
+2Nanjing University of Information Science and Technology, Nanjing, China
+3Nankai University, Tianjin, China
+∗Co-corresponding authors
+Abstract
+Tabular data is one of the most ubiquitous sources of information
+worldwide, spanning a broad spectrum of domains. The inherent
+heterogeneity makes generalizing across tables a fundamental bot-
+tleneck that has significantly hindered the development of Tabu-
+lar Foundation Models (TFMs). Recently, in-context learning (ICL)
+has emerged as a promising solution for TFMs, leveraging a small
+set of contextual samples to facilitate cross-table inference. Exist-
+ing ICL-based TFMs generally follow two distinct implementation
+paradigms: retrieval-augmented models and non-retrieval models.
+However, both paradigms suffer from extremely severe inherent
+limitations: retrieval-augmented models become overly reliant on
+highly homogeneous contexts, while non-retrieval models pro-
+cess the full context indiscriminately. Consequently, the inference
+pipeline becomes entangled with either informational redundancy
+or semantic noise. The overall performance of ICL-based TFMs
+remains critically constrained by the quality of context. To address
+these challenges, we propose TabDivER, a plug-and-play diversity-
+enhanced retrieval framework. Specifically, it first constructs a
+geometry-preserving retrieval space and builds an efficient index
+for fast candidate retrieval. It then reranks the candidates with
+a tabular-specific diversity-adaptive component, balancing query
+similarity with contextual diversity, thereby mitigating distribu-
+tional bias in the context. Extensive experiments on four established
+TFMs across three benchmarks (CC18 with 72 tasks, CTR23 with
+30 tasks, and Reg_num with 16 tasks) demonstrate that TabDivER
+consistently improves TFMs’ performance on both classification
+and regression tasks.
+CCS Concepts
+•Computing methodologies → Machine learning;•Informa-
+tion systems→Information retrieval.
+Keywords
+Tabular Foundation Models, In-Context Learning, Diversity-Enhanced
+Retrieval, Tabular Diversity
+1 Introduction
+Tabular data constitutes the backbone of most real-world appli-
+cations, from finance, healthcare, and e-commerce, to many oth-
+ers [4]. This ubiquity has driven decades of research into tabular
+modeling, making it one of the most actively studied problems in
+machine learning. Historically, the landscape of tabular modeling
+has been dominated by Gradient Boosted Decision Trees (GBDTs),
+with robust algorithms such as XGBoost [9], LightGBM [25], and
+CatBoost [11] serving as the gold standard due to their exceptional
+performance on heterogeneous features. Despite their efficacy, these
+traditional approaches operate under a task-specific paradigm, re-
+quiring individual models to be trained and meticulously tuned for
+every new dataset. This process requires costly model selection and
+exhaustive hyperparameter optimization per-dataset [1, 13, 17, 32].
+Inspired by the success of Large Language Models (LLMs) [6, 38],
+a new generation of Transformer-based Tabular Foundation Mod-
+els (TFMs), such as TabPFN [20] and TabICL [33], has emerged as
+a promising solution. At the core of these models is In-Context
+Learning (ICL) [23, 28], which has become a pivotal technology
+for enabling zero-shot and few-shot cross-domain reasoning. By
+simply conditioning predictions on a small set of examples, ICL
+allows TFMs to adapt to diverse schemas and tasks without the
+need for costly per-dataset fine-tuning or hyperparameter optimiza-
+tion [10, 29]. This paradigm not only facilitates rapid prototyping
+but also provides a natural mechanism for handling complex distri-
+bution shifts at inference time with significantly less computational
+overhead than traditional deep learning methods.
+Despite its potential, the effectiveness of ICL is fundamentally
+dependent on the quality of the context provided. However, the
+vast majority of notable Tabular Foundation Models (TFMs), such
+as TabPFN and TabICL, lack explicit retrieval mechanisms, often re-
+lying on fixed or random examples that fail to provide information-
+rich contexts. Notably, in tabular ICL, simply increasing the number
+of random context samples not only fails to improve performance,
+but can significantly degrade it due to the introduction of label
+noise and out-of-distribution samples. Moreover, even for models
+that incorporate retrieval mechanisms in ICL, such as TabDPT and
+LimiX, the example selection process is predominantly bounded by
+a relevance-only objective. While proximity ensures local relevance,
+we argue that excessive homogeneity in the retrieved set introduces
+severe informational redundancy.
+In the sparse, high-dimensional manifolds of tabular data, pure
+similarity retrieval tends to select neighbors that form a tight clus-
+ter, causing the context window to collapse into a single local re-
+gion. This manifold collapse deprives the model of exposure to
+structurally diverse samples, forcing it to overfit spurious local
+correlations and systematically undermining generalization, es-
+pecially for out-of-distribution test instances [ 2, 27]. A natural
+remedy is to introduce diversity, broadening context coverage be-
+yond the immediate neighborhood. However, tabular data poses
+unique obstacles that render existing diversity methods from NLP
+directly inapplicable: heterogeneous feature types, the absence of
+Accepted at KDD 2027
+arXiv:2611.37302v2  [cs.LG]  1 Dec 2026
+[PDF page 2]
+Gu et al.
+semantic feature order, and the dimensional collapse of learned
+representations [16, 18, 22]. Consequently, selecting diversified,
+information-rich context remains a critically under-explored bot-
+tleneck in tabular ICL.
+In this paper, we proposeTabDivER, a model-agnostic and
+plug-and-play Tabular Diversity-Enhanced Retrieval framework
+that can be seamlessly integrated with various tabular foundation
+models [20, 30, 33, 43]. The framework first constructs a geometry-
+preserving retrieval space through an adaptive feature compilation
+module without relying on any pre-trained encoder, then estab-
+lishes an efficient retrieval mechanism within this space to ob-
+tain preliminary candidates. The retrieved candidates are subse-
+quently reranked by a tabular-specific diversity-adaptive compo-
+nent. This component operates purely on geometric signals, inher-
+ently respecting the permutation-invariant nature of tabular data.
+By dynamically balancing query similarity and contextual diversity
+through an adaptive trade-off parameter, it mitigates distributional
+bias within the context.
+The main contributions of this work are summarized as follows:
+• To the best of our knowledge, this is the first work to system-
+atically investigate retrieval diversity in tabular in-context
+learning, revealing limitations of conventional diversity-
+based retrieval.
+• We propose TabDivER, a training-free, plug-and-play frame-
+work combining a geometry-preserving retrieval space,
+query-adaptive relevance–diversity weighting, and density-
+aware redundancy control without per-dataset tuning.
+• We evaluate TabDivER on three benchmarks: CC18, CTR23,
+and Reg_num. Results across four tabular foundation mod-
+els demonstrate broad performance improvements and val-
+idate the proposed components.
+2 Related Work
+2.1 Tabular Foundation Models
+Catalyzed by the transformative success of Large Language Mod-
+els (LLMs), Tabular Foundation Models (TFMs) have emerged as
+a burgeoning paradigm for cross-domain reasoning and few-shot
+generalization [37]. Initial research prioritized the adaptation of
+LLMs via table serialization—transforming structured rows into
+textual sequences to harness the intrinsic in-context learning (ICL)
+prowess of pre-trained language priors [19]. These methodologies
+explore sophisticated fine-tuning on large-scale serialized corpora
+to encapsulate complex numerical dependencies within the LLM’s
+context window [12]. Concurrently, a specialized class of Trans-
+former architectures, architecturally tailored for tabular modali-
+ties, has gained significant prominence. A seminal advancement
+is TabPFN [20], which approximates Bayesian inference through
+pre-training on extensive synthetic datasets. This foundational
+paradigm has been further augmented by frameworks such as Tab-
+DPT [30] and TabForestPFN [5], which integrate real-world data
+and tree-based synthetic generators to enrich representation diver-
+sity. Modern literature also emphasizes the optimization of the TFM
+pipeline via architectural refinements like linear attention [24] and
+context-optimization strategies encompassing prompt tuning and
+selective data retrieval [36, 40]. State-of-the-art models, including
+TabICL [33] and TabPFN [21], continue to extend these frontiers,
+exhibiting superior scalability and robust predictive performance
+across heterogeneous tabular domains.
+2.2 Retrieval-based Tabular Models
+The performance of in-context learning is fundamentally depen-
+dent on the quality of the context provided. To address this chal-
+lenge, retrieval-augmented mechanisms have become a critical
+component. These retrieval approaches construct task-specific,
+information-rich contexts for each prediction, effectively serving as
+a non-parametric external memory that enables models to ground
+their reasoning in directly relevant, instance-level evidence without
+parameter updates. This paradigm has been successfully integrated
+into leading tabular foundation models, yielding measurable per-
+formance improvements [21, 35, 39, 41]. For instance, LimiX [43]
+employs a sophisticated attention-driven retrieval process that
+evaluates both feature importance and sample-to-sample similar-
+ity within its own latent space to curate contexts. Similarly, Tab-
+DPT [30] implements retrieval in the raw feature space, utilizing an
+efficient nearest-neighbor search based on the L2 distance [36]. In
+both cases, providing highly relevant contextual examples has been
+shown to significantly improve key metrics such as classification ac-
+curacy and regression𝑅2 scores. However, this approach introduces
+a critical limitation: retrieval mechanisms in LimiX and TabDPT
+tend to select a narrow set of highly similar samples. This homo-
+geneity can lead models to overfit spurious correlations specific to
+the retrieved cluster, ultimately impairing their ability to generalize
+to the full heterogeneity of real-world tabular data. Another line of
+research integrates retrieval with parametric learning in deep tabu-
+lar models. TabR [15] introduces a differentiable nearest-neighbor
+mechanism that learns retrieval weights end-to-end via gradient
+descent on each target dataset. ModernNCA [ 42] revisits neigh-
+borhood component analysis by replacing fixed distance functions
+with learnable similarity metrics. While these models benefit from
+retrieval-augmented expressiveness, they fundamentally operate
+under the training paradigm: each new dataset requires indepen-
+dent parameter optimization and hyperparameter tuning, and they
+lack zero-shot cross-domain generalization capability.
+In summary, existing ICL-based TFMs exhibit two dominant
+patterns: models without retrieval (TabPFN-v2, TabICL) rely on
+random or fixed context and suffer from informational redundancy
+or noise, while retrieval-augmented models (TabDPT, LimiX) are
+bounded by similarity-only objectives that induce context homo-
+geneity and impair generalization.
+3 Methodology
+This section details the three components of TabDivER. We first con-
+struct a geometry-preserving retrieval space, then build an efficient
+index for fast candidate retrieval, and finally introduce a tabular-
+specific diversity-adaptive component that reranks candidates to
+balance relevance and diversity.
+3.1 Geometry-preserving Retrieval Space
+The core objective of TabDivER is to explicitly balance relevance
+and diversity in tabular in-context learning. Achieving this goal
+depends critically on the geometric integrity of the representa-
+tion space used for retrieval. For effective diversity modeling, we
+[PDF page 3]
+TabDivER: A Diversity-Enhanced Retrieval Framework for Tabular Foundation Models
+𝑥ଵଵ 𝑥ଵଶ … 𝑥ଵ௡
+𝑥ଶଵ 𝑥ଶଶ … 𝑥ଶௗ
+… … … …
+𝑥௞ଵ 𝑥௞ଶ … 𝑥௞௡
+𝑥ଵଵ 𝑥ଵଶ … 𝑥ଵௗ 𝑦ଵ
+𝑥ଶଵ 𝑥ଶଶ … 𝑥ଶௗ 𝑦ଶ
+𝑥ଷଵ 𝑥ଷଶ … 𝑥ଷௗ 𝑦ଷ
+… … … … …
+𝑥௠ଵ 𝑥௠ଶ … 𝑥௠ௗ 𝑦௠
+Columns(Features)
+Training Rows
+Tabular Input
+𝑥෤ଵଵ 𝑥෤ଵଶ … 𝑥෤ଵௗᇲ
+𝑥෤ଶଵ 𝑥෤ଶଶ … 𝑥෤ଶௗᇲ
+𝑥෤ଷଵ 𝑥෤ଷଶ … 𝑥෤ଷௗᇲ
+… … … …
+𝑥෤௠ଵ 𝑥෤௠ଶ … 𝑥෤௠ௗᇲ
+𝑥෤ଵ
+𝑥෤ଶ
+𝑥෤ଷ
+…
+𝑥෤௠
+𝐼ଵ
+𝐼ଶ
+𝐼ଷ
+…
+𝐼௠
+𝑐ଵ
+…
+𝑐௧
+…
+𝑐௞
+Test 𝑡̃ଵ 𝑡̃ଶ … 𝑡̃ௗ
+𝑦ଵ
+𝑦ଶ
+…
+𝑦௞Tabular Foundation Model
+Regression
+Label Stripping
+Cell-wise 
+Canonicalization
+Row-wise Aggregation
+Unified Raw Feature 
+Space
+Input
+Output
+Tabular Diversity-Adaptive Component
+Geometry-preserving Retrieval Space Indexing for Fast Retrieval
++
+We predict this entry
+𝑉ଵ
+𝑉ଶ
+𝑉ଷ
+𝑉௠
+𝑉௤
+Context+
+𝑡ଵ 𝑡ଶ … 𝑡ௗ ?
+𝐼 = 𝐼𝑛𝑑𝑒𝑥𝐹𝑙𝑎𝑡𝐼𝑃(𝑑ᇱ)
+Classification
+FAISS
+𝑪𝒐𝒏𝒄𝒆𝒏𝒕(𝒒)
+High ConcentrationCount
+10-1
+Similarity
+𝑪𝒐𝒎𝒑𝒍𝒆𝒙(𝒒)
+Diverse directions
+𝝀𝒂𝒅𝒂𝒑𝒕 = 𝝀𝒃𝒂𝒔𝒆 ⋅ [𝟏 − 𝜶 ⋅𝟏 − 𝑪𝒐𝒏𝒄𝒆𝒏𝒕𝒒 + 𝜷 ⋅ 𝑪𝒐𝒎𝒑𝒍𝒆𝒙 𝒒 ]
+Each round t：
+𝒄𝒕 = 𝐚𝐫𝐠 𝒎𝒂𝒙𝝀 ⋅ 𝒔𝒊𝒎𝒒, 𝒄 − 𝟏 − 𝝀 ⋅ 𝑷𝒆𝒏𝒂𝒍𝒍 𝒄, 𝑺𝒕ି𝟏 , 𝒄 ∈ 𝑪\𝑺𝒕ି𝟏
+𝑃𝑒𝑛𝑎𝑙 = 𝑚𝑎𝑥 (max
+௦∈ௌ
+𝑠𝑖𝑚 𝑠, 𝑐 , 𝑘𝑁𝑁_𝑑𝑒𝑛𝑠𝑖𝑡𝑦)
+𝑡 = 1 𝑡 = 2 ⋅⋅⋅ 𝑡 = 𝑘
+Candidate
+Query
+𝑘𝑁𝑁_𝑑𝑒𝑛𝑠𝑖𝑡𝑦(𝑐)
+= 1|𝑁௞(𝑐)| ෍ 𝑠𝑖𝑚(𝑛, 𝑐)௡∈ே ೖ(௖)
+Offline precomputed
+Filter
+𝑠𝑖𝑚 𝑞, 𝑐 ≥ 𝜏
+Diversity-enhanced 
+context set
+Test
+Figure 1: Overview of TabDivER. The framework consists of three stages. (1) Geometry-Preserving Retrieval Space: heteroge-
+neous tabular features are unified into a geometry-preserving raw feature space via an adaptive feature compilation module.
+(2) Efficient Candidate Retrieval: features are L 2-normalized for cosine similarity search, and a Faiss index retrieves the top- 𝑀
+candidates for each query (orange) to form the initial pool (light green). (3) Tabular Diversity-Adaptive Component: the candi-
+date pool is filtered and reranked by the diversity component with three mechanisms: (i) a local density penalty suppressing
+over-dense regions, (ii) a query-adaptive 𝜆 driven by dual geometric signals, and (iii) a dual-penalty mechanism for set-level
+and manifold-level redundancy. The final output balances relevance (orange) with diversity (blue) as the TFM context.
+consider three desirable geometric properties: (1) non-degenerate
+distance variance, (2) expansible local neighborhood structure, and
+(3) preserved effective degrees of freedom. Formally, consider a
+𝑑-dimensional representation space with a distance metric𝑑(·,·) .
+For a given query𝑞and candidate set𝐶, if the following holds:
+Var
+
+𝑑(𝑥𝑖,𝑥 𝑗)|𝑥 𝑖,𝑥 𝑗∈𝐶, 𝑖≠𝑗
+
+≈0,(1)
+the candidate samples become difficult to distinguish geometri-
+cally, weakening the effectiveness of distance-based diversity con-
+straints. Our empirical analysis shows that the unified raw fea-
+ture space exhibits lower distance concentration and greater local
+neighborhood spread than the encoder-induced space, providing
+more distinguishable geometric relationships for diversity-aware
+retrieval (Appendix A.2).
+Furthermore, diversity-aware retrieval benefits from expansible
+local neighborhoods, where successive nearest neighbors introduce
+meaningful geometric variation (Appendix A.4).
+To maintain this geometric fidelity while handling heteroge-
+neous data, we propose the following adaptive unification proce-
+dure.
+3.1.1Definition and Label Stripping.We consider a tabular
+dataset𝐷={(𝑥 𝑖,𝑦𝑖)}𝑁𝑖=1 where𝑥𝑖 represents the input features of
+the i-th sample, and𝑦𝑖 denotes its corresponding target label. In
+TabDivER, context retrieval is solely dependent on the geometric
+relationships between the input features. Therefore, during the
+construction of the unified feature space, the label𝑦𝑖 is explicitly
+stripped away to prevent any leakage of label information into
+the retrieval space. This ensures that the retrieval process remains
+fully decoupled from downstream prediction tasks. Each sample
+𝑥𝑖 is composed of𝑑 tabular cells𝑥𝑖 =  𝑥𝑖1,𝑥𝑖2,...,𝑥 𝑖𝑑 where the
+features may belong to various data types, including numerical, cat-
+egorical, and boolean attributes. TabDivER decomposes the tabular
+representation problem into two stages: cell-wise value normaliza-
+tion and row-wise vector aggregation.
+3.1.2Cell-wise Canonicalization.For numerical features 𝑥𝑖(𝑘)∈
+R, TabDivER applies feature-wise independent statistical normal-
+ization. Missing values are first imputed using the feature mean.
+Then we perform z-score standardization for each value: 𝑥𝑖(𝑘)
+is transformed as ˜𝑥𝑖(𝑘)=(𝑥 𝑖(𝑘)−𝜇 𝑘)/𝜎𝑘. For categorical and
+boolean features, we employ a deterministic ordinal mapping func-
+tion ˜𝑥𝑖(𝑘)=𝜙 𝑘(𝑥𝑖(𝑘)) , to convert discrete values into integer en-
+codings, with explicit tokens assigned to missing values. This avoids
+[PDF page 4]
+Gu et al.
+dimensional explosion while preserving the distinguishability of cat-
+egories. Finally, we systematically remove invalid features, includ-
+ing those with zero-variance, complete missingness, or extremely
+high cardinality, ensuring that every dimension in the unified space
+contributes meaningfully to sample differentiation.
+3.1.3Row-wise Aggregation and Unified Raw Feature Space.
+After cell-wise normalization, each row sample is represented as
+a real-valued vector ˜𝑥𝑖 =( ˜𝑥𝑖1, ˜𝑥𝑖2,..., ˜𝑥𝑖𝑑′)∈R 𝑑′, where𝑑′ repre-
+sents the total number of valid features after filtering. This vector
+is directly determined by the tabular statistical properties and does
+not rely on any learnable parameters or deep encoders. Hence, it
+forms a domain-adaptive but non-model-driven raw feature space.
+It is important to emphasize that this space treats "rows" as the
+fundamental geometric units.
+To mitigate the dominance of heavy-tailed distributions and
+extreme outliers in distance calculations, TabDivER introduces a
+feature-wise𝜇−𝑐𝑙𝑖𝑝𝑝𝑖𝑛𝑔operation in the unified raw space:
+˜𝑥𝑖(𝑘)←clip( ˜𝑥𝑖(𝑘),𝜇 𝑘±𝛼𝜎𝑘),(2)
+which bounds the influence of extreme values in any single dimen-
+sion. After this process, the unified raw space can be formalized
+as a metric space(R𝑑′,𝑑) naturally supporting Euclidean distance
+or cosine similarity, and can be directly used to construct efficient
+nearest-neighbor indices. This design ensures that the unified raw
+feature space retains the necessary geometric properties for effec-
+tive diversity-aware retrieval, facilitating robust context selection
+while maintaining model agnosticism.
+3.2 Indexing for Fast Retrieval
+The second module addresses the computational challenge of effi-
+cient nearest-neighbor search within the unified raw feature space
+constructed in Section 3.1. It transforms the pre-processed feature
+vectors into a high-performance, memory-mappable search struc-
+ture, enabling real-time, diversity-aware retrieval.
+The indexing process begins with the canonicalized feature ma-
+trixX∈R 𝑁×𝑑′ from the adaptive unification stage. To enable cosine
+similarity search, the raw feature vectors are projected onto a unit
+hypersphere via𝐿2 normalization. This pre-normalization allows
+direct use of Faiss’s IndexFlatIP index, which under𝐿2-normalized
+inputs becomes functionally identical to cosine search. Normaliza-
+tion is performed via batched, hardware-optimized routines in a
+single pass, producing ˆX.
+We employ exact nearest-neighbor search rather than approx-
+imate alternatives, prioritizing retrieval accuracy and geometric
+fidelity. Approximate methods such as hashing or quantization may
+distort the local neighborhood structures that are crucial for di-
+versity modeling. The index is constructed asI=IndexFlatIP(𝑑 ′),
+where𝑑′ is the dimensionality of the normalized vectors, and the
+entire normalized dataset ˆX is added to the index. The index is
+serialized with memory-mapping (mmap) support, allowing the
+operating system to map portions of the index file into virtual mem-
+ory without loading the entire structure into RAM. For each query,
+the interface returns the top-𝑀 indices and their cosine similarity
+scores, forming the candidate pool for subsequent diversity-aware
+reranking in Section 3.3.
+3.3 Tabular Diversity-Adaptive Component
+Building upon the geometry-preserving retrieval space in Sec-
+tion 3.1 and the efficient retrieval index in Section 3.2, this section
+introduces our tabular-specific diversity-adaptive component. We
+design a component tailored to the geometric structure of tabular
+data. This mechanism explicitly balances relevance and diversity
+in tabular context selection. Given a query sample q∈R 𝑑′ and a
+candidate setC=c 1,c 2,...,c 𝑁 , our objective is to select𝑘 samples
+𝑆⊆C that simultaneously ensure relevance to the query while
+maximizing diversity among the selected samples. We formalize
+this objective as the following optimization problem:
+max
+𝑆⊆𝐶,|𝑆|=𝑘
+
+𝜆𝑅(𝑆,q)−(1−𝜆)𝐷(𝑆)
+	
+,(3)
+where𝑅(𝑆,q) is the average relevance score and 𝐷(𝑆) measures
+the internal similarity (negative diversity), defined as:
+𝑅(𝑆,q)= 1|𝑆| ∑︁c∈𝑆 sim(q,c),(4)
+𝐷(𝑆)= 1|𝑆|(|𝑆|−1) ∑︁c𝑖,c𝑗∈𝑆
+𝑖≠𝑗
+sim(c𝑖,c𝑗),(5)
+where sim(·,·) denotes the cosine similarity function, and𝜆∈[ 0, 1]
+is a balancing parameter. When𝜆= 1, the algorithm degenerates
+to traditional similarity-ranked retrieval; when 𝜆= 0, it pursues
+maximal diversity while disregarding relevance.
+Standard Maximum Marginal Relevance [7] reduces set-level re-
+dundancy by penalizing similarity to already-selected items. How-
+ever, its fixed 𝜆 cannot achieve a principled relevance-diversity
+balance: tabular queries face widely varying data distributions,
+each requiring a different optimal tradeoff. Moreover, set-level
+redundancy reduction alone is insufficient for tabular data—the
+manifold collapse documented in Section 3.1 concentrates samples
+in over-dense clusters that a set-level penalty cannot discriminate.
+TabDivER addresses these limitations through a fundamentally
+different penalty function: we introduce a local density penalty
+via self-kNN (Eq. 6) that explicitly suppresses samples from over-
+dense manifold regions, together with a query-adaptive𝜆 (Eq. 9)
+driven purely by geometric signals, which dynamically adjusts
+the relevance-diversity balance based on each query’s candidate
+distribution and eliminates per-dataset tuning.
+Since the combinatorial optimization in Equation 3 is NP-hard,
+we employ a greedy algorithm to approximate the solution. The
+core idea of the algorithm is to iteratively construct the result set
+by selecting, at each step, the sample that maximizes the marginal
+gain. We design a three-stage retrieval strategy:
+Stage 1: Similarity-based pre-screening. We first retrieve the
+𝑀 candidate samples most similar to the query, where 𝑀 is cho-
+sen based on the available retrieval samples and target context
+size:C𝑝𝑟𝑒 =𝑐 𝑖1,𝑐𝑖2,...,𝑐 𝑖𝑀 . Here, sim(q, c𝑖1)≥sim(q, c𝑖2)≥···≥
+sim(q, c𝑖𝑀). We set the candidate-pool size according to the number
+of available retrieval samples𝑁 and the target context size𝑘, using
+𝑀=min{𝑁, 15𝑘} . This retains the original15𝑘 upper bound while
+avoiding a fixed candidate count that exceeds the available samples
+on smaller datasets.
+Stage 2: Low-quality sample filtering. To further enhance re-
+trieval quality, we introduce a similarity threshold𝜏 to filter out
+[PDF page 5]
+TabDivER: A Diversity-Enhanced Retrieval Framework for Tabular Foundation Models
+low-quality candidates:C𝑓𝑖𝑙𝑡𝑒𝑟𝑒𝑑 =
+
+𝑐∈C 𝑝𝑟𝑒|𝑠𝑖𝑚(𝑞,𝑐)≥𝜏
+	
+. In our
+experiments, we set 𝜏= 0.3, which effectively filters out noisy
+samples while preserving sufficient diversity. In the following, we
+denote the filtered candidate setCfiltered simply as𝐶 for notational
+convenience.
+Stage 3: Iterative candidate expansion. In subsequent iterations,
+the result set𝑆 is expanded greedily. Given the set of previously
+selected samples 𝑆𝑡−1 ={ c1,..., c𝑡−1}. To resolve the "manifold
+collapse" problem inherent in tabular data, we design a geometric-
+signal-based penalty by introducing a local neighborhood con-
+straint that captures both set-level redundancy and local neigh-
+borhood density. For each candidate 𝑐 from the remaining pool
+C\𝑆 𝑡−1 , we define its local diversity penalty as:
+Penal𝑙(𝑐,𝑆)=max
+
+max
+𝑠∈𝑆
+sim(𝑠,𝑐), 1|𝑁𝑘(𝑐)| ∑︁𝑛∈𝑁 𝑘(𝑐) sim(𝑛,𝑐) ,(6)
+where the components are defined as follows: The𝑁𝑘(𝑐) for each
+candidate is obtained via a self-kNN search within the unified
+raw feature space. Utilizing the high-performance Faiss index con-
+structed in Section 3.2, we pre-compute the average similarity of
+each sample to its 𝑘 nearest neighbors, 𝑛∈𝑁 𝑘(𝑐) represents a
+neighbor of𝑐 in its local neighborhood. The second term computes
+the average similarity between 𝑐 and its neighbors, serving as a
+local density estimator. By employing the max(·) operator, Tab-
+DivER ensures a candidate is penalized if it is either redundant
+to the current set𝑆 or resides in a hyper-dense region of the data
+manifold. Accordingly, the algorithm selects the𝑡-th sample𝑐𝑡 from
+the remaining candidates as:
+𝑐𝑡 =arg max𝑐∈C\S 𝑡−1[𝜆·sim(𝑞,𝑐)−(1−𝜆)·𝑃𝑒𝑛𝑎𝑙 𝑙(𝑐,𝑆𝑡−1)].(7)
+This selection criterion intuitively captures the essence of diver-
+sity component: the first term 𝜆·sim(𝑞,𝑐) encourages the selec-
+tion of samples with high query relevance, while the second term
+(1−𝜆)·Penal 𝑙(𝑐,𝑆𝑡−1) penalizes candidates based on their contex-
+tual redundancy and geometric density. This dual-penalty strategy
+allows TabDivER to curate a context window that is both locally
+faithful to the query and globally representative of the underlying
+data distribution.
+Rather than employing a fixed value, we propose a query-adaptive
+tuning method for the trade-off parameter𝜆. This mechanism mod-
+ulates the balance between relevance and diversity based on two
+geometric signals: similarity distribution concentration and local
+structural complexity. The unnormalized concentration is defined
+as Concentraw(𝑞)=𝜇 sim/𝜎sim, where 𝜇sim and𝜎sim are the mean
+and standard deviation of the similarities among the top-𝐿 candi-
+dates. Structural complexity is measured by their mean Euclidean
+distance from the centroid ¯c= 1𝐿 ˝𝐿𝑖=1 c𝑖:
+Complexraw(𝑞)= 1𝐿 𝐿∑︁𝑖=1∥c𝑖− ¯c∥ 2.(8)
+The implementation applies bounded monotonic transformations
+involving tanh(·) and the sigmoid function𝜎(𝑥)= 1/(1+𝑒−𝑥) to
+the two geometric signals before computing the adaptive weight.
+We denote the resulting normalized quantities by Concent(𝑞) and
+Complex(𝑞) . These transformations reduce sensitivity to different
+scales and extreme values while preserving the ordering of the
+corresponding signals. The query-specific weight is then computed
+as
+𝜆adapt =𝜆 base
+h
+1−𝛼
+
+1− Concent(𝑞)
+
++𝛽 Complex(𝑞)
+i
+,(9)
+where𝜆base is the baseline relevance weight and𝛼,𝛽 are fixed non-
+negative coefficients (specified in Algorithm 1). A lower concentra-
+tion reduces𝜆adapt, placing greater emphasis on diversity, whereas
+higher local complexity increases the relevance weight. The goal is
+to adapt the trade-off across queries without selecting a separate𝜆
+on each dataset.
+4 Experiments
+4.1 Baselines
+To comprehensively evaluate TabDivER, we compare it with four
+state-of-the-art ICL-based TFMs. TabPFN-v2 [21] performs Bayesian
+inference without explicit retrieval. TabICL [33] uses a Transformer
+with an extended context window but lacks retrieval, relying on
+random context selection. It supports classification only and can-
+not be applied to regression tasks. LimiX [43] employs attention-
+based retrieval in its latent space. TabDPT [30] retrieves context
+via Euclidean distance in a raw feature space. We further bench-
+mark against two tree-based models (XGBoost [9], LightGBM [25])
+and two retrieval-based deep tabular models (TabR [15], Modern-
+NCA [42]). The former represent the classical GBDT paradigm,
+while the latter represent the parametric learning paradigm—all
+require per-dataset training or fine-tuning.
+4.2 Datasets and Evaluation Metrics
+We evaluate TabDivER across three established benchmarks span-
+ning diverse task modalities. The OpenML-CC18 [3] comprises 72
+classification tasks with varying sample sizes, feature dimensionali-
+ties, and class distributions. The Reg_num from Grinsztajn et al. [17]
+provides 16 regression tasks covering heterogeneous real-world
+domains. The CTR23 [3] contributes 30 regression tasks, further
+testing generalization under extreme sparsity and high-cardinality
+categorical features. For classification, we report Accuracy and ROC
+AUC; for regression, we report𝑅 2 and RMSE.
+4.3 Parameter Setting and Complexity Analysis
+TabDivER selects 𝐾∈{ 512, 1024, 2048} context examples using
+a query-adaptive relevance–diversity coefficient 𝜆 (Eq. 9). The
+same adaptive weighting rule is applied across all datasets without
+dataset-specific tuning. Detailed parameter settings are provided
+in Algorithm 1 in the Appendix.
+The framework uses a Faiss IndexFlatIP index over the unified
+feature space. Building the index requiresO(𝑁𝑑′) time and storage.
+For each query, exact inner-product search computes similarities
+against all𝑁 indexed vectors at a cost ofO(𝑁𝑑′), followed by top-𝑀
+candidate selection. By incrementally maintaining each candidate’s
+maximum similarity to the selected set, the greedy reranking pro-
+cess requiresO(𝑀𝐾) candidate-score updates, rather thanO(𝑀𝐾 2)
+under naive recomputation. This update count excludes the feature-
+level cost of similarity evaluations and offline density estimation.
+Further complexity details are provided in Appendix A.5.
+[PDF page 6]
+Gu et al.
+Table 1: Evaluation results across OpenML-CC18, CTR23, and Reg_num benchmarks.
+Method OpenML-CC18 CTR23 Reg_num
+ACC (↑) AUC (↑) Rank (↓) R 2 (↑) RMSE (↓) Rank (↓) R 2 (↑) RMSE (↓) Rank (↓)
+ICL-based TFMs
+TabPFN-v2 0.827±0.002 0.859±0.005 11.45 0.708±0.003 0.512±0.004 7.21 0.736±0.002 0.505±0.003 8.17
++TabDivER0.853±0.004 0.874±0.0078.690.730±0.005 0.501±0.0033.170.751±0.003 0.494±0.0054.05
+TabICL 0.871±0.003 0.926±0.001 5.24 — — — — — —
++TabDivER0.888±0.005 0.930±0.0052.49 — — — — — —
+TabDPT 0.872±0.007 0.922±0.005 4.12 0.720±0.006 0.496±0.008 5.10 0.749±0.005 0.484±0.004 5.02
++TabDivER0.887±0.008 0.928±0.0063.050.737±0.007 0.492±0.0042.190.759±0.006 0.478±0.0082.57
+LimiX-16M 0.878±0.002 0.927±0.003 3.67 0.729±0.001 0.490±0.001 3.52 0.752±0.003 0.481±0.001 4.64
++TabDivER0.888±0.001 0.939±0.0051.600.739±0.003 0.488±0.0042.030.761±0.005 0.476±0.0031.82
+Retrieval-based Deep Tabular Models
+TabR 0.842±0.009 0.869±0.007 10.48 0.676±0.008 0.543±0.010 9.14 0.704±0.008 0.523±0.009 10.14
+ModernNCA 0.839±0.005 0.872±0.006 11.83 0.675±0.004 0.539±0.007 8.69 0.711±0.005 0.527±0.004 9.02
+Tree-based Models
+XGBoost 0.873±0.006 0.916±0.008 6.07 0.712±0.007 0.509±0.005 6.05 0.739±0.007 0.499±0.006 6.07
+LightGBM 0.872±0.004 0.913±0.005 6.93 0.708±0.006 0.516±0.004 7.38 0.737±0.003 0.501±0.005 6.86
+5 Experimental Results and Discussions
+5.1 Main Experimental Results
+Table 1 reports aggregated results across the three benchmark suites.
+On classification tasks, TabDivER consistently improves both ACC
+and AUC over all four ICL-based TFMs. LimiX-16M achieves the
+highest absolute performance (ACC 0.888, AUC 0.939 with Tab-
+DivER), while TabPFN-v2 exhibits the largest relative gain (+2.5%
+ACC, +1.4% AUC), benefiting most from diversity-enhanced re-
+trieval to compensate for its lack of a built-in retrieval mechanism.
+TabICL and TabDPT also show clear improvements, with TabICL’s
+ACC rising from 0.871 to 0.888. Among non-ICL baselines, XGBoost
+and LightGBM outperform several TFM baselines but are consis-
+tently surpassed by all +TabDivER variants; TabR and ModernNCA
+trail further behind. On the CTR23 and Reg_num benchmarks, Tab-
+DivER delivers consistent R2 improvements across all applicable
+models. On CTR23, TabPFN-v2 shows the largest R2 gain (+2.2%).
+On Reg_num, similar trends hold, with notable gains for TabPFN-v2
+(+1.5%). Tree-based models (XGBoost, LightGBM) remain compet-
+itive with TFM baselines but are consistently outperformed by
+TabDivER-enhanced variants. Overall, the experimental results
+validate the effectiveness of tabular-specific diversity-enhanced
+retrieval as a general-purpose plug-in for tabular ICL. Despite the
+high baseline efficiency of similarity search in these compact spaces,
+TabDivER still provides consistent, model-dependent improvements
+(e. g. , 1% for TabICL and LimiX), demonstrating the universal value
+of balancing similarity and diversity.
+5.2 Ablation Study
+To systematically deconstruct the contributions of TabDivER, we
+conduct two sets of ablation experiments: retrieval space ablation
+and diversity component ablation. All experiments are performed
+on CC18 using TabPFN-v2 with𝐾= 2048. The results are summa-
+rized in Table 2.
+Retrieval space ablation.Compares our geometry-preserving
+feature space against the learned embedding space from the TabICL
+encoder. When TabDivER is applied in the embedding space, accu-
+racy drops sharply from 0.853 to 0.658 (a degradation of 0.19), and
+AUC from 0.874 to 0.726. This confirms that the learned encoder
+suffers from representation collapse, which renders diversity-aware
+retrieval ineffective, thereby validating our design choice of operat-
+ing in the original feature space.
+Table 2: Ablation study on CC18.
+Metric Retrieval Space Diversity Component
+Ours over Emb Ours over Random Ours over Similarity
+ACC +0.194 +0.201 +0.021
+AUC +0.148 +0.278 +0.009
+Diversity component ablation.Evaluates TabDivER against two
+baselines: random context selection and similarity-only retrieval.
+Compared to random selection, TabDivER improves ACC by 0.201
+and AUC by 0.278, demonstrating that structured retrieval is far
+superior to undirected sampling. Compared to similarity-only re-
+trieval, TabDivER achieves a consistent gain of +0.021 in ACC and
++0.009 in AUC, confirming that beyond relevance-driven selection,
+diversity provides additional value by reducing redundancy and
+broadening the coverage of the context window. Figure 2 presents
+a Pareto-front analysis comparing accuracy against total inference
+time per 1000 samples. TabDivER achieves the Pareto frontier, reach-
+ing the highest accuracy with only a moderate latency increase
+over similarity-only retrieval.
+Standard diversity strategies from NLP and information retrieval
+cannot be directly applied to tabular data because they rely on
+semantic embeddings that tabular data lacks. We therefore evalu-
+ate all methods within TabDivER’s geometry-preserving retrieval
+pipeline (Stage 1–2), ensuring that every strategy operates over the
+[PDF page 7]
+TabDivER: A Diversity-Enhanced Retrieval Framework for Tabular Foundation Models
+same retrieval space and candidate pool. This isolates the contribu-
+tion of the reranking mechanism (Stage 3). Direct application to the
+original feature space is often ineffective, however, due to the lack
+of semantic embeddings and representation collapse in learned en-
+coders for tabular data. Unlike general-purpose methods relying on
+pre-trained embeddings, TabDivER is designed from first principles
+for tabular geometry via three innovations: a local density penalty,
+a query-adaptive𝜆 from dual geometric signals, and a dual-penalty
+mechanism for set-level redundancy and manifold-level density.
+
+
+
+
+;*%RRVW
+/LJKW*%0
+7DE5
+0RGHUQ1&$7DE3)19
+7DE,&/
+/LPL;0
+7DE'376LPLODULW\
+7DE'377DE'LY(5;*%RRVW
+/LJKW*%0
+7DE5
+0RGHUQ1&$
+7DE3)19
+7DE,&/
+/LPL;0
+7DE'375DQGRP
+7DE'376LPLODULW\
+7DE'377DE'LY(5
+100 101
+ 7DE'375DQGRP
+7RWDOLQIHUHQFHWLPHSHU.VDPSOHVV
+&&$FFXUDF\
+Figure 2: Accuracy vs. total inference time per 1000 sam-
+ples on CC18 (TabDPT, K=2048). The dashed line indicates
+the Pareto frontier, where TabDivER achieves the optimal
+accuracy-latency trade-off.
+As shown in Table 3 (TabPFN-v2,𝑘=2048), Uniform sampling
+performs poorly as it disregards both query relevance and sample
+diversity. K-means centroid selection and Max-Min diversification
+offer moderate improvements but remain query-agnostic or outlier-
+sensitive, often selecting noisy samples in high-dimensional tabular
+spaces. MMR (𝜆= 0.5) uses a fixed𝜆 and underperforms similarity-
+only retrieval (0.816 vs. 0.832 ACC). TabDivER achieves the highest
+accuracy (0.853), significantly outperforming all other methods,
+while maintaining competitive latency (14.6 ms/query) and high
+throughput (1,980 QPS) through GPU-parallel batched query pro-
+cessing. Although DPP [26] provides a theoretically principled di-
+versity metric, its cubic complexity𝑂(𝑀 3) renders it prohibitively
+expensive for real-time ICL deployment.
+Table 3: Comparison of diversity strategies on CC18.
+Method ACC AUC Latency (ms/query) QPS
+Uniform 0.713 0.808 ∼1.1 >10,000
+K-means [31] 0.747 0.820 ∼6.2 ∼3,000
+Max-Min [14] 0.761 0.837 ∼13.3 ∼620
+MMR [8] 0.816 0.844 ∼13.9 ∼2,100
+TabDivER (Ours) 0.853 0.874 ∼14.6 ∼1,980
+Adaptive weighting and density ablation.To isolate the contri-
+butions of the proposed components, we evaluate four variants us-
+ing the same retrieval space and candidate pool (Table 4). Similarity-
+only retrieval achieves 0.832 ACC, while vanilla MMR (fixed𝜆= 0.5,
+without adaptive weighting or density) drops to 0.816, showing
+that a fixed diversity trade-off can be detrimental. Enabling query-
+adaptive weighting increases ACC to 0.844 (+2.8 percentage points
+over vanilla MMR), and adding the local-density penalty further
+raises it to 0.853 (+0.9 percentage points). Thus, the full method
+improves over similarity-only retrieval by 2.1 percentage points; the
+gains stem from adaptive balancing and density-aware redundancy
+control rather than diversity alone.
+Table 4: Component-wise ablation on CC18.
+Method𝜆ACC AUC
+Similarity-only10.832 0.865
+w/o Adaptive & Density0.50.816 0.844
+w/o Density Adaptive 0.844 0.862
+Full TabDivER Adaptive0.853 0.874
+5.3 Parameter Sensitivity Analysis
+This section examines how TabDivER’s key hyperparameters, specif-
+ically the relevance–diversity trade-off coefficient𝜆 and the context
+size𝐾, affect downstream task performance. We conduct a grid
+search over 𝜆∈ [0.1, 0.8] and𝐾∈ {512, 1024, 2048}, averaging
+results across four TFM backbones on CC18 (ACC) and CTR23 (𝑅2).
+Optimal diversity interval.As shown in Figure 3, performance
+generally peaks at moderate𝜆 values, approximately between0.3
+and0.4in the evaluated grid. The adaptive 𝜆 mechanism (Eq. 9)
+produces query-specific weights ranging from0.26to0 .74on CC18,
+rather than relying on a single fixed value. When𝜆 is too low (≤ 0.2),
+excessive diversity can introduce less relevant samples that dilute
+local signals; when𝜆 is too high, excessive emphasis on relevance
+can produce redundant contexts, degrading predictive performance.
+This highlights the importance of balancing relevance and diversity
+without dataset-specific tuning.
+0.1 0.2 0.3 0.4 0.5 0.6 0.8
+0.83
+0.84
+0.85
+0.86
+0.87
+0.88Average Accuracy
+K = 512
+K = 1024
+K = 2048
+0.1 0.2 0.3 0.4 0.5 0.6 0.8
+0.71
+0.71
+0.72
+0.72
+0.73
+0.73
+0.74
+Average R2 Value
+K = 512
+K = 1024
+K = 2048
+Figure 3: Impact of parameters (𝜆and𝐾) on performance.
+Context size scaling.Overall, larger context windows tend to
+improve performance by providing richer contextual information.
+However, we observe a notable inverse scaling phenomenon under
+certain higher-relevance settings. For example, at 𝜆= 0.5, ACC
+drops from0 .874(𝐾= 1024) to0 .865(𝐾= 2048). This suggests
+that when relevance is strongly emphasized, enlarging the context
+window may introduce additional redundancy and diminishing
+returns, making a more compact context more effective.
+5.4 Robustness to Temporal Distribution Shift
+TabReD [34] is a benchmark of industrial-scale tabular datasets with
+temporal splitting, where training precedes test in time, causing
+natural distribution shift. Under this challenging setting, similarity-
+based retrieval often selects historically similar but currently out-
+dated samples, limiting its effectiveness. Following prior work, we
+exclude HomeCredit Default and Maps Routing due to their fea-
+ture dimensionality exceeding 500, which exceeds the input limits
+[PDF page 8]
+Gu et al.
+of our baseline TFMs. We evaluate TabDivER on the remaining
+six TabReD datasets to assess its robustness under temporal shift.
+Detailed results for these datasets are presented in Table 5.
+Table 5: Results on TabReD under temporal split.
+Method ACC AUC R 2 RMSE Rank
+TabPFN-v2 0.844 0.904 0.495 0.692 8.14
++TabDivER0.850 0.909 0.508 0.6857.43
+TabICL 0.860 0.919 — — —
++TabDivER 0.856 0.916 — — —
+TabDPT 0.846 0.907 0.509 0.681 7.86
++TabDivER0.859 0.913 0.517 0.6755.29
+LimiX-16M 0.867 0.922 0.532 0.663 2.57
++TabDivER 0.865 0.916 0.532 0.667 3.43
+XGBoost 0.849 0.909 0.494 0.684 7.02
+LightGBM 0.853 0.910 0.501 0.683 6.64
+TabR 0.829 0.899 0.482 0.699 10.29
+ModernNCA 0.831 0.902 0.478 0.705 10.86
+Under temporal distribution shift, tabular data exhibits a retrieval
+drift phenomenon: structurally similar samples can carry diverging
+labels as feature-label relationships evolve over time. This creates
+distinct dynamics across model types. For TabPFN-v2, whose small
+context window limits random sampling coverage, TabDivER pro-
+vides a net gain by broadening candidate scope. For TabDPT, whose
+L2 nearest-neighbor retrieval (0.846 ACC) selects temporally stale
+samples, diversity compensates for this retrieval bias. For TabICL,
+random sampling over a much larger context window already pro-
+vides implicit diversity; introducing explicit retrieval disrupts this
+unbiased coverage, degrading performance. For LimiX, attention-
+driven retrieval already selects highly relevant context, and addi-
+tional diversity introduces noise from label-irrelevant regions. This
+pattern reveals a fundamental tradeoff: diversity-enhanced retrieval
+is most effective when context selection is simple or the context
+window is constrained, while models with implicit diversity or
+strong built-in retrieval can be negatively affected. Understanding
+this interaction under concept drift is left to future work.
+5.5 The Geometry of Diversity
+We further analyze how data geometric properties modulate the
+effectiveness of diversity-aware retrieval, using eight representative
+datasets spanning 6 to 216 features. Detailed statistics for all eight
+datasets are provided in Appendix A.6 and their performance with
+TabDivER is summarized in Table 6 (TabPFN-v2,𝑘=2048). Figures 4
+and 5 show the pairwise distance distributions in the original feature
+space for a subset of these datasets.
+Table 6: Performance on representative datasets.
+Dataset Metric Baseline +TabDivER
+Kropt ACC 0.844±0.006 0.921±0.004
+Amazon ACC 0.927±0.002 0.934±0.003
+Connect-4 ACC 0.810±0.002 0.838±0.005
+Helena ACC 0.764±0.003 0.866±0.003
+Bike_Sharing R2 0.942±0.003 0.947±0.004
+Ailerons R2 0.847±0.004 0.872±0.006
+Sulfur R2 0.779±0.002 0.933±0.003
+Sylva ACC 0.977±0.001 0.979±0.002
+Figure 4: Comparison of sample distance distributions across
+classification datasets.
+Figure 5: Comparison of sample distance distributions across
+regression datasets.
+Figures 4 and 5 show pairwise distance distributions of the uni-
+fied feature spaces, revealing two distinct regimes where diversity
+helps. Datasets with compact distances (e.g., Kropt, Amazon) have
+narrow interquartile ranges; similarity-only retrieval selects neigh-
+bors that are numerically close and thus informationally redundant.
+Diversity forces the algorithm beyond this dense core, bringing in
+samples from slightly different regions that provide complementary
+discriminative evidence, explaining the substantial gains on Kropt
+(+7.7%). Datasets with sparse, widely dispersed distances (e.g., He-
+lena, Sulfur) operate differently. Nearest neighbors may already be
+far from the query, making local similarity unreliable—not due to
+redundancy but insufficient relevance. Diversity helps by provid-
+ing global coverage across a multi-modal distribution, correcting
+decision biases when the model sees only one mode. This accounts
+for the large gains on Helena (+10.2%) and Sulfur (+15.4%).
+For regression, similar patterns arise through distinct mecha-
+nisms. Unimodal long-tail distributions (e.g., Bike_Sharing) benefit
+from diversity via better long-range interpolation, extending the nu-
+merical range seen by the model and correcting extrapolation biases.
+Multi-modal distributions with dense local peaks (e.g., Ailerons)
+benefit from de-redundancy across clusters, as similarity-only re-
+trieval repeatedly samples the same peak, over-representing one
+mode. The most pronounced gains occur on sharply multi-modal
+[PDF page 9]
+TabDivER: A Diversity-Enhanced Retrieval Framework for Tabular Foundation Models
+datasets (e.g., Sulfur), where similarity-only retrieval collapses en-
+tirely into a single mode, and diversity acts as a structural integrator
+forcing cross-cluster sampling to fuse information.
+6 Conclusion and Future Work
+We introduced TabDivER, a plug-and-play diversity-enhanced re-
+trieval framework designed to address the context selection bottle-
+neck in tabular foundation models. By integrating adaptive feature
+compilation, efficient indexing, and a tabular-specific diversity-
+adaptive component, TabDivER enables the retrieval of higher-
+quality contextual samples. Extensive experiments across three
+benchmarks validate that the framework delivers consistent im-
+provements for state-of-the-art TFMs and exhibits robustness under
+temporal distribution shift. Furthermore, our analysis of the optimal
+diversity interval provides insights into balancing relevance and
+diversity in tabular ICL. Several directions remain for future work.
+While TabDivER currently prioritizes a geometry-preserving raw
+feature space to avoid representation collapse, a promising direc-
+tion is to investigate methods for adaptively integrating high-level
+metadata. We also plan to extend TabDivER to handle massive-scale,
+high-velocity streaming tabular data.
+References
+[1] Takuya Akiba, Shotaro Sano, Toshihiko Yanase, Takeru Ohta, and Masanori
+Koyama. 2019. Optuna: A next-generation hyperparameter optimization frame-
+work. InProceedings of the 25th ACM SIGKDD international conference on knowl-
+edge discovery & data mining. 2623–2631.
+[2] Bang An, Shiyue Zhang, and Mark Dredze. 2025. RAG LLMs are Not Safer: A
+Safety Analysis of Retrieval-Augmented Generation for Large Language Models.
+InProceedings of the 2025 Conference of the Nations of the Americas Chapter of the
+Association for Computational Linguistics: Human Language Technologies (Volume
+1: Long Papers), Luis Chiruzzo, Alan Ritter, and Lu Wang (Eds.). Association for
+Computational Linguistics, Albuquerque, New Mexico, 5444–5474. doi:10.18653/
+v1/2025.naacl-long.281
+[3] Bernd Bischl, Giuseppe Casalicchio, Matthias Feurer, Pieter Gijsbers, Frank Hut-
+ter, Michel Lang, Rafael G Mantovani, Jan N van Rijn, and Joaquin Vanschoren.
+2017. Openml benchmarking suites.arXiv preprint arXiv:1708.03731(2017).
+[4] Vadim Borisov, Tobias Leemann, Kathrin Seßler, Johannes Haug, Martin Pawel-
+czyk, and Gjergji Kasneci. 2022. Deep neural networks and tabular data: A
+survey.IEEE transactions on neural networks and learning systems35, 6 (2022),
+7499–7519.
+[5] Felix den Breejen, Sangmin Bae, Stephen Cha, and Se-Young Yun. 2024. Fine-
+tuned In-Context Learning Transformers are Excellent Tabular Data Classifiers.
+arXiv preprint arXiv:2405.13396(2024).
+[6] Tom Brown, Benjamin Mann, Nick Ryder, Melanie Subbiah, Jared D Kaplan,
+Prafulla Dhariwal, Arvind Neelakantan, Pranav Shyam, Girish Sastry, Amanda
+Askell, et al. 2020. Language models are few-shot learners.Advances in neural
+information processing systems33 (2020), 1877–1901.
+[7] Jaime Carbonell and Jade Goldstein. 1998. The use of MMR, diversity-based
+reranking for reordering documents and producing summaries. InProceedings of
+the 21st annual international ACM SIGIR conference on Research and development
+in information retrieval. 335–336.
+[8] Jaime Carbonell and Jade Goldstein-Stewart. 1998. The use of MMR, diversity-
+based reranking for reordering documents and producing summaries. InAnnual
+International ACM SIGIR Conference on Research and Development in Information
+Retrieval. https://api.semanticscholar.org/CorpusID:4508623
+[9] Tianqi Chen. 2016. XGBoost: A Scalable Tree Boosting System.Cornell University
+(2016).
+[10] Qingxiu Dong, Lei Li, Damai Dai, Ce Zheng, Jingyuan Ma, Rui Li, Heming Xia,
+Jingjing Xu, Zhiyong Wu, Baobao Chang, et al. 2024. A survey on in-context
+learning. InProceedings of the 2024 conference on empirical methods in natural
+language processing. 1107–1128.
+[11] Anna Veronika Dorogush, Vasily Ershov, and Andrey Gulin. 2018. CatBoost: gra-
+dient boosting with categorical features support.arXiv preprint arXiv:1810.11363
+(2018).
+[12] Xi Fang, Weijie Xu, Fiona Anting Tan, Jiani Zhang, Ziqing Hu, Yanjun Qi, Scott
+Nickleach, Diego Socolinsky, Srinivasan Sengamedu, and Christos Faloutsos.
+2024. Large Language Models (LLMs) on Tabular Data: Prediction, Generation,
+and Understanding–A Survey.arXiv preprint arXiv:2402.17944(2024).
+[13] Matthias Feurer, Katharina Eggensperger, Stefan Falkner, Marius Lindauer, and
+Frank Hutter. 2022. Auto-sklearn 2.0: Hands-free automl via meta-learning.
+Journal of Machine Learning Research23, 261 (2022), 1–61.
+[14] Teofilo F. Gonzalez. 1985. Clustering to Minimize the Maximum Intercluster
+Distance.Theor. Comput. Sci.38 (1985), 293–306. https://api.semanticscholar.
+org/CorpusID:205092276
+[15] Yury Gorishniy, Ivan Rubachev, Nikolay Kartashev, Daniil Shlenskii, Akim
+Kotelnikov, and Artem Babenko. 2024. TabR: Tabular Deep Learning Meets
+Nearest Neighbors. InInternational Conference on Learning Representations.
+https://mlanthology.org/iclr/2024/gorishniy2024iclr-tabr/
+[16] Yu. V. Gorishniy, Ivan Rubachev, Valentin Khrulkov, and Artem Babenko. 2021.
+Revisiting Deep Learning Models for Tabular Data. InNeural Information Pro-
+cessing Systems. https://api.semanticscholar.org/CorpusID:235593213
+[17] Léo Grinsztajn, Edouard Oyallon, and Gaël Varoquaux. 2022. Why do tree-based
+models still outperform deep learning on typical tabular data?Advances in neural
+information processing systems35 (2022), 507–520.
+[18] Léo Grinsztajn, Edouard Oyallon, and Gaël Varoquaux. 2022. Why do tree-based
+models still outperform deep learning on typical tabular data?. InProceedings
+of the 36th International Conference on Neural Information Processing Systems
+(New Orleans, LA, USA)(NIPS ’22). Curran Associates Inc., Red Hook, NY, USA,
+Article 37, 14 pages.
+[19] Stefan Hegselmann, Alejandro Buendia, Hunter Lang, Monica Agrawal, Xiaoyi
+Jiang, and David Sontag. 2023. Tabllm: Few-shot classification of tabular data
+with large language models. InInternational conference on artificial intelligence
+and statistics. PMLR, 5549–5581.
+[20] Noah Hollmann, Samuel Müller, Katharina Eggensperger, and Frank Hutter. 2022.
+Tabpfn: A transformer that solves small tabular classification problems in a
+second.arXiv preprint arXiv:2207.01848(2022).
+[21] Noah Hollmann, Samuel Müller, Lennart Purucker, Arjun Krishnakumar, Max
+Körfer, Shi Bin Hoo, Robin Tibor Schirrmeister, and Frank Hutter. 2025. Accurate
+predictions on small data with a tabular foundation model.Nature637, 8045
+(2025), 319–326.
+[22] Xin Huang, Ashish Khetan, Milan Cvitkovic, and Zohar S. Karnin. 2020. Tab-
+Transformer: Tabular Data Modeling Using Contextual Embeddings.ArXiv
+abs/2012.06678 (2020). https://api.semanticscholar.org/CorpusID:229156048
+[23] Janak Kapuriya, Manit Kaushik, Debasis Ganguly, and Sumit Bhatia. 2025. Ex-
+ploring the role of diversity in example selection for in-context learning. In
+Proceedings of the 48th International ACM SIGIR Conference on Research and
+Development in Information Retrieval. 2962–2966.
+[24] Angelos Katharopoulos, Apoorv Vyas, Nikolaos Pappas, and François Fleuret.
+2020. Transformers are rnns: Fast autoregressive transformers with linear atten-
+tion. InInternational conference on machine learning. PMLR, 5156–5165.
+[25] Guolin Ke, Qi Meng, Thomas Finley, Taifeng Wang, Wei Chen, Weidong Ma,
+Qiwei Ye, and Tie-Yan Liu. 2017. Lightgbm: A highly efficient gradient boosting
+decision tree.Advances in neural information processing systems30 (2017).
+[26] Alex Kulesza and Ben Taskar. 2012. Determinantal Point Processes for Ma-
+chine Learning.Found. Trends Mach. Learn.5 (2012), 123–286. https://api.
+semanticscholar.org/CorpusID:51975610
+[27] Siran Li, Linus Stenzel, Carsten Eickhoff, and Seyed Ali Bahrainian. 2025. Enhanc-
+ing Retrieval-Augmented Generation: A Study of Best Practices. InProceedings
+of the 31st International Conference on Computational Linguistics, Owen Rambow,
+Leo Wanner, Marianna Apidianaki, Hend Al-Khalifa, Barbara Di Eugenio, and
+Steven Schockaert (Eds.). Association for Computational Linguistics, Abu Dhabi,
+UAE, 6705–6717. https://aclanthology.org/2025.coling-main.449/
+[28] Xiaonan Li, Kai Lv, Hang Yan, Tianyang Lin, Wei Zhu, Yuan Ni, Guotong Xie,
+Xiaoling Wang, and Xipeng Qiu. 2023. Unified demonstration retriever for
+in-context learning.arXiv preprint arXiv:2305.04320(2023).
+[29] Jiachang Liu, Dinghan Shen, Yizhe Zhang, William B Dolan, Lawrence Carin,
+and Weizhu Chen. 2022. What makes good in-context examples for GPT-3?.
+InProceedings of Deep Learning Inside Out (DeeLIO 2022): The 3rd workshop on
+knowledge extraction and integration for deep learning architectures. 100–114.
+[30] Junwei Ma, Valentin Thomas, Rasa Hosseinzadeh, Alex Labach, Jesse C Cresswell,
+Keyvan Golestan, Guangwei Yu, Anthony L Caterini, and Maksims Volkovs. 2025.
+Tabdpt: Scaling tabular foundation models on real data. InThe Thirty-ninth
+Annual Conference on Neural Information Processing Systems.
+[31] J. MacQueen. 1967. Some methods for classification and analysis of multivariate
+observations. https://api.semanticscholar.org/CorpusID:6278891
+[32] Duncan McElfresh, Sujay Khandagale, Jonathan Valverde, Vishak Prasad C,
+Ganesh Ramakrishnan, Micah Goldblum, and Colin White. 2023. When do
+neural nets outperform boosted trees on tabular data?Advances in Neural
+Information Processing Systems36 (2023), 76336–76369.
+[33] Jingang Qu, David Holzmüller, Gaël Varoquaux, and Marine Le Morvan. 2025.
+TabICL: A Tabular Foundation Model for In-Context Learning on Large Data. In
+ICML 2025-Forty-Second International Conference on Machine Learning.
+[34] Ivan Rubachev, Nikolay Kartashev, Yury Gorishniy, and Artem Babenko. 2025.
+TabReD: Analyzing Pitfalls and Filling the Gaps in Tabular Deep Learning
+Benchmarks. InInternational Conference on Learning Representations. https:
+//mlanthology.org/iclr/2025/rubachev2025iclr-tabred/
+[PDF page 10]
+Gu et al.
+[35] Marco Spinaci, Marek Polewczyk, Maximilian Schambach, and Sam Thelin. 2025.
+ConTextTab: A Semantics-Aware Tabular In-Context Learner.arXiv preprint
+arXiv:2506.10707(2025).
+[36] Valentin Thomas, Junwei Ma, Rasa Hosseinzadeh, Keyvan Golestan, Guangwei
+Yu, Maksims Volkovs, and Anthony Caterini. 2024. Retrieval & fine-tuning for
+in-context tabular models.Advances in Neural Information Processing Systems37
+(2024), 108439–108467.
+[37] Boris Van Breugel and Mihaela Van Der Schaar. 2024. Why tabular foundation
+models should be a research priority.arXiv preprint arXiv:2405.01147(2024).
+[38] Ashish Vaswani, Noam Shazeer, Niki Parmar, Jakob Uszkoreit, Llion Jones,
+Aidan N Gomez, Łukasz Kaiser, and Illia Polosukhin. 2017. Attention is all
+you need.Advances in neural information processing systems30 (2017).
+[39] Xumeng Wen, Shun Zheng, Zhen Xu, Yiming Sun, and Jiang Bian. 2025. Scalable
+in-context learning on tabular data via retrieval-augmented large language
+models.arXiv preprint arXiv:2502.03147(2025).
+[40] Chuan Xu, Qiaosheng Chen, Yutong Feng, and Gong Cheng. 2025. mmRAG: A
+modular benchmark for retrieval-augmented generation over text, tables, and
+knowledge graphs. InInternational Semantic Web Conference. Springer, 3–21.
+[41] Derek Xu, Olcay Cirit, Reza Asadi, Yizhou Sun, and Wei Wang. 2024. Mixture of
+in-context prompters for tabular pfns.arXiv preprint arXiv:2405.16156(2024).
+[42] Han-Jia Ye, Huai-Hong Yin, De-Chuan Zhan, and Wei-Lun Chao. 2025. Revisiting
+Nearest Neighbor for Tabular Data: A Deep Tabular Baseline Two Decades Later.
+InInternational Conference on Learning Representations. https://mlanthology.
+org/iclr/2025/ye2025iclr-revisiting/
+[43] Xingxuan Zhang, Gang Ren, Han Yu, Hao Yuan, Hui Wang, Jiansheng Li, Ji-
+ayun Wu, Lang Mo, Li Mao, Mingchao Hao, et al . 2025. Limix: Unleashing
+structured-data modeling capability for generalist intelligence.arXiv preprint
+arXiv:2509.03505(2025).
+A APPENDIX
+A.1 Notations
+The notations used in the paper are listed in Table 7.
+Table 7: Summary of notations.
+Symbols Meaning
+𝐷 The tabular dataset𝐷={(𝑥 𝑖,𝑦 𝑖)} 𝑁𝑖=1 with𝑁 samples.𝑥𝑖,𝑘 The𝑘-th feature value of the𝑖-th sample.
+𝑑,𝑑′ Original and unified feature dimensionality afterfiltering.
+˜𝑥𝑖
+Unified numeric vector representation in the raw
+feature space.
+𝜇𝑘,𝜎 𝑘 Mean and standard deviation of the𝑘-th feature.
+𝜙𝑘(·) Deterministic ordinal mapping function for categoricalfeatures.
+𝜅clip Multiplier for feature-wise𝜇±𝜅 clip𝜎clipping.
+ˆ𝑥𝑖 𝐿2-normalized feature vector on the unit hypersphere.
+𝑞 The query instance (test sample) for context retrieval.
+I The Faiss-based exact flat index (IndexFlatIP).
+Cpre
+Initial set of𝑀candidate samples retrieved by
+similarity.
+𝑆 Final set of𝐾samples selected for the in-contextwindow.
+𝑠𝑖𝑚(𝑢,𝑣)Cosine similarity function in the unified feature space.
+𝑁𝑘(𝑥) 𝑘-nearest neighbors of sample𝑥in original featurespace.
+𝜆 Relevance–diversity trade-off coefficient (larger valuesfavor relevance).
+𝑅(𝑆,𝑞) Average relevance score between the selected set𝑆 andquery𝑞.
+𝐷(𝑆) Internal similarity (negative diversity) of sampleswithin𝑆.
+𝑃𝑒𝑛𝑎𝑙 𝐿
+Local diversity penalty based on neighborhood
+structure.
+𝐶𝑜𝑛𝑐𝑒𝑛𝑡(𝑞) Similarity distribution concentration of candidates forquery𝑞.
+𝐶𝑜𝑚𝑝𝑙𝑒𝑥(𝑞) Local structural complexity (dispersion of topcandidates).
+𝜆𝑏𝑎𝑠𝑒
+Baseline relevance weight before query-specific
+adaptation.
+Table 8: Comparison of statistical indicators.
+Statistical Indicator Original Space Embedding Space
+Overall Sparsity 0.055 0
+Mean of Non-zero Values 2.200 -0.005
+Standard Deviation of Non-zero
+Values 2.699 1.024
+A.2 Analysis of Representation Spaces
+To examine the geometric properties relevant to diversity-aware
+retrieval, we perform a diagnostic comparison on the Kropt dataset
+between the Unified Raw Feature Space and the TabICL Encoder-
+induced Embedding Space.
+      
+)HDWXUH'LPHQVLRQ,QGH[2ULJLQDO
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 6DPSOH,QGH[
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+)HDWXUH'LPHQVLRQ,QGH[(PEHGGLQJ
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 6DPSOH,QGH[
+
+
+
+
+
+
+
+
+
+
+Figure 6: Heatmaps comparison: original space vs embedding
+space.
+    
+W61('LPHQVLRQ
+
+
+
+
+
+
+W61('LPHQVLRQ
+     
+W61('LPHQVLRQ
+
+
+
+
+W61('LPHQVLRQ
+Figure 7: T-SNE comparison: original space vs embedding
+space.
+Structural Sparsity and InterpretabilityAs illustrated in the
+heatmaps (Figure 6), the raw feature space exhibits more visible
+feature-wise structure, whereas the 512-dimensional encoder space
+has more diffuse activations. Table 8 reports the corresponding sta-
+tistics. These observations motivate using a shared model-agnostic
+raw feature space, but do not establish that an encoder space is
+universally unsuitable for retrieval.
+Manifold Collapse and DimensionalityPCA results show that
+95%of the variance is captured by6components in the raw space
+and38in the encoder space (Table 9). Given the different ambient
+dimensions, these counts alone do not prove dimensional collapse.
+The t-SNE visualization (Figure 7) suggests different local group-
+ing patterns; the measured local spread provides complementary
+dataset-specific evidence about neighborhood separation.
+[PDF page 11]
+TabDivER: A Diversity-Enhanced Retrieval Framework for Tabular Foundation Models
+Table 9: Quantitative comparison of geometric properties.
+Metric Raw Space Encoder
+Space
+Ratio
+(Raw/Enc.)
+Concentration Ratio 3.0 9.8 0.30x
+Local Spread Ratio 2.51 1.57 1.60x
+PCA Dimensions (95%) 6 38 0.16x
+Concentration of MeasureThe encoder space has a higher mea-
+sured concentration ratio than the raw space (approximately9 .8
+vs.3.0), while the raw space has a higher local spread ratio (2.51vs.
+1.57). These dataset-specific observations suggest more distinguish-
+able local neighborhoods in the raw feature space, without implying
+that encoder-space diversity penalties are universally ineffective.
+A.3 Algorithm Description
+The T-MMR algorithm consists of four stages: (1)Low-Quality Fil-
+teringremoves candidates below the query-similarity threshold; (2)
+Density Lookupaccesses the precomputed local-density scores; (3)
+Adaptive Parameter Tuninguses the candidate distribution to ad-
+just the query-specific relevance–diversity weight; and (4)Greedy
+Diversity Selectioninitializes the context with the most relevant
+example and iteratively adds candidates based on relevance and
+redundancy. The algorithm returns the selected context for tabular
+in-context learning.
+A.4 Analysis of the Expansible Condition
+For diverse context selection, it is desirable that successive neigh-
+bors provide geometric variation. Let𝑥(𝑘) denote the𝑘-th nearest
+neighbor of𝑥, and let𝑅𝑘(𝑥)=𝑑(𝑥,𝑥 (𝑘)) be its distance. A useful
+geometric desideratum is an appreciable average neighbor gap (an
+“expansible neighborhood”):
+Δ𝑘 =E𝑥[𝑅𝑘+1(𝑥)−𝑅 𝑘(𝑥)]>𝛿, 𝛿>0,(10)
+whereΔ𝑘 represents the expected marginal geometric gap.
+Interpretation.A small measured neighbor gap indicates that
+successive neighbors occur at similar distances, which can limit
+the geometric distinction available to the reranker. However, lower
+effective dimensionality does not by itself imply that the gap van-
+ishes: the distances also depend on local density, sampling, and
+geometry. We therefore treat local neighborhood expansibility as a
+diagnostic motivation rather than a mathematical guarantee.
+A.5 Complexity Analysis of Algorithm
+We analyze the time complexity of the diversity-adaptive greedy
+selection algorithm. Let 𝑀 be the candidate pool size and 𝐾 the
+target context size.
+Precomputation.Local neighborhood density, kNN_density(𝑐)=
+1
+𝑘
+˝
+𝑛∈𝑁 𝑘(𝑐) sim(𝑛,𝑐) , is precomputed using exact Faiss self-queries
+and reused for reranking. For a flat index of all 𝑁 training vec-
+tors, evaluating every indexed vector against all𝑁 vectors requires
+O(𝑁 2𝑑′) similarity arithmetic offline. The per-query computation
+described below excludes this one-time step.
+Algorithm 1Tabular Diversity-Adaptive Component
+Input: Query sample𝑞, candidate poolCpre from Faiss retrieval,
+context size𝐾, filtering threshold𝜏, base weight𝜆base, neigh-
+borhood size𝑘
+Output:Diversity-enhanced context set𝑆
+1:Stage 1: Low-Quality Filtering
+2:C←{𝑐∈C pre|sim(𝑞,𝑐)≥𝜏}
+3:if|C|<𝐾then
+4:C←C pre[:𝐾]⊲Fallback to top-𝐾
+5:end if
+6:Stage 2: Density Lookup
+7:foreach𝑐∈Cdo
+8:kNN_density(𝑐)←LookupDensity(𝑐)⊲Precomputed
+offline
+9:end for
+10:Stage 3: Adaptive Parameter Tuning
+11: Compute concentration: Concent(𝑞)←𝜇 sim/𝜎sim over top-𝐿
+candidates
+12:Compute complexity:Complex(𝑞)← 1𝐿 ˝𝐿𝑖=1∥c𝑖− ¯c∥ 2
+13: Apply tanh and sigmoid normalization to obtain Concent(𝑞)
+and Complex(𝑞)
+14:𝜆 adapt←𝜆 base·[ 1− 0.6·( 1− Concent(𝑞))+ 0.8· Complex(𝑞)]
+15:Stage 4: Greedy Diversity Selection
+16:𝑆←∅,𝜆←𝜆 adapt
+17:Initialization:Select the most relevant sample
+18:𝑐 1←arg max𝑐∈C sim(𝑞,𝑐)
+19:𝑆←{𝑐 1},C←C\{𝑐 1}
+20:penal_set(𝑐)←sim(𝑐,𝑐 1),∀𝑐∈C⊲Initialize running
+maxima
+21:Iterative Expansion:
+22:for𝑡=2to𝐾do
+23:Marginal Gain:For each𝑐∈C, compute:
+24:penal(𝑐)←max(penal_set(𝑐),kNN_density(𝑐))
+25:gain(𝑐)←𝜆·sim(𝑞,𝑐)−(1−𝜆)·penal(𝑐)
+26:𝑐 ∗←arg max𝑐∈C gain(𝑐)
+27:𝑆←𝑆∪{𝑐 ∗},C←C\{𝑐 ∗}
+28:Incremental Update:For each remaining𝑐∈C:
+29:penal_set(𝑐)←max(penal_set(𝑐),sim(𝑐,𝑐 ∗))⊲O(1)
+per candidate
+30:end for
+31:returnDiversity-enhanced context set𝑆of size𝐾
+Nominal complexity.At iteration 𝑡 (1≤𝑡≤𝐾 ), the algorithm
+evaluates all remaining𝑀−𝑡+ 1candidates. For each candidate,
+computing max𝑠∈𝑆 sim(𝑐,𝑠) requires comparing against the current
+selected set of size𝑡−1. Thus the cost at iteration𝑡 is(𝑀−𝑡+ 1)·(𝑡− 1).
+Summing over all iterations:
+𝐾∑︁
+𝑡=1
+(𝑀−𝑡+1)(𝑡−1)=O(𝑀𝐾 2).
+Optimization via incremental updates.The O(𝑀𝐾 2) complex-
+ity can be reduced toO(𝑀𝐾) by maintaining for each remaining
+candidate𝑐 the current maximum similarity to any selected sample.
+When a new sample 𝑐𝑡 is added to 𝑆, each remaining candidate
+[PDF page 12]
+Gu et al.
+updates its penalty as:
+penal_set(𝑐)←max(penal_set(𝑐),sim(𝑐,𝑐 𝑡)),
+requiringO( 1) for the maximum update once the similarity is
+available. This eliminates rescanning the selected set𝑆 and yields
+O(𝑀𝐾)score updates.
+Online reranking.By incrementally maintaining candidate redun-
+dancy scores, the greedy reranker requiresO(𝑀𝐾) score updates
+per query, in addition to theO(𝑁𝑑′) exact candidate search (Sec-
+tion 3.2). Reranking is performed using batched GPU operations,
+while density estimation is precomputed offline.
+A.6 Dataset Statistics for Representative Subset
+Table 10: Dataset-level statistics for the eight representative
+datasets .
+No. Dataset #Features #Samples Task
+1 Kropt 6 28,056 Classification
+2 Amazon_employee_access 9 32,769 Classification
+3 Connect-4 42 67,557 Classification
+4 Helena 27 65,196 Classification
+5 Bike_Sharing_Demand 11 17,379 Regression
+6 Ailerons 33 13,750 Regression
+7 Sulfur 6 10,081 Regression
+8 Sylva 216 14,394 Classification
+A.7 Implementation Details
+Dataset splitting and backbone compatibility.Each dataset uses
+an80%context/retrieval pool and a held-out20%test set, with test
+labels used only for evaluation. For data exceeding backbone class
+or sample limits, we retain the 10 largest classes where required and
+use class-balanced stratified subsampling to at most 10,000 training
+examples. These are backbone-compatibility adjustments rather
+than dataset-selection criteria; all compared retrieval strategies use
+the same backbone-specific constraints.
+Integration and parameter selection.TabDivER replaces the
+native retriever for TabDPT and LimiX and externally selects the
+context for TabPFN-v2 and TabICL without updating backbone
+parameters. The adaptive weighting rule is shared across datasets,
+with no dataset-specific selection based on validation or test results.
+The𝜆 grids are used only for sensitivity analysis. The candidate
+pool size is 𝑀=min{𝑁, 15𝐾} , where 𝑁 denotes the number of
+available retrieval samples.
+Implementation and evaluation.The implementation uses Python,
+PyTorch, Faiss, NumPy, and Pandas, with exactIndexFlatIP can-
+didate search and batched GPU reranking on an NVIDIA RTX 5090.
+The eight representative datasets in Appendix A.6 were evaluated
+over three runs for focused analysis. Main benchmark results are
+computed per task and aggregated within each suite. Throughput is
+measured under batched GPU execution, allowing concurrent pro-
+cessing of multiple queries; it is not the reciprocal of single-query
+latency.

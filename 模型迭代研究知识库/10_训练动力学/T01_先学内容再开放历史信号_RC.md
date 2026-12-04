@@ -97,4 +97,4 @@ MovieLens-20M将评分≥4作二分类，按时间切分，历史统计严格只
 
 §2–4，式2–20，算法1、§5.1 p7表1；§5.2 p8；§5.3 p9表2/3。
 
-[论文版本页](https://arxiv.org/abs/2606.09891) · [v1 全文](https://arxiv.org/pdf/2606.09891v1) · [本地原文](<2606.09891.pdf>) · [会议 DOI](https://doi.org/10.1145/3770855.3818470) · [作者代码](https://github.com/sinaBaharlouei/CurriculumRepresentation)
+[论文版本页](https://arxiv.org/abs/2606.09891) · [v1 全文](https://arxiv.org/pdf/2606.09891v1) · [[模型迭代研究知识库/90_原文证据/training/2606.09891.pdf|本地原文]] · [会议 DOI](https://doi.org/10.1145/3770855.3818470) · [作者代码](https://github.com/sinaBaharlouei/CurriculumRepresentation)

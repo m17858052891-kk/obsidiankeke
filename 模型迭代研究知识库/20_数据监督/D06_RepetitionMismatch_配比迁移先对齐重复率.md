@@ -109,4 +109,4 @@ PDF第14页视觉核验：表3的757M WikiText目标mix为(.85,.15)，表4同一
 
 §3–6；p6表1、p8表2、p14表3/4、p16表5/6、p19表16；附录A–G。两来源实验在757M模型上的目标配比，表3与表4有出入。
 
-[论文版本页](https://arxiv.org/abs/2606.07597) · [v2 全文](https://arxiv.org/pdf/2606.07597v2) · [本地原文](<2606.07597.pdf>) · [作者代码](https://github.com/kevinzhou497/data-mixing-language-models)
+[论文版本页](https://arxiv.org/abs/2606.07597) · [v2 全文](https://arxiv.org/pdf/2606.07597v2) · [[模型迭代研究知识库/20_数据监督/证据/2606.07597.pdf|本地原文]] · [作者代码](https://github.com/kevinzhou497/data-mixing-language-models)

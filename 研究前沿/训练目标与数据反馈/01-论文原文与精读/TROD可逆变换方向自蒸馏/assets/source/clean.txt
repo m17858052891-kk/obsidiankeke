@@ -1,0 +1,628 @@
+Time-Reversal On-Policy Distillation for Video LLMs
+
+Video language models (Video-LLMs) are becoming increasingly important for understanding and reasoning about visual information, supporting applications such as video question answering, video captioning, and event recognition. While they have become increasingly capable of recognizing objects, scenes, and individual actions in videos, understanding how these events unfold over time remains challenging. In particular, they often struggle to distinguish a video from the same video played backwards, revealing a weakness in their ability to capture temporal directionality. We observe that Video-LLMs encode temporal direction information in their intermediate hidden representations, yet fail to reliably express it in their predictions. To address this, we employ temporal reversal as a source of counterfactual supervision: by considering a video alongside its exact reversal, we encourage the model to distinguish predictions associated with the correct temporal ordering from those associated with the opposite ordering. We propose time-reversal on-policy distillation (TROD), which trains a student to selectively amplify the direction-sensitive component of a frozen teacher’s predictions while retaining their shared, direction-invariant information, without requiring directional labels, external rewards, or architectural changes. We provide theoretical analysis to explain how TROD improves temporal directionality and demonstrate its effectiveness across multiple Video-LLMs, improving the average score across eight temporal benchmark measures.
+
+
+
+Figure 1 : Qwen2.5-VL-7B says “folds” for both $V$ and $R(V)$ on a clip. Even though its next-token distribution (bottom) already shifts toward “unfolds”, which TROD amplifies.
+
+1 Introduction
+
+Two videos can contain exactly the same frames and yet depict fundamentally different events, simply because their temporal order differs. A person folding a piece of fabric becomes a person unfolding it when the video is played backwards ( Fig. 1 ). Distinguishing between these two sequences requires more than recognizing objects, scenes, or actions: it requires understanding the direction in which visual events unfold. This ability is a fundamental component of temporal video understanding and has long been studied through the Arrow of Time (AoT) task [ 36 ] , [ 54 ] , which asks whether a model can distinguish a video from the same video played backwards. Multimodal large language models (MLLMs) have made substantial progress through stronger video representations [ 8 ] , video foundation models [ 51 ] , and increasingly capable Video-LLM backbones [ 49 ] , [ 7 ] . Even so, temporal direction remains surprisingly difficult for them, as recent benchmarks show for action ordering [ 13 ] , fine-grained temporal relations [ 34 ] , dense temporal reasoning [ 64 ] , and arrow-of-time discrimination [ 58 ] .
+
+“ Why do Video-LLMs fail to recover temporal direction? ” Either the relevant information is never encoded, or it is encoded but not expressed in the model’s predictions. Recent analysis of temporal information flow [ 22 ] shows that frame-centric vision encoders carry little linearly decodable arrow-of-time information. We hypothesize that direction-sensitive information can nevertheless emerge inside the language model as it processes an ordered sequence of visual tokens.
+To investigate this hypothesis, we conduct an empirical analysis of temporal directionality in Video-LLMs by comparing the information recovered through linear probing of intermediate hidden states with the model’s native model output. As shown in Fig. 2 , the linear probe achieves up to 72% accuracy, whereas the model’s native model output reaches only 55%, barely above chance. These findings suggest that Video-LLMs already encode meaningful temporal direction information but fail to effectively express it in their predictions, motivating an approach that better leverages the model’s existing directional knowledge.
+
+Figure 2 : Directional information in Qwen2.5-VL-7B. Linear probe on intermediate representations versus the model’s
+native output readout, evaluated on RTime [ 15 ] .
+The y-axis measures binary classification accuracy for
+distinguishing original clips from their temporal reversals.
+
+Existing methods that target this weakness fall into two groups, each with a key limitation: (i) architectural approaches, such as stacked temporal attention in the vision encoder [ 39 ] , temporally consistent video representations [ 25 ] , or improved vision-to-language temporal transfer [ 22 ] , require additional components and costly pretraining; and (ii) reinforcement learning (RL) post-training methods, which contrast ordered and shuffled frames [ 17 ] , reward divergent interpretations of forward and reversed videos [ 58 ] , reward sensitivity to spatiotemporal counterfactuals [ 14 ] , or apply arrow-of-time objectives to event grounding [ 60 ] , assign a single scalar reward per response. Group-relative estimators such as GRPO [ 40 ] and DAPO [ 61 ] then convert this score into one sequence-level advantage shared by every generated token.
+
+However, such sequence-level supervision does not explicitly distinguish tokens that are sensitive to temporal direction from those that remain invariant. As exemplified in Fig. 1 , the base model predicts folds for both a video and its temporal reversal, failing to recognize that the action changes to unfolds . Meanwhile, other semantic content remains valid under both temporal orderings, which suggests that improving temporal directionality requires fine-grained supervision that selectively strengthens direction-sensitive predictions while preserving direction-invariant information.
+Since our probing results indicate that the model already encodes temporal direction to a considerable extent ( Fig. 2 ), such supervision may be derived from the model itself, by better exposing the knowledge it already has, rather than relying solely on external labels or judges.
+
+Interestingly, this is exactly the premise of on-policy self-distillation (OPSD) [ 67 ] : a model given privileged information that the student does not see can provide better token-level guidance than it produces on its own, so the same model can act as its own teacher and supervise every token of the student’s rollouts. For temporal direction, the reversed video naturally serves as such privileged information. Indeed, although the temporal direction is not reliably reflected in the model’s final predictions, reversing the video already shifts its next-token distribution toward the correct interpretation at direction-sensitive tokens, even though the most probable prediction remains unchanged ( Fig. 1 ). Together with the probing results, this indicates that reversal exposes the directional knowledge the model already has, but too weakly to alter its output. Hence, using reversed video as the privileged signal in on-policy distillation offers a natural way to amplify this effect at the tokens where it appears.
+
+In this work, we propose time-reversal on-policy distillation (TROD), which builds on on-policy distillation [ 1 ] , [ 21 ] to turn these distributional differences into a token-level learning signal. A frozen teacher policy scores the student’s rollouts under both orderings, and TROD pulls the student policy toward the teacher model under the matching ordering while pushing it away from the teacher under the opposite one. Because the two teacher views largely coincide on shared content, this push-and-pull amplifies the direction-sensitive component of the teacher’s predictions while leaving the direction-invariant component intact. We characterize the optimal solution of this objective theoretically. TROD requires no directional labels, external rewards, or architectural changes.
+
+We evaluate TROD on established temporal reasoning benchmarks, including Lost in Time [ 13 ] , TempCompass [ 34 ] , Vinoground [ 64 ] , and AoTBench [ 58 ] , across multiple Video-LLM backbones. TROD consistently improves the average performance of every evaluated model and remains effective when applied on top of an RL-trained model ( Tab. 1 ). Collectively, these findings demonstrate that the temporal direction already encoded in Video-LLMs can be expressed in their outputs through token-level supervision derived from the video’s own reversal.
+
+Our main contributions are summarized as follows:
+
+We show that temporal direction is linearly decodable from intermediate Video-LLM representations even though native model outputs remain near chance, suggesting that directional knowledge can be drawn from the model itself rather than only from external supervision.
+
+We propose TROD, an on-policy distillation objective that uses a video’s own reversal as privileged information. It selectively amplifies directional information at the tokens that carry it while preserving invariant information, and we provide a theoretical characterization of its optimum.
+
+We demonstrate consistent improvements across multiple Video-LLM architectures and temporal reasoning benchmarks, show compatibility with RL-trained models, and validate the predicted mechanism through controlled experiments.
+
+2 Related work
+
+The arrow of time.
+
+Classic work learns whether a video plays forward or backward from motion statistics [ 36 ] or with a ConvNet trained on freely available direction labels [ 54 ] , and uses this as self-supervision. For video–language models, TACT [ 4 ] teaches the order of two stitched clips, RTime [ 15 ] collects human captions for reversed clips, and Chirality in Action [ 3 ] builds time-aware representations from action pairs that flip under reversal in Something-Something [ 20 ] . Benchmarks show that Video-LLMs rarely use temporal order: many questions can be answered from one frame or from the text alone [ 10 ] , [ 26 ] , [ 13 ] , while TempCompass [ 34 ] , Vinoground [ 64 ] and AoTBench [ 58 ] target order and direction specifically. Tracing-AoT [ 22 ] finds that frame-centric encoders are at chance on direction while video-centric ones, such as V-JEPA [ 8 ] and InternVideo2 [ 51 ] , are not, and that temporal pooling in the projector discards direction. It proposes a time-preserving projector and a new model. We instead keep the existing architecture and change only how the language model is trained, since it already computes direction.
+
+Temporal post-training of Video-LLMs.
+
+Supervised fine-tuning (SFT) on temporal data yields minimal gains in directional sensitivity over base models [ 66 ] , [ 29 ] , [ 58 ] . The primary alternative is reinforcement learning (RL), typically optimized with GRPO [ 40 ] , using counterfactual rewards that encourage predictions to differ between ordered, shuffled, or reversed frames [ 17 ] , [ 58 ] , [ 14 ] , [ 60 ] , [ 56 ] , or that refine credit assignment and motion features [ 31 ] , [ 53 ] , [ 55 ] , [ 16 ] , [ 5 ] , [ 24 ] , [ 68 ] . Similarly, offline preference optimization [ 47 ] , [ 45 ] , [ 30 ] , [ 37 ] and contrastive methods [ 41 ] compare whole responses across different views. However, these methods fail to solve the problem effectively: they provide only coarse, sequence-level scalar signals, require costly ground-truth labels or LLM judges, and often reward any counterfactual difference rather than the correct directional change. A recently popularized way to provide on-policy, dense token-level supervision is on-policy distillation [ 21 ] , [ 1 ] , [ 67 ] . In the video domain, this typically relies on external privileged information such as stronger teacher models [ 27 ] , [ 38 ] , human-annotated evidence frames [ 52 ] , [ 48 ] , [ 32 ] , or denser frame sampling [ 23 ] , [ 46 ] , while image-based methods use gated teachers [ 9 ] or optimized gradients [ 19 ] , [ 59 ] , [ 44 ] , [ 57 ] , [ 33 ] . These distillation approaches also fall short because their reliance on external information mixes in all temporal details rather than isolating direction. TROD overcomes the limitations of both threads by using the student’s own input played backwards to provide a signed target at every token. Because temporal reversal is an exact symmetry of the input, this strictly isolates the directional signal and achieves the theoretical optimum (§ 3.2 ) using only information the model can already interpret, without requiring labels or external knowledge.
+
+3 Time-Reversal On-Policy Distillation
+
+Figure 3 : Overview of TROD. The student answers on a clip and on its exact reversal. At every token it is pulled toward a frozen teacher watching the same clip and pushed away from the teacher watching the reversed one, so the directional part of its prediction is amplified while the direction-invariant part is kept.
+
+Empirical Motivation.
+
+To further elaborate on the empirical findings presented in § 1 , we investigate whether the necessary directional information is absent from the visual representations or simply underutilized during text generation. We evaluate Qwen2.5-VL-7B [ 7 ] on 396 test set video clips from Rtime [ 15 ] and their exact temporal reversals, training a linear probe on 538 train set clips. We measure paired accuracy, where a prediction is considered correct when the video is classified as forward for a forward clip than for its reversed counterpart, meaning a random at chance achieves 50%.
+As shown in Fig. 2 , the linear probe applied to intermediate hidden representations recovers temporal direction, well above chance. Conversely, the model’s native output, obtained by applying the output head at each layer, remains weakly expressed and close to chance.
+
+That is, temporal direction is linearly accessible within the language model, yet the model’s own predictions fail to express it reliably. The same gap appears at the level of individual tokens. When the clip in Fig. 1 is reversed, the base model’s next-token distribution at the action verb shifts toward the correct interpretation, but not far enough to change its most probable prediction. Reversal therefore already exposes the directional knowledge the model holds, only too weakly to reach its output. This suggests that the remedy is not to inject new knowledge but to amplify a signal the model already produces, and that the contrast between a video and its reversal is a natural place to obtain it. This motivates our student–teacher distillation framework.
+
+Problem Setup.
+
+A video is a sequence of frames $V=(v_{1},\dots,v_{N})$ , and its
+temporal reversal is $R(V)=(v_{N},\dots,v_{1})$ , satisfying $R(R(V))=V$ .
+Given a question or instruction $q$ , a Video-LLM
+produces a next-token distribution $\pi(\cdot\mid q,V,y_{<t})$ , conditioned on video $V$ and text prefix $y_{<t}$ . We train a student policy $\pi_{\theta}$ against a frozen teacher policy $T$ . The teacher can be initialized from the student’s starting
+checkpoint (a self-teacher ), an SFT model, or an
+RL-trained model such as ArrowRL [ 58 ] .
+For any fixed question and text prefix $y_{<t}$ , we denote the student
+and teacher distributions under the two temporal orderings by
+
+$\displaystyle s_{V}(y_{<t})$ $\displaystyle=\pi_{\theta}(\cdot\mid q,V,y_{<t}),$ (1)
+
+$\displaystyle s_{R(V)}(y_{<t})$ $\displaystyle=\pi_{\theta}(\cdot\mid q,R(V),y_{<t}),$
+
+$\displaystyle\tau_{V}(y_{<t})$ $\displaystyle=T(\cdot\mid q,V,y_{<t}),$
+
+$\displaystyle\tau_{R(V)}(y_{<t})$ $\displaystyle=T(\cdot\mid q,R(V),y_{<t}).$
+
+The teacher remains frozen throughout student optimization.
+
+3.1 Method Formulation
+
+Since the directional signal is already present in the model, we extract it by distillation rather than by reward. Following on-policy self-distillation [ 67 ] , the teacher is given privileged information that the student lacks, here the opposite temporal ordering, and supervises the student at every token. This gives dense, token-level feedback, which is what selectively strengthening a few direction-sensitive tokens requires, instead of a single score per response. TROD implements this as a token-level push-and-pull mechanism built on on-policy distillation (OPD) [ 1 ] , [ 21 ] .
+
+Intuitively, a response to $V$ should follow what the teacher predicts when watching $V$ , while avoiding what the teacher would predict only because the frames are reversed. Accordingly, rather than only imitating the teacher, we pull the student toward the teacher under the same temporal ordering and push it away from the teacher under the opposite ordering ( Fig. 3 ). Neither force suffices alone: pulling alone reduces to standard OPD, which at best reproduces the teacher, whereas pushing alone, as in objectives that simply maximize the divergence between orderings, can drift away from content that is correct under both.
+
+On-policy Rollouts.
+
+Given a video–question pair, the student samples one rollout per temporal ordering, $y\sim\pi_{\theta}(\cdot\mid q,V)$ and $\tilde{y}\sim\pi_{\theta}(\cdot\mid q,R(V))$ . At each position $t$ of each rollout, we evaluate the student and the teacher under both temporal orderings at the student’s own prefix. Along $y$ ,
+
+$\displaystyle s_{V}(y_{<t})$ $\displaystyle=\pi_{\theta}(\cdot\mid q,V,y_{<t}),$
+
+$\displaystyle\tau_{V}(y_{<t})$ $\displaystyle=T(\cdot\mid q,V,y_{<t}),$
+
+$\displaystyle\tau_{R(V)}(y_{<t})$ $\displaystyle=T(\cdot\mid q,R(V),y_{<t}),$
+
+and along $\tilde{y}$ ,
+
+$\displaystyle s_{R(V)}(\tilde{y}_{<t})$ $\displaystyle=\pi_{\theta}(\cdot\mid q,R(V),\tilde{y}_{<t}),$
+
+$\displaystyle\tau_{R(V)}(\tilde{y}_{<t})$ $\displaystyle=T(\cdot\mid q,R(V),\tilde{y}_{<t}),$
+
+$\displaystyle\tau_{V}(\tilde{y}_{<t})$ $\displaystyle=T(\cdot\mid q,V,\tilde{y}_{<t}).$ (2)
+
+In each rollout, the first distribution is the student’s prediction on the clip it describes, the second is the teacher’s prediction on the same clip (the pull target), and the third is the teacher’s prediction on the opposite clip (the push target). Both teacher distributions thus share the student’s prefix and differ only in temporal ordering.
+
+Training objective.
+
+The student is optimized using two complementary objectives,
+corresponding to the forward and reversed video trajectories:
+
+$\displaystyle\mathcal{L}_{V}$ $\displaystyle=\frac{1}{|y|}\sum_{t}\Big[D_{\mathrm{KL}}\big(s_{V}(y_{<t})\,\|\,\tau_{V}(y_{<t})\big)$
+
+$\displaystyle\hskip 26.00009pt-\lambda D_{\mathrm{KL}}\big(s_{V}(y_{<t})\,\|\,\tau_{R(V)}(y_{<t})\big)\Big],$
+
+$\displaystyle\mathcal{L}_{R(V)}$ $\displaystyle=\frac{1}{|\tilde{y}|}\sum_{t}\Big[D_{\mathrm{KL}}\big(s_{R(V)}(\tilde{y}_{<t})\,\|\,\tau_{R(V)}(\tilde{y}_{<t})\big)$
+
+$\displaystyle\hskip 26.00009pt-\lambda D_{\mathrm{KL}}\big(s_{R(V)}(\tilde{y}_{<t})\,\|\,\tau_{V}(\tilde{y}_{<t})\big)\Big].$ (3)
+
+Here, $D_{\mathrm{KL}}(s\|\tau)$ denotes the Kullback–Leibler (KL)
+divergence between student distribution $s$ and teacher
+distribution $\tau$ , computed over the full vocabulary $\mathcal{V}_{\mathrm{tok}}$ :
+
+$D_{\mathrm{KL}}(s\|\tau)=\sum_{w\in\mathcal{V}_{\mathrm{tok}}}s(w)\log\frac{s(w)}{\tau(w)}.$ (4)
+
+The two objectives implement the push-and-pull mechanism described
+above in both temporal directions. In $\mathcal{L}_{\mathrm{fwd}}$ ,
+the first KL term pulls the student toward the teacher’s predictions
+conditioned on $V$ , while the second pushes it away from the
+teacher’s predictions conditioned on $R(V)$ . Conversely, in $\mathcal{L}_{\mathrm{rev}}$ , the student is pulled toward the
+teacher’s predictions on $R(V)$ and pushed away from those on $V$ .
+
+We include both $\mathcal{L}_{V}$ and $\mathcal{L}_{R(V)}$ because the forward objective alone
+does not provide sufficient constraints for selective temporal
+supervision. Although $\mathcal{L}_{V}$ encourages the
+student to distinguish the teacher’s predictions under the two
+temporal orderings, it only constrains the student along
+rollouts on $V$ . Our ablation in Tab. 3 shows that adding training on reversed clips provides
+further improvements. The complementary constraints imposed by
+both objectives are also essential to the theoretical
+characterization of invariant preservation and directional
+amplification, which we discuss in Supp. A .
+
+3.2 Theoretical Motivation
+
+Invariant and Directional Components.
+
+To see how the push and pull shape the student, fix a prefix $y_{<t}$ and omit it from the notation. Since temporal reversal is an involution that swaps $V$ and $R(V)$ , the teacher’s log-probabilities on the two clips decompose exactly into invariant and directional components,
+
+$\displaystyle f_{\mathrm{inv}}$ $\displaystyle=\tfrac{1}{2}\big[f(V)+f(R(V))\big],$ (5)
+
+$\displaystyle f_{\mathrm{dir}}$ $\displaystyle=\tfrac{1}{2}\big[f(V)-f(R(V))\big],$
+
+so that $\log\tau_{V}=f_{\mathrm{inv}}+f_{\mathrm{dir}}$ and $\log\tau_{R(V)}=f_{\mathrm{inv}}-f_{\mathrm{dir}}$ . The invariant component $f_{\mathrm{inv}}$ captures content unaffected by frame order, such as visual semantics and linguistic priors, whereas the directional component $f_{\mathrm{dir}}$ captures how the prediction changes under reversal. In these terms, the hidden representation vs output gap of § 3 arises when $f_{\mathrm{dir}}$ is too weak to overcome the stronger invariant preference in $f_{\mathrm{inv}}$ shared by both inputs.
+
+Directional Amplification.
+
+The push-and-pull act differently on the two components. Since $f_{\mathrm{inv}}$ is shared by both teacher views, the push, which is kept weaker than the pull, only partially offsets the pull on this component, so the student remains anchored to it. In contrast, $f_{\mathrm{dir}}$ enters the two views with opposite signs, so pulling toward one view and pushing away from the other move the student in the same direction and reinforce each other. Thus, the mechanism preserves the invariant component while amplifying the directional one. This is the situation in Fig. 1 : on the reversed clip, the teacher still prefers the forward verb, but less strongly than on the forward clip. Amplifying this difference lets the student flip the prediction, even though neither teacher view prefers the correct verb on its own, while content shared by both orderings is retained.
+
+Assume (A1) the teacher assigns nonzero probability to every
+token, (A2) $s_{V}$ and $s_{R(V)}$ can be chosen independently, and (A3) $0\leq\lambda<1$ . Then the pointwise form of $\mathcal{L}_{V}+\mathcal{L}_{R(V)}$ in Eq. 3 at a fixed prefix has a unique minimizer
+
+$\begin{aligned} \log s_{V}^{\star}&=f_{\mathrm{inv}}+\rho\,f_{\mathrm{dir}}+C_{V}\mathbf{1},\\
+\log s_{R(V)}^{\star}&=f_{\mathrm{inv}}-\rho\,f_{\mathrm{dir}}+C_{R(V)}\mathbf{1},\end{aligned}\qquad\rho=\frac{1+\lambda}{1-\lambda},$ (6)
+
+where $C_{V}$ and $C_{R(V)}$ are normalization constants.
+
+The detailed proof is provided in Supp. A . Theorem 1 quantifies the effect described above: $f_{\mathrm{inv}}$ is preserved exactly, while $f_{\mathrm{dir}}$ is scaled by $\rho$ , which grows with $\lambda$ from $\rho=1$ at $\lambda=0$ (pull only) to $\rho=3$ at $\lambda=\tfrac{1}{2}$ .
+
+Table 1: Performance on temporal video benchmarks. “+ TROD” starts from the model in the row above and uses a frozen copy of it as the teacher. Bold marks the better score in each pair. † RL-trained from Qwen2.5-VL-7B.
+
+AoTBench Temp- Compass TVBench Vinoground
+
+Model RTime T2V RTime V2T AoT- VQA Text Video Group Avg
+
+Random chance 50.0 50.0 39.3 44.3 33.3 25.0 25.0 16.7 35.5
+
+Proprietary
+
+GPT-4o [ 35 ] 56.5 69.5 67.8 74.8 55.2 54.0 38.2 24.6 55.1
+
+Open-source
+
+MiMo-VL-7B-RL [ 63 ] 57.1 64.2 55.2 76.6 44.2 44.6 27.2 14.0 47.9
+
+MiniCPM-V-4.5 [ 62 ] 54.4 65.4 59.9 76.4 42.5 48.4 29.4 16.2 49.1
+
+InternVL3.5-8B [ 50 ] 55.7 69.5 63.3 74.0 52.3 50.8 26.6 16.6 51.1
+
+Molmo2-8B [ 12 ] 58.8 68.4 64.5 76.9 49.8 46.2 26.8 12.8 50.5
+
+Ours w/ Video-LLM Backbones
+
+Qwen2.5-VL-7B [ 7 ] 53.3 66.7 48.9 73.8 43.8 47.0 30.2 18.4 47.8
+
++ TROD 55.2 69.4 56.0 75.2 43.9 53.6 35.8 24.4 51.7
+
+
+
+ArrowRL † [ 58 ] 54.9 69.7 57.2 75.1 44.1 49.4 40.0 26.4 52.1
+
++ TROD 55.5 71.8 61.2 75.8 45.4 57.2 39.4 29.8 54.5
+
+
+
+LLaVA-OV-2-8B [ 2 ] 55.5 71.6 63.7 79.1 47.4 57.2 31.6 18.8 53.1
+
++ TROD 57.5 75.2 66.9 80.0 48.6 64.2 34.0 22.4 56.1
+
+
+
+Qwen3-VL-8B [ 6 ] 53.2 68.4 60.1 76.5 50.6 49.6 30.4 16.8 50.7
+
++ TROD 54.3 72.6 64.1 77.1 51.0 56.2 32.2 20.6 53.5
+
+
+
+Qwen3.5-9B [ 43 ] 66.5 71.8 67.5 77.2 50.6 61.8 35.2 24.6 56.9
+
++ TROD 67.0 75.9 70.3 78.9 50.7 70.2 36.2 28.2 59.7
+
+4 Experiments
+
+4.1 Experimental Setup
+
+Models and Benchmarks.
+
+We apply TROD to five models covering different families and training stages: Qwen2.5-VL-7B-Instruct [ 7 ] , ArrowRL [ 58 ] , LLaVA-OV-2-8B [ 2 ] , Qwen3-VL-8B [ 6 ] and Qwen3.5-9B [ 43 ] . For reference, Tab. 1 also lists random chance, GPT-4o and four recent open-source models: MiMo-VL-7B-RL [ 63 ] , MiniCPM-V-4.5 [ 62 ] , InternVL3.5-8B [ 50 ] and Molmo2-8B [ 12 ] . We report the three tasks that test direction directly: RTime T2V and V2T, which match a caption to the forward or reversed clip and vice versa, and AoT-VQA, which collects reversal-sensitive questions from nine benchmarks. To measure temporal understanding beyond direction, we also report TempCompass [ 34 ] (multiple choice, yes/no and caption matching), TVBench [ 13 ] and Vinoground [ 64 ] (text, video and group scores), using lmms-eval [ 65 ] .
+
+Comparison Baselines.
+
+We compare against three kinds of baselines. First, supervised fine-tuning (SFT) on the same training data isolates the effect of using labels without the counterfactual signal. Second, plain on-policy distillation, as in Video-OPD [ 27 ] , corresponds to TROD without the push ( $\lambda=0$ ) and isolates the contribution of counterfactual repulsion (§ 4.3 ). Third, we compare with four recent temporal post-training methods on the same base model (§ 4.2 ): ArrowRL [ 58 ] , CRPO [ 14 ] , Temple [ 30 ] and TC-GRPO [ 68 ] .
+
+Implementation Details.
+
+Since the training data of ArrowRL [ 58 ] is not public, we rebuild its mix of 24,204 items from UCF101 [ 42 ] , LLaVA-Video-178K [ 66 ] and RTime [ 15 ] , and remove every video that appears in an evaluation set. TROD uses no labels from this data. In Tab. 1 , each model is its own teacher and the student is initialized from that teacher; we set $\lambda=\frac{1}{2}$ in all runs. The SFT baseline is trained on the same data for one epoch with learning rate $10^{-5}$ . All experiments run on one node with four NVIDIA RTX PRO 6000 Blackwell GPUs.
+
+Table 2: Comparison with temporal post-training methods on Qwen2.5-VL-7B. SFT is trained with labels on the same data as TROD; “X + TROD” starts from X and uses a frozen copy of X as the teacher.
+
+AoTBench Temp- Compass TVBench Vinoground
+
+Method RTime T2V RTime V2T AoT- VQA Text Video Group Avg
+
+Base Model
+
+Qwen2.5-VL-7B [ 7 ] 53.3 66.7 48.9 73.8 43.8 47.0 30.2 18.4 47.8
+
+Post-training Baselines
+
+SFT 52.6 72.3 57.3 73.4 43.1 51.2 30.4 18.6 49.9
+
+ArrowRL [ 58 ] 54.9 69.7 57.2 75.1 44.1 49.4 40.0 26.4 52.1
+
+CRPO [ 14 ] 50.2 65.1 51.8 74.4 42.8 53.4 19.8 9.8 45.6
+
+Temple [ 30 ] 55.1 67.9 52.1 72.9 45.1 51.2 26.8 16.2 48.4
+
+TC-GRPO [ 68 ] 50.2 62.2 46.6 70.9 40.0 47.8 19.2 9.6 43.7
+
+Ours
+
+Base + TROD 55.2 69.4 56.0 75.2 43.9 53.6 35.8 24.4 51.7
+
+SFT + TROD 55.8 73.2 58.9 75.9 47.5 58.0 30.6 20.0 52.5
+
+ArrowRL + TROD 55.5 71.8 61.2 75.8 45.4 57.2 39.4 29.8 54.5
+
+Figure 4 : Average score of each teacher (grey) and its TROD student (orange), from Tabs. 1 and 3 . TROD improves all six.
+
+4.2 Experimental Results
+
+Overall Temporal Reasoning Performance.
+
+Tab. 1 reports the results. For all five models, TROD consistently improves average performance over their respective teachers, with gains on nearly all individual measures. The gains are largest on the measures that depend most directly on the direction of time, AoT-VQA and Vinoground text, which is where amplifying the directional component $f_{\mathrm{dir}}$ ( Thm. 1 ) should matter most. The gains hold across model families (Qwen2.5-VL, Qwen3-VL, Qwen3.5 and LLaVA-OV-2), so TROD does not depend on a particular architecture, and on top of RL: with ArrowRL as its teacher, TROD improves an RL-trained model further, without labels, a judge or rewards. Qwen3.5-9B with TROD achieves the highest average in Tab. 1 and is ahead of GPT-4o on most measures.
+
+Comparison with Temporal Post-training Methods.
+
+To ensure a controlled comparison, we compare TROD with four recent temporal post-training methods using the same Qwen2.5-VL-7B backbone [ 7 ] and identical training and evaluation settings, as shown in Tab. 2 . We reproduce the baselines [ 14 , 30 , 68 , 58 ] using their officially released code. Even when using the base model as its own teacher, TROD outperforms CRPO [ 14 ] , Temple [ 30 ] , and TC-GRPO [ 68 ] , achieving an average score of 51.7. With an SFT teacher, TROD further improves to 52.5, surpassing ArrowRL [ 58 ] (52.1), despite requiring no additional labels or external rewards during distillation. Moreover, applying TROD on top of ArrowRL increases its average score from 52.1 to 54.5, achieving the best overall performance. These results demonstrate that TROD provides an effective alternative to existing temporal post-training methods while remaining complementary to RL-based approaches.
+
+Table 3: Ablation of training components. All runs start from Qwen2.5-VL-7B (Base). Distilled runs use the SFT model as their teacher,
+with the same data, steps and checkpoint (1,512). Pull : on-policy distillation on forward clips. Push : push from the teacher on the reversed clip. Rev. : the student also trains on reversed clips.
+
+Components AoTBench Other Vinoground
+
+Model Pull Push Rev. T2V $\uparrow$ V2T $\uparrow$ VQA $\uparrow$ TC $\uparrow$ TVB $\uparrow$ Text $\uparrow$ Video $\uparrow$ Group $\uparrow$ Avg. $\uparrow$
+
+Reference Models
+
+Base – – – 53.3 66.7 48.9 73.8 43.8 47.0 30.2 18.4 47.8
+
+SFT – – – 52.6 72.3 57.3 73.4 43.1 51.2 30.4 18.6 49.9
+
+Ours w/ SFT Teacher
+
+TROD $\checkmark$ $\times$ $\times$ 54.8 70.1 54.9 74.8 46.4 51.8 29.8 18.4 50.1
+
+$\checkmark$ $\checkmark$ $\times$ 54.9 72.9 58.2 75.6 47.5 56.4 29.0 19.8 51.8
+
+$\checkmark$ $\checkmark$ $\checkmark$ 55.8 73.2 58.9 75.9 47.5 58.0 30.6 20.0 52.5
+
+4.3 Ablation Study & Additional Analysis
+
+Effect of Push-and-Pull.
+
+Tab. 3 separates the components of TROD, using the SFT model as the teacher. Pull only is plain on-policy distillation [ 27 ] : the student is only pulled toward the teacher on the forward clip ( $\lambda=0$ ). By Thm. 1 , its optimum is the teacher itself ( $\rho=1$ ), and indeed it ends close to its teacher and even loses ground on AoT-VQA. Adding the push away from the teacher on the training on reversed clips ( Pull + push , $\rho>1$ ) gives most of the gain, confirming that the push is the amplification itself.
+
+Supervision on Reversed Videos.
+
+Optimizing only $\mathcal{L}_{V}$ in Eq. 3 generates student trajectories
+exclusively on $V$ . Although this objective uses the teacher’s
+predictions on $R(V)$ as a counterfactual target, it does not
+directly supervise the student’s predictions when conditioned
+on the reversed video. We therefore also optimize $\mathcal{L}_{R(V)}$ in Eq. 3 , exposing the student to
+reversed-video trajectories and providing complementary
+supervision under both temporal orderings. As shown in Tab. 3 , comparing the last two rows isolates the effect of reversed-video supervision:
+adding $\mathcal{L}_{R(V)}$ improves the average score from
+51.8 to 52.5. The two
+objectives together also provide the complementary constraints
+underlying our theoretical result on invariant preservation
+and directional amplification (please see Supp. A ).
+
+Figure 5 : Mean change from the base model on the 396 test clips in the directional part ( $\Delta\ell_{\mathrm{dir}}$ , left) and the invariant part ( $\Delta\ell_{\mathrm{inv}}$ , right) of the caption log-odds.
+
+Analysis of Directional and Invariant Changes.
+
+To test Thm. 1 directly, we reuse the RTime [ 15 ] clips and splits of § 3 , each paired with human captions for the clip as recorded and for its reversal. On each test clip, we measure how strongly the model prefers the forward caption over the reversed one (the log-odds $\ell$ ), once on the clip and once on its reversal. Mirroring Eq. 5 , the average of the two is the invariant part $\ell_{\mathrm{inv}}$ , a preference that ignores playback direction, and half their difference is the directional part $\ell_{\mathrm{dir}}$ , which flips with it. Thm. 1 predicts that TROD grows $\ell_{\mathrm{dir}}$ and leaves $\ell_{\mathrm{inv}}$ unchanged. We train SFT, with human captions for both directions, and TROD, with the base model as teacher and no labels, on the training clips, and report the mean change of each part from the base model in Fig. 5 . SFT mostly shifts the invariant part and barely grows the directional one, consistent with its tendency to memorize rather than generalize [ 11 ] . ArrowRL grows the directional part while leaving the invariant part largely unchanged. TROD grows the directional part the most while keeping the invariant part close to zero, exactly as predicted, and adds a further directional gain on top of ArrowRL.
+
+Table 4: General video understanding before and after
+TROD, with each model serving as its own teacher.
+
+Model Video-MME MVBench Avg.
+
+Ours w/ Video-LLM Backbones
+
+Qwen2.5-VL-7B 60.7 63.7 63.2
+
++ TROD 60.7 63.6 63.1
+
+
+
+ArrowRL 60.2 63.1 61.7
+
++ TROD 60.6 62.9 61.8
+
+
+
+LLaVA-OV-2-8B 65.1 65.0 65.1
+
++ TROD 65.1 65.7 65.4
+
+
+
+Qwen3-VL-8B 62.7 66.3 64.5
+
++ TROD 62.9 66.5 64.7
+
+
+
+Qwen3.5-9B 65.7 67.3 66.5
+
++ TROD 64.8 67.0 65.9
+
+General Video Understanding.
+
+Since TROD strengthens sensitivity to temporal direction, we
+ask whether it affects general video understanding. In Tab. 4 , we evaluate each model before and after
+TROD on Video-MME [ 18 ] and
+MVBench [ 28 ] , using the same frame setting as
+in § 4.1 . Performance remains essentially unchanged
+across all models. This is consistent with the invariant
+preservation predicted by Thm. 1 : TROD amplifies
+the direction-sensitive component of the predictions while
+retaining information shared across temporal orderings, thereby
+preserving general video understanding. We provide a $\lambda$ ablation and qualitative results in Appendices B and D , and the full theoretical
+proof in Appendix A .
+
+5 Conclusion
+
+Video-LLMs already encode the direction of time but fail to express it in their outputs. We introduced TROD, which uses a video’s own reversal as privileged information: the student is pulled toward a frozen teacher on the clip and pushed away from it on the reversed clip. This amplifies the direction-sensitive part of the model’s predictions while preserving the content shared by both orderings, without directional labels, external rewards or architectural changes. Across five Video-LLMs, including an RL-trained one, TROD consistently improves temporal reasoning and leaves general video understanding intact. Temporal weaknesses of Video-LLMs can thus be addressed by surfacing knowledge they already hold rather than supplying it.
+
+References
+
+Supplementary Material
+
+Contents
+
+Appendix A Theoretical Proof
+
+We prove Thm. 1 . Fix $q$ , $V$ and the prefix $y_{<t}$ , and omit them.
+At this prefix, the per-token terms of Eq. 3 are
+
+$\displaystyle\mathcal{L}_{V}$ $\displaystyle=D_{\mathrm{KL}}(s_{V}\|\tau_{V})-\lambda D_{\mathrm{KL}}(s_{V}\|\tau_{R(V)}),$
+
+$\displaystyle\mathcal{L}_{R(V)}$ $\displaystyle=D_{\mathrm{KL}}(s_{R(V)}\|\tau_{R(V)})-\lambda D_{\mathrm{KL}}(s_{R(V)}\|\tau_{V}).$
+
+The weights $1/|y|$ and $1/|\tilde{y}|$ are positive and do not change the minimizer.
+
+A.1 Decoupling and Rewriting
+
+$\mathcal{L}_{V}$ depends only on $s_{V}$ and $\mathcal{L}_{R(V)}$ only on $s_{R(V)}$ . By (A2) they are minimized separately; we
+treat $\mathcal{L}_{V}$ .
+Expanding both terms with $D_{\mathrm{KL}}(s\|\tau)=\sum_{w}s(w)\log\frac{s(w)}{\tau(w)}$ , which is finite by (A1),
+
+$\displaystyle\mathcal{L}_{V}(s)$ $\displaystyle=(1-\lambda)\sum_{w}s(w)\log s(w)$
+
+$\displaystyle\quad-\sum_{w}s(w)\big[\log\tau_{V}(w)-\lambda\log\tau_{R(V)}(w)\big]$
+
+$\displaystyle=(1-\lambda)\Big[\sum_{w}s(w)\log s(w)-\sum_{w}s(w)\,g_{V}(w)\Big],$ (7)
+
+where, using $\log\tau_{V}=f_{\text{inv}}+f_{\text{dir}}$ and $\log\tau_{R(V)}=f_{\text{inv}}-f_{\text{dir}}$ from Eq. 5 and $\lambda<1$ (A3),
+
+$g_{V}=\frac{\log\tau_{V}-\lambda\log\tau_{R(V)}}{1-\lambda}=f_{\text{inv}}+\rho\,f_{\text{dir}}.$ (8)
+
+A.2 Minimizer
+
+Let $Z_{V}=\sum_{w}e^{g_{V}(w)}$ and $p_{V}=e^{g_{V}}/Z_{V}$ . Substituting $g_{V}=\log p_{V}+\log Z_{V}$ in the bracket of Eq. 7 gives $D_{\mathrm{KL}}(s\,\|\,p_{V})-\log Z_{V}$ . Since $1-\lambda>0$ and $D_{\mathrm{KL}}\geq 0$ with equality only at $s=p_{V}$ , the unique minimizer is $s^{\star}_{V}=p_{V}$ , i.e .
+
+$\log s^{\star}_{V}=f_{\text{inv}}+\rho\,f_{\text{dir}}+C_{V}\mathbf{1},\qquad C_{V}=-\log Z_{V}.$ (9)
+
+Since $R(R(V))=V$ , swapping $V$ and $R(V)$ leaves $f_{\text{inv}}$ unchanged and negates $f_{\text{dir}}$ . The same steps give $\log s^{\star}_{R(V)}=f_{\text{inv}}-\rho\,f_{\text{dir}}+C_{R(V)}\mathbf{1}$ , which completes the proof. $\square$
+
+A.3 Consequences
+
+Log-odds.
+
+For tokens $w,w^{\prime}$ let $\ell_{V}$ , $\ell_{R(V)}$ be the teacher’s log-odds on each clip, with $\ell_{\text{inv}}=\tfrac{1}{2}(\ell_{V}+\ell_{R(V)})$ and $\ell_{\text{dir}}=\tfrac{1}{2}(\ell_{V}-\ell_{R(V)})$ .
+The constants $C$ cancel in log-odds, so the optimal student satisfies
+
+$\ell^{\star}_{\text{inv}}=\ell_{\text{inv}},\qquad\ell^{\star}_{\text{dir}}=\rho\,\ell_{\text{dir}}.$ (10)
+
+This is the quantity measured in Fig. 5 . If the teacher’s two views agree up to normalization ( $f_{\text{dir}}$ constant), then $s^{\star}=\tau$ and the student is unchanged, consistent with Tab. 4 .
+
+Flip condition.
+
+From Eq. 8 , $\ell^{\star}_{R(V)}=(\ell_{R(V)}-\lambda\ell_{V})/(1-\lambda)$ . If the teacher prefers $w^{\prime}$ on both
+clips but less on the reversed one ( $\ell_{V}<\ell_{R(V)}<0$ ), the student prefers $w$ on $R(V)$ if and only if $\lambda>\ell_{R(V)}/\ell_{V}$ .
+
+Role of $\lambda$ .
+
+$\rho=1$ at $\lambda=0$ (the student equals the teacher) and $\rho=5/3,\,3,\,7,\,19$ at $\lambda=0.25,\,0.5,\,0.75,\,0.9$ . At $\lambda=1$ the entropy term in Eq. 7 vanishes, the objective
+is linear in $s$ , and its minimizer is one-hot on $\arg\max_{w}f_{\text{dir}}(w)$ , so (A3) is necessary. The large $\rho$ near this
+limit explains the drift at $\lambda=0.9$ in Tab. 6 .
+
+Both objectives are needed.
+
+If only $\mathcal{L}_{V}$ is trained and $s_{R(V)}$ stays at the teacher, then $\ell^{s}_{\text{inv}}=\ell_{\text{inv}}+\tfrac{\rho-1}{2}\ell_{\text{dir}}$ and $\ell^{s}_{\text{dir}}=\tfrac{\rho+1}{2}\ell_{\text{dir}}$ : the invariant part is no longer preserved and the directional
+part is amplified by $2$ instead of $3$ at $\lambda=1/2$ . Training on $R(V)$ restores Eq. 10 , which is
+the gain from Rev. in Tab. 3 .
+
+Appendix B Ablation on $\lambda$
+
+Table 5: Effect of $\lambda$ on temporal benchmarks (Qwen2.5-VL-7B, self-teacher, 600 steps). Columns as in Tab. 1 . Bold marks the best score in each column.
+
+AoTBench Temp- Compass TVBench Vinoground
+
+$\lambda$ RTime T2V RTime V2T AoT- VQA Text Video Group Avg
+
+Base model
+
+0 53.2 66.7 48.8 74.0 43.7 47.2 30.2 18.6 47.8
+
++ TROD (ours)
+
+0.25 55.2 67.2 53.0 74.4 43.8 47.6 34.4 21.6 49.7
+
+0.5 (default) 54.4 68.5 54.2 74.7 44.5 52.8 35.4 23.6 51.0
+
+0.75 53.9 69.6 56.5 75.1 44.9 55.2 35.4 24.4 51.9
+
+0.9 54.6 70.5 57.2 74.9 45.0 56.4 34.8 25.0 52.3
+
+Table 6: Effect of $\lambda$ on fluency of detailed captions for 150 held-out videos on $V$ and $R(V)$ .
+Perplexity: median under Llama-3-8B-Instruct. Chinese: captions containing Chinese characters. Pull / push: held-out per-token $D_{\mathrm{KL}}(s\,\|\,\tau)$ to the teacher given the same / opposite playback. Sampling uses temperature 1.0 and top- $p$ 0.95.
+
+Perplexity $\downarrow$ Chinese (%) $\downarrow$ Length (tokens) Held-out KL
+
+$\lambda$ greedy sampled greedy sampled pull push
+
+Base model
+
+0 3.81 6.74 0.0 1.3 176 0 0.046
+
++ TROD (ours)
+
+0.25 3.90 6.75 0.3 1.3 175 0.002 0.055
+
+0.5 (default) 4.03 7.03 0.0 2.3 175 0.011 0.075
+
+0.75 4.48 7.70 0.3 3.3 172 0.055 0.138
+
+0.9 7.03 11.02 3.3 11.7 142 0.287 0.408
+
+B.1 Setup
+
+We vary $\lambda$ in Eq. 3 with Qwen2.5-VL-7B as its own frozen teacher and keep everything else fixed,
+using a shorter schedule (600 steps) than the main model. $\lambda=0$ needs no run: the student starts at the teacher and
+receives no gradient ( $\rho=1$ ), so it is the base model.
+
+B.2 Temporal Accuracy
+
+Any amount of push helps, and temporal accuracy keeps improving as $\lambda$ grows ( Tab. 6 ). The gains
+concentrate on the measures that depend most directly on the direction of time, AoT-VQA and Vinoground text.
+
+B.3 Fluency
+
+Short-answer benchmarks cannot show whether a larger $\lambda$ harms open-ended generation, so we also caption held-out videos
+on both playbacks ( Tab. 6 ). Up to $\lambda=0.5$ , captions are as fluent as the base model’s and the
+student stays close to its teacher, while the separation between $V$ and $R(V)$ grows and transfers to unseen videos.
+At $\lambda=0.9$ the student drifts away from the teacher: captions become less fluent and shorter, and some switch
+language.
+
+B.4 Choice of $\lambda$
+
+This is the trade-off predicted by Appendix A : a larger $\lambda$ amplifies the directional signal more strongly, but as $\lambda\to 1$ the anchor to the teacher weakens. We use $\lambda=0.5$ , which keeps most of the temporal gain at no cost in
+fluency.
+
+Appendix C Training and Implementation Details
+
+Table 7: Hyperparameters of TROD, shared by all models.
+
+Setting Value
+
+Objective
+
+Repulsion weight $\lambda$ 0.5
+
+Divergence reverse $D_{\mathrm{KL}}(s\,\|\,\tau)$ , full vocabulary
+
+Loss normalization token mean per sequence, then mean over sequences
+
+Teacher frozen copy of the initial model
+
+Optimization
+
+Trainable parameters LLM decoder (vision encoder frozen)
+
+Optimizer AdamW (8-bit), $\beta=(0.9,0.95)$
+
+Weight decay 0
+
+Learning rate $1\times 10^{-6}$ , cosine, 3% warm-up
+
+Gradient clipping 1.0
+
+Batch 16 clips $\times$ 2 playbacks per step
+
+Steps 1,512 (one epoch)
+
+Precision bf16 student, fp32 master weights
+
+Rollouts
+
+Frames 16, uniform; $R(V)$ = exact frame flip
+
+Sampling temperature 1.0, top- $p$ 0.95
+
+Training data.
+
+We train on 24.2K clips that follow the data recipe of ArrowRL: 11.8K open-ended questions from LLaVA-Video-178K, 11.3K clips
+with RTime captions, and 1.1K UCF101 forward/reverse multiple-choice items (trfrom the groups used
+by AoTBench).
+
+Optimization.
+
+Table 7 lists the hyperparameters, which are the same for all model base model, and
+the teacher is a frozen copy of it. Each step samples one rollout per playback from the teacher on the
+same and the opposite playback, and updates the student with Eq. 3 . Gradients flow through the student’s
+distribution but not through the sampled tokens.
+
+Models and hardware.
+
+We use 4x RTX PRO 6000 GPUs; The student and the teacher are placed on separate GPUs; one run of 1,512 steps takes about 18 h. Qwen3.5 is trained with its
+reasoning mode disabled.
+
+Evaluation.
+
+All models are evaluated with greedy decoding in bf16 and batch size 1.
+
+Appendix D Qualitative Results
+
+We show examples in which TROD corrects the base model’s temporal errors, for open-ended captioning
+( Fig. 6 ) and for the temporal benchmarks ( Fig. 7 ). Both compare Qwen2.5-VL-7B with the same model
+trained with TROD (the model of Tab. 1 ), on the same 16 frames and with greedy decoding.
+
+D.1 Open-Ended Captioning
+
+We caption Something-Something-v2 [ 20 ] validation clips from actions whose reversal is the opposite action (opening/closing, folding/unfolding, covering/uncovering,
+putting into/taking out of), using the prompt of Fig. 1 , “ Describe what happens in this video in one
+sentence. ” Each clip is shown as recorded ( $V$ ) and with its frames reversed ( $R(V)$ ). Both models describe $V$ correctly.
+On $R(V)$ the base model repeats the forward action (opening a door that is being closed, closing an oven that is being opened)
+or describes an unrelated motion (a camera pan, stirring), whereas TROD names the action that the reversed clip shows.
+
+Figure 6 : Open-ended captions on $V$ and $R(V)$ for SSv2 clips (5 of 16 input frames shown).
+The phrase that carries the direction of the action is highlighted in green when it matches the clip and in red when it does
+not. The base model describes the reversed clips as the forward action or misses the action, while TROD describes each
+reversed clip correctly and keeps its forward captions.
+
+D.2 Temporal Benchmarks
+
+Figure 7 shows benchmark items that TROD answers correctly and the base model does not, taken from the evaluation
+outputs behind Tab. 1 . In AoTBench video-to-text, the same clip is asked about as recorded and reversed, with two
+captions that differ only in the order of events; the base model gives the same answer for both playbacks, so it is right on
+one and wrong on the other, while TROD distinguishes them and is right on both. On TempCompass, TROD corrects the base model’s
+answers on event order (smoke before fire; writing before standing a note up), attribute change (flowers opening rather than
+withering) and direction (zooming out rather than in).
+
+Figure 7 : Benchmark examples that TROD answers correctly and the base model does not (5 of 16 input frames shown).
+Left: AoTBench (RTime, video-to-text), where each clip is asked on $V$ and on $R(V)$ and the correct caption flips; the base model
+answers A on both. Right: TempCompass multiple-choice questions on event order, attribute change and direction.
+
+Appendix E Limitations
+
+We note where TROD is expected to help less or could fail.
+
+Strong priors and implausible reversals.
+
+Reversing a clip of an irreversible or strongly one-directional action, such as opening a can or pouring a liquid, produces a
+clip that contradicts everyday physics. On such clips, the teacher’s language prior toward the common forward event can
+outweigh the visual evidence, so the reversed view may provide a weak or even misleading directional signal, which TROD would
+then amplify. TROD is therefore most effective when both directions of an event are plausible and visually distinct.
+
+Time-symmetric events.
+
+For periodic or nearly static motion, such as waving, swinging or a still scene, $V$ and $R(V)$ look almost the same, so the
+teacher’s predictions on the two playbacks barely differ and TROD receives little or no directional signal. Camera motion
+(panning, zooming) reverses cleanly, but it can be confused with the motion of objects, so the directional cue may be
+attributed to the wrong cause.

@@ -1,0 +1,644 @@
+[PDF page 1]
+AdaOPD: Multi-Turn Adaptive On-Policy Distillation
+of LLM Agents with Prefix Replay
+Xiaolin Zhou1,Jinbo Liu 1,Zheng Luo 2,Xiyang Hu 1
+1Arizona State University,2University of Southern California
+On-policy distillation (OPD) trains a student on its own samples with dense supervision from a
+teacher, but for multi-turn agents every update must interact with the environment. Prefix replay
+avoids this cost. It replays histories recorded by the teacher, lets the student generate output for
+the current turn only, and queries the teacher at each token position. Each replayed state, however,
+joins two segments from different sources: the replayed history may be one the student would rarely
+reach, and the teacher may assign low probability to the tokens the student has already generated
+in that turn. We propose AdaOPD, an adaptive on-policy distillation method for multi-turn agents
+trained with prefix replay. Its adaptivity has two components: adaptive history sampling decides
+which replayed histories the student trains on, and adaptive token weighting scales supervision at each
+position in the student’s output for the current turn. Both components follow from a KL projection
+over states that pair a replayed history with the tokens already generated in the current turn, whose
+solution factorizes into a history weight, a tempered student-to-teacher likelihood ratio on recorded
+teacher outputs, and a token-prefix weight, a tempered teacher-to-student ratio on the student’s
+preceding tokens. The history weight decides which records are replayed and the token-prefix weight
+scales per-token KL supervision. We evaluate AdaOPD on mathematical reasoning with a Python
+interpreter, distilling Qwen3-30B-A3B-Instruct into Qwen3-8B. AdaOPD achieves a state-of-the-art
+macro-average accuracy across six benchmarks. Including the amortized cost of replay-pool scoring,
+AdaOPD reduces rollout time per update by an estimated 75% compared with fully online OPD.
+Correspondence:xzhou226@asu.edu,xiyanghu@asu.edu
+Code:The code will be made publicly available.
+1 Introduction
+Knowledge distillation trains a smaller student to imitate a stronger teacher (Hinton et al., 2015; Kim and
+Rush, 2016). When training uses only teacher-generated sequences, the student receives no supervision on
+prefixes arising from its own mistakes, which can compound at inference time (Ross et al., 2011; Bengio et al.,
+2015). On-policy distillation (OPD) samples sequences from the student and queries the teacher at each token
+position (Gu et al., 2024; Agarwal et al., 2024; Lu and Thinking Machines Lab, 2025). This provides dense
+feedback on the prefixes the student encounters during generation.
+Language-model agents solve tasks over multiple turns, interleaving generated outputs with observations from
+code execution, retrieval, and other tool calls (Yao et al., 2023; Schick et al., 2023; Feng et al., 2026; Jin et al.,
+2025). Online OPD must run the student’s tool calls in a live environment to obtain the observations that
+condition later turns. ReOPD replaces these interactions with prefix replay (Liao et al., 2026). It samples
+a history from a fixed pool of teacher trajectories, generates the student’s output for the current turn, and
+queries the teacher at each token position. The pool can reuse trajectories collected during the teacher’s
+reinforcement learning (RL). On tool-integrated mathematics and search, Liao et al. (2026) report accuracy
+comparable to or higher than online OPD and at least a fourfold reduction in rollout time per update.
+Each prediction context in prefix replay combines a recorded teacher history with the tokens already generated
+by the student in the current turn. This creates two distribution mismatches. First, a replayed history may be
+unlikely under the student and therefore poorly represent the situations it encounters at deployment. ReOPD
+favors earlier turns because student-to-teacher history likelihood ratios tend to decline with depth (Liao
+1
+arXiv:2612.00078v1  [cs.LG]  30 Nov 2026
+[PDF page 2]
+et al., 2026). Its fixed schedule assigns equal priority to histories at the same turn and applies uniform
+supervision within each turn. Second, the teacher may assign low probability to the tokens already generated
+by the student, which can make its feedback at the next position less reliable (Xie et al., 2026). Token-level
+OPD methods address supervision within student outputs through disagreement-based reweighting or token
+selection (Xie et al., 2026; Xu et al., 2026). These methods operate on token positions within a given rollout,
+leaving open which histories to sample from a fixed replay pool without live environment interaction.
+AdaOPD addresses both mismatches with a KL projection that balances three reference distributions: complete
+student execution, complete teacher execution, and prefix replay (Section 3.2). The resulting density ratio has
+two factors. Thehistory weightcompares student and teacher likelihoods of the recorded teacher outputs
+and increases the replay probability of histories more compatible with student execution. Thetoken weight
+compares teacher and student likelihoods of the tokens already generated in the current turn and increases
+supervision at positions where the preceding tokens are more compatible with the teacher.
+AdaOPD achieves state-of-the-art accuracy on mathematical reasoning with Python and reduces rollout
+time per update by an estimated 75% compared with fully online OPD, including the amortized cost of
+replay-pool scoring (Section 4). After 100 updates, AdaOPD achieves 58.7% macro-average accuracy across
+six benchmarks, compared with 57.4% for ReOPD at the same checkpoint and 56.5% for the published online
+OPD baseline. For robustness check, we also evaluate both replay methods at 60, 100, 140, and 200 updates;
+AdaOPD scores 1.3 to 1.8 percentage points higher than ReOPD at every matched checkpoint.
+Contributions.
+• We study how to allocate teacher supervision when a multi-turn student trains from a fixed replay pool.
+Which recorded histories are representative of the states the student will encounter, and how much
+weight should teacher feedback receive given the tokens the student has already generated in the current
+turn? We formulate these two decisions as a single KL projection and derive a likelihood ratio for each.
+• We implement the history factor through replay sampling and the token factor through a detached
+multiplier on the per-token reverse-KL loss. Both factors are tempered. The history sampler can be
+refreshed periodically, and the token weights reuse log probabilities computed during generation and
+distillation.
+• We benchmark AdaOPD against ReOPD using the same training pipeline and replay pool, with
+evaluations at matched training lengths. We also quantify how the two weights redistribute replay and
+token-level supervision and measure the cost of scoring the pool.
+2 Related Work
+On-policy distillation.Knowledge distillation trains a student on a teacher’s outputs (Hinton et al., 2015),
+and sequence-level distillation trains autoregressive students on teacher-generated sequences (Kim and Rush,
+2016). OPD addresses the resulting train–inference mismatch by evaluating the teacher on student-generated
+sequences. MiniLLM optimizes reverse KL with policy gradients (Gu et al., 2024), GKD mixes student and
+teacher samples under a generalized divergence (Agarwal et al., 2024), and DistiLLM studies alternative
+divergences and ways to use student samples (Ko et al., 2024, 2025). Speculative knowledge distillation lets
+the teacher replace poorly ranked student tokens (Xu et al., 2025). A per-token KL to the teacher also
+provides dense supervision in recent reasoning-model training (Lu and Thinking Machines Lab, 2025; Yang
+et al., 2025). Prefix replay adds a recorded interaction history to the student-generated context, introducing a
+distribution mismatch at the history level.
+Distillation for multi-turn agents.Language-model agents interleave reasoning with code execution, retrieval,
+and search (Yao et al., 2023; Schick et al., 2023; Nakano et al., 2021). ToRA trains tool-integrated mathematical
+reasoning agents with imitation learning (Gou et al., 2024), and RL with verifiable rewards has further improved
+tool-integrated mathematics and search (Feng et al., 2026; Jin et al., 2025). Fine-tuning smaller agents on
+stronger agents’ trajectories is a common alternative (Chen et al., 2023, 2024), although it exposes the student
+only to recorded histories during training. Online OPD visits histories under the student policy and requires
+2
+[PDF page 3]
+executing its actions. ReOPD (Liao et al., 2026) instead replays teacher histories and favors earlier turns
+through geometric decay. We retain replay and use policy likelihoods to adjust both history sampling and
+supervision within the current action.
+Distribution correction and replay prioritization.Density ratios provide a classical correction for covariate
+shift (Shimodaira, 2000; Sugiyama et al., 2007). Imitation learning can address the shift between expert
+and learner states by collecting learner states interactively (Ross et al., 2011), while scheduled sampling and
+sequence-level training address related mismatches in generation (Bengio et al., 2015; Ranzato et al., 2016;
+Lamb et al., 2016). In off-policy RL, products of per-step likelihood ratios can have high variance over long
+horizons (Precup et al., 2000). Retrace and V-trace use truncation or clipping to improve stability (Munos
+et al., 2016; Espeholt et al., 2018). Prioritized replay changes how often transitions are sampled (Schaul et al.,
+2016), and offline RL studies learning from fixed data (Levine et al., 2020). Our history ratio defines replay
+priorities for a supervision distribution informed by both policies.
+Token-level weighting and selection.Token selection has been used in pretraining (Lin et al., 2024) and in RL
+for reasoning (Wang et al., 2025). For OPD, Xie et al. (2026) report weaker supervision later in long student
+rollouts and propose IW-OPD, which downweights positions using accumulated absolute student–teacher
+discrepancies. TIP (Xu et al., 2026) selects positions based on student entropy and teacher–student divergence.
+We instead use a signed, cumulative ratio over earlier tokens. As a result, later tokens that are more likely
+under the teacher can increase subsequent weights.
+3 Method
+AdaOPDdistillsastudentfromafixedpoolofmulti-turnteachertrajectoriesbysource-awareprefixreweighting.
+The method separates two allocation decisions and makes each adaptive.Adaptive history samplingdecides
+which histories to replay, using a history-level weight as the replay sampler.Adaptive token weightingdecides
+how strongly to supervise each token position after replay, using a token-prefix weight in the distillation loss.
+Both weights compare the student with the fixed teacher: the history weight uses a student snapshot refreshed
+everyKupdates, and the token-prefix weight uses the current student that generates the action.
+3.1 Setup and Notation
+Policies and interaction histories.Let πT be the fixed teacherT and πθ the trainable studentS. At the start
+of each optimizer update, we snapshot the student asπS ←π θ to generate actions and supply their token log
+probabilities. Every K updates, we also snapshot the student asπH ←π θ to rescore the pool and rebuild
+the history samplerqa. We cacheπH and qa until the next refresh. The population quantities in Section 3.2,
+such as PS and pS, refer to the current studentπS. The policies share a tokenizer and vocabularyV. All
+likelihoods refer to the actual sampling policies. In our experiments, sampling uses temperature one without
+top-kor top-ptruncation.
+The fixed teacher pool containsMtrajectories,
+DT ={τ n}Mn=1, τ n =  xn,(A Tn,r, On,r)Rnr=1.(1)
+The task inputxn includes the initial observation. We useactionto denote the entire sequence of tokens
+generated by the policy in one interaction turn, including a sampled termination token when applicable. At
+turnr, the teacher generates actionATn,r = (ATn,r,1, . . . , ATn,r,mn,r ), and the environment returnsOn,r.
+The history available before turntis
+H Tn,t =  ATn,1, On,1, . . . , ATn,t−1, On,t−1,(2)
+with H Tn,1 = ∅. Within a recorded action, the context preceding itsk-th token issTn,r,k = (xn, HTn,r, ATn,r,<k).
+3
+[PDF page 4]
+A Score the replay pool with a history-scoring snapshot πH refreshed every Kupdates
+1. Teacher pool DT
+teacher rollouts,
+collected once
+τn= (xn, AT1, O1, AT2, …)
+2. Score the teacher actions in each history
+x AT1O1AT2O2AT3⋯ πH
+student
+πT
+teacher
+vs.
+Louti(πH) = Σr<tΣklog πH(ATr,k) / πT(ATr,k)
+same history under both models: environment terms cancel, and 
+the current turn tis excluded
+3. History weight sets the sampler
+āi= exp(clip(ηγLouti(πH))),   qa(i) ∝āi
+qa(i)
+replay records i
+hilikely under πH:
+replayed more
+hiunlikely under πH:
+replayed less
+(schematic)
+B Replay histories and distill the student πS← πθevery update · no tool calls
+4. Sample i∼qa
+replay record (xi, hi)
+>_
+Python and search stay 
+offline
+5. Current student snapshot πSgenerates the action
+x AT1O1⋯ATt-1 Ot-1 y1 y2⋯ yj-1 yj
+teacher πT+ environment (replayed) student πS(generated now)
+one weight āi(via sampling)b̄i,jper position (in the loss)
+replayed history hi student prefix Yi,<j
+position j
+teacher target on the same prefix: πT(· | xi, hi, Yi,<j)
+6. Token weight scales the loss
+Lini,j= Σk<jlog πS(yk) / πT(yk)
+b̄i,j= exp(clip(−η(1−γ) Lini,j))
+ℓθ= sg[b̄i,j] · KL(πθǁ πT)(si,j)
+update θ
+b̄i,juses only y<j
+refresh πH← πθevery Kupdates
+Figure 1 Overview of AdaOPD. (A) History sampling.Every K updates, the student snapshotπH scores the recorded
+teacher outputs in the replay pool (1–2, gold). Environment observations (gray) condition both policies and cancel
+from the likelihood ratio. The clipped history weights¯ai define the replay samplerqa, which is cached until the next
+refresh (3). The bar chart is schematic.(B) Token weighting.At each update, we draw a history from qa (4) and
+generate the student’s output for the current turn with the latest student snapshotπS (5, green). At positionj, the
+teacher-to-student likelihood ratio on the preceding tokensy<j gives a clipped weight¯bi,j for the reverse-KL loss (6).
+Replay records and student actions.Following prefix replay (Liao et al., 2026), we expand the trajectories into
+N = PMn=1 Rn replay records. Each indexi identifies a pair(n, ti), with taskxi = xn and history hi = H Tn,ti.
+Given a sampled record, the action-sampling snapshot generates a new current-turn action
+Yi = (yi,1, . . . , yi,Ji )∼π S(· |xi, hi), J i ≤J max,(3)
+where Jmax is a fixed generation limit. Itsj-th prediction context issi,j = (xi, hi, Yi,<j). The teacher predicts
+at each position given the same context. Each rollout stops after the current action, with no tool call or
+subsequent observation.
+The density-ratio derivation assumes an unfiltered pool collected byπT, shared environment dynamics, and
+common policy support on scored events. If the collection policy differs fromπT, its behavior probabilities are
+needed for an exact correction; scoring againstπT alone then defines compatibility weights rather than an
+exact collection-distribution correction.
+3.2 A Source-Aware Supervision Distribution
+Distributions over histories and current-action tokens.We extend the history-distribution formulation of prefix
+replay (Liao et al., 2026) to states that pair histories with the tokens generated so far in the current action.
+Fix a taskx, an interaction turnt, and a token positionj. Let dtπ(h|x )denote the probability of reaching
+historyhwhen policyπinteracts with the environment, and let
+p<jπ (u|x, h) =
+j−1Y
+k=1
+π(uk |x, h, u<k)(4)
+be the probability of generating the firstj− 1tokens u of the current action. For this population argument,
+terminated interactions and completed actions are extended with absorbing symbols; padded states carry zero
+loss. This defines state distributions at every fixed(t, j)without conditioning on survival.
+4
+[PDF page 5]
+Suppressing(x, t, j)for readability, define three distributions over states(h, u):
+PS(h, u) =dtS(h|x)p <jS (u|x, h),
+PT (h, u) =dtT (h|x)p <jT (u|x, h),
+Q(h, u) =dtT (h|x)p <jS (u|x, h).
+(5)
+The subscripts S and T refer to πS and πT. The distributions PS and PT describe full executions by the
+student and teacher. The replay distributionQ combines the teacher’s history marginal with the student’s
+conditional distribution of preceding action tokens. Its history marginal can therefore differ from that ofPS,
+while its conditional distribution of preceding action tokens can differ from that ofPT.
+Projection over prediction contexts.Let ρ denote the distribution of prediction contexts at which we allocate
+supervision. Forγ, η∈[0,1], we chooseρby solving
+ρ⋆ = arg min
+ρ
+
+ηγD KL(ρ∥PS) +η(1−γ)D KL(ρ∥PT ) + (1−η)D KL(ρ∥Q)
+	
+. (6)
+The parameter η controls the overall departure from replay, andγ controls the balance between student-state
+relevance and teacher compatibility. Teacher likelihood serves as a proxy for compatibility with the teacher’s
+generation distribution.
+Expanding the KL terms gives
+ρ⋆(h, u) =PS(h, u)ηγ PT (h, u)η(1−γ) Q(h, u)1−η
+Zx,t,j
+,(7)
+whereZ x,t,j is the normalizing constant over(h, u). Dividing byQyields
+ρ⋆(h, u)
+Q(h, u)= a(h)b(h, u)Zx,t,j ,(8)
+with
+a(h) =
+ dtS(h|x)
+dtT (h|x)
+ηγ
+,
+b(h, u) =
+ 
+p<jT (u|x, h)
+p<jS (u|x, h)
+!η(1−γ)
+.
+(9)
+The ratio directions differ because the history and current-action tokens have different sources:a reweights
+teacher histories toward student occupancy, whereasb reweights preceding student tokens toward teacher
+compatibility. With η = γ = 1, only the history correction remains, sinceQ already uses tokens generated so
+far in the current student action. Withη= 0, both weights equal one. We write
+αh =ηγ, α t =η(1−γ)(10)
+for the exponents of the history and token weights. They are the effective strengths of the two weights:
+η=α h +α t sets their total, and, forη >0,γ=α h/(αh +α t)splits it between the two segments.
+The projection supplies relative weights for each fixed(x, t, j). In training, we use these factors without
+estimating the per-position normalizersZx,t,j. Section 3.4 defines the resulting finite-pool objective.
+3.3 Computing the Two Weights
+History-level likelihood ratios.For replay recordi= (n, t i)and a student policyπ, define
+Louti (π) =
+ti−1X
+r=1
+mn,rX
+k=1
+log
+π(ATn,r,k |s Tn,r,k)
+πT (ATn,r,k |s Tn,r,k) .(11)
+5
+[PDF page 6]
+For the current student,
+Louti (πS) = log dtiS (hi |x i)dtiT (hi |x i) ,
+because the environment response probabilities cancel under shared dynamics. The observations still condition
+both policies, and the sum covers only the recorded action tokens before turnti. The ideal history ratio
+is defined for the current studentπS; between pool rescoring events, we use its cached estimateLouti (πH )
+computed underπ H.
+Likelihood ratios over preceding action tokens.For a newly generated student action, define
+Lini,j =
+j−1X
+k=1
+log πS(yi,k |s i,k)πT (yi,k |s i,k) .(12)
+This quantity compares the policies on the same student-generated prefix and always uses the current snapshot
+πS that generated it. Importantly, the weight for positionj depends only on tokens beforej. The likelihood
+ratio of yi,j affects subsequent positions, not its own weight. HenceLini,1 = 0, and a new disagreement does
+not directly suppress the supervision assigned to the position where it first occurs.
+Tempering and clipping.The unmodified weights are ai = exp(αhLouti (πH ))and bi,j = exp(−αtLini,j), with αh
+andα t from Equation (10). To control their range, we use
+¯ai = exp
+ 
+clip(αhLouti (πH ),−c a, ca) ,
+¯bi,j = exp clip(−αtLini,j,−c b, cb) , (13)
+where ca, cb > 0and clip(z, l, u) = min{u,max{l, z}}. We retain the unclipped running log-ratio sum and clip
+only when constructing a weight. Signed increments can therefore raise or lower subsequent weights. The
+clipped weights bound the influence of extreme ratios in the finite-pool objective.
+3.4 Replay Sampling and Weighted Distillation
+Adaptive history sampling.We sample replay records with replacement, with probabilities proportional to
+their clipped history weights:
+qa(i) = ¯aiPN
+m=1 ¯am
+= softmaxi(log ¯a).(14)
+The normalization runs over theN records in the pool. When the pool has already been subsampled by
+turn, as in our experiments (Section 4.1),qa reweights the retained records. We writeqa(·; πH )to make its
+dependence on the history-scoring snapshot explicit.
+Figure 1 summarizes how the history sampler and token weights fit into each training update.
+Adaptive token weighting.At a sampled contexts, we minimize the full-vocabulary conditional reverse KL
+ℓθ(s) =D KL
+ 
+πθ(· |s)∥πT (· |s)
+
+=
+X
+v∈V
+πθ(v|s) log πθ(v|s)πT (v|s) . (15)
+As in the on-policy distillation recipe of Lu and Thinking Machines Lab (2025) and ReOPD’s released
+implementation in Slime (Liao et al., 2026; Zhu et al., 2025), we optimize it with the sampled-token estimator.
+For the tokeny∼π S(· |s)that was actually generated, we use the surrogate
+ˆℓθ(s, y) = sg
+
+log πS(y|s)πT (y|s)  πθ(y|s)sg[πS(y|s)] ,(16)
+6
+[PDF page 7]
+Algorithm 1AdaOPD: adaptive history sampling and adaptive token weighting for prefix replay
+Require: Teacher pool DT, fixed teacherπT, student parametersθ; number of OPD iterationsU, batch size
+B, history-sampler refresh intervalK;η, γ, ca, cb.
+1:ExpandD T into replay records{(xi, hi)}Ni=1.
+2:Cache teacher log probabilities on recorded action tokens.
+3:forOPD iterationu= 0, . . . , U−1do
+4:ifumodK= 0then
+5:Freeze the history-scoring snapshotπ H ←π θ.
+6:Score recorded trajectories withπ H.
+7:ComputeL outi (πH )for all records using Eq. (11).
+8:Compute¯aandq a using Eqs. (13) and (14).
+9:end if
+10:Freeze the action-sampling snapshotπ S ←π θ.
+11:DrawBindices from the cachedq a with replacement.
+12:L←0.
+13:foreach sampled indexido
+14:GenerateY∼π S(· |xi, hi); retain sampled-token log probabilities.
+15:Score the sampled tokens ofYwithπ T.
+16:z←0.
+17:forj= 1, . . . ,|Y|do
+18:s←(x i, hi, Y<j).
+19:b←exp(clip(−α tz,−c b, cb)).
+20:L←L+ sg[b] ˆℓθ(s, Yj)/|Y|.
+21:z←z+ logπ S(Yj |s)−logπ T (Yj |s).
+22:end for
+23:end for
+24:Updateθonce using∇ θ[L/B].
+25:end for
+26:returnπ θ.
+whosegradientat πθ = πS isanunbiasedsingle-sampleestimateof ∇θℓθ(s), becauseEy∼πθ [∇θ logπ θ(y|s )] = 0.
+It needs only the teacher’s log probability of the sampled token. For an actionYsampled at recordi, let
+Fθ(i, Y;πS) = 1|Y|
+|Y|X
+j=1
+sg[¯bi,j(Y<j)] ˆℓθ(si,j, yi,j), (17)
+where sg denotes stop-gradient, the argument of¯bi,j makes its dependence on the preceding tokens explicit,
+and πS indicates that ¯bi,j is computed from the current action-sampling snapshot. The empirical objective is
+L(θ;π S, πH ) =E i∼qa(·;πH )
+Y∼π S (·|xi,hi)
+[Fθ(i, Y;πS)].(18)
+Here qa and ¯ai depend on the cached snapshotπH, whereas Y and ¯bi,j depend on the current snapshotπS.
+For a minibatchBofBindependently sampled record–action pairs, its unbiased estimator is
+bL= 1B X(i,Y)∈B Fθ(i, Y;πS).(19)
+Here B is a multiset: repeated history indices are paired with independently sampled actions and counted
+separately. Each action loss is the mean over its own tokens, exactly as in ReOPD, so the only differences
+from ReOPD are the history samplerqa and the detached token multiplier¯bi,j. We do not divide each action
+loss by Pj ¯bi,j, which would remove differences in its total supervision weight.
+7
+[PDF page 8]
+Equivalence to history loss weighting.LetZ a =N −1 Pi ¯ai, with¯ai computed underπ H. Then
+L(θ;π S, πH ) = 1N Za
+NX
+i=1
+¯ai EY∼π S (·|xi,hi)[Fθ(i, Y;πS)]. (20)
+For fixed weights, sampling fromqa is therefore equivalent to applying the normalized history weight to the
+expected action loss under uniform replay. The minibatch loss applies only the token factor because sampling
+already accounts for the history factor.
+Optimization and computation.Each OPD iteration refreshes πS, draws a minibatch, and takes one optimizer
+step. At iterationsu with umodK = 0, it also refreshesπH and qa. The current actions are thus on-policy
+for the pre-update student, while the history-scoring snapshot can lag by up toK− 1updates. Gradients
+flow only throughπθ in the sampled-token surrogate.
+We cache the teacher’s log probabilities on recorded actions. At each refresh, one teacher-forced pass ofπH
+per trajectory supplies the student log probabilities, and cumulative sums give the ratios for all histories in
+that trajectory. The token weights reuse student log probabilities from generation and teacher scores from
+distillation. Algorithm 1 summarizes the procedure.
+4 Experiments
+We evaluate AdaOPD in the same multi-turn agentic setting with ReOPD (Liao et al., 2026). We examine
+whether AdaOPD improves distillation accuracy over OPD and ReOPD and measure the cost of scoring
+the replay pool. Both methods use the released models, replay pool, and evaluation data from ReOPD’s
+mathematical reasoning setting with a Python interpreter (Liao et al., 2026). We train both methods through
+the same pipeline.
+4.1 Experimental Setup
+Models.We distill Qwen3-30B-A3B-Instruct into Qwen3-8B (Yang et al., 2025), the pair with the largest
+models among ReOPD’s settings. Both models first received a supervised cold start on tool-use trajectories,
+and the teacher was then trained with GRPO (Shao et al., 2024). We use the teacher and the student
+cold-start checkpoint released by Liao et al. (2026), so both methods start from identical models.
+Data and evaluation.We use the agentic environment on mathematical reasoning with a Python interpreter.
+Cold-start traces follow ReTool (Feng et al., 2026), and 6.4K DAPO prompts (Yu et al., 2025) are used for
+teacher GRPO and student distillation. We evaluate on AIME24 (MAA Committees, 2024), AIME25 (MAA
+Committees, 2025), AMC23 (Li et al., 2024), Minerva Math (Lewkowycz et al., 2022), OlympiadBench (He
+et al., 2024), and MATH500 (Hendrycks et al., 2021).
+Teacher pool.We reuse ReOPD’s released pool of teacher GRPO rollouts. ReOPD retained each turn-t
+record with probabilityκt−1, where κ = 0.6. The resulting pool containsN = 54,706records, half with empty
+first-turn histories. ReOPD samples the retained records uniformly without replacement. AdaOPD samples
+from qa with replacement, so its reweighting acts on top of the pool’s existing depth bias. The rollouts span
+several GRPO checkpoints, so ratios computed against the final teacher measure policy compatibility with
+the retained histories (Section 3.1). Both methods train using recorded observations and end each rollout
+after generating the current action.
+Baselines.Our main baseline is ReOPD, trained with the same code, data, hardware, and seed as AdaOPD.
+It samples uniformly without replacement and gives all token positions unit weight. We also report three
+reference results from Liao et al. (2026):Base, the pretrained Qwen3-8B before task-specific training,Cold
+Start, the student initialization, andOPD, which generates complete student trajectories through the live
+environment. These scores come from the original runs and evaluation code.
+8
+[PDF page 9]
+Table 1 Distillation on mathematical reasoning with Python.Accuracy (%) on six benchmarks; Avg. is the macro average.
+Base, Cold Start, and OPD are reported by Liao et al. (2026). ReOPD and AdaOPD are trained in our pipeline from
+the same released checkpoints and replay pool and evaluated after 100 updates. Bold marks the best result in each
+column.
+Method AIME24 AIME25 AMC23 Minerva Olympiad MATH500 Avg.
+Teacher: Qwen3-30B-A3B-Instruct
+Student: Qwen3-8B
+Base 21.3 11.3 43.1 37.2 34.4 64.8 35.3
+Cold Start 23.9 19.6 67.8 38.6 49.0 82.0 46.8
+OPD 40.8 29.2 77.845.1 56.989.0 56.5
+ReOPD 40.8 33.883.442.5 55.6 88.1 57.4
+AdaOPD 44.2 36.3 82.2 44.0 56.2 89.2 58.7
+Implementation details.Both runs use the same training configuration: 120 updates, each on a batch of 256
+records with one student action per record; Adam with a constant learning rate of10−6; unit-temperature
+sampling; and at mostJmax = 8,192generated tokens per action within a context of 16,384 tokens. The
+student generates one turn per record and executes no tool call. AdaOPD usesη = 0.005and γ = 0.5, so
+αh = αt = 0.0025, and ca = cb = 3. We chose(η, γ)on the validation prompts in a preliminary 60-update
+sweep with a Qwen3-8B teacher and a Qwen3-4B-Instruct student, and did not tune them for the pair reported
+here. The small exponents reflect the scale of the log ratios, which sum over hundreds to thousands of tokens.
+We compute the history weights once, from the initial student, and do not refresh them (K≥U).
+Checkpoints and statistics.We save a checkpoint every 20 updates and evaluate it on the validation prompts.
+Table 1 reports both methods after 100 updates, the checkpoint at which ReOPD’s validation accuracy peaks.
+4.2 Main Results
+Accuracy.After 100 updates, AdaOPD achieves 58.7% macro accuracy across six benchmarks, a difference of
+1.3 percentage points over ReOPD (Table 1). AdaOPD scores higher on five benchmarks, with the largest
+gains on AIME24 and AIME25. ReOPD scores higher on AMC23. At 100 updates, the share of samples
+that reach the evaluation budget falls from 15.2% with ReOPD to 10.2% with AdaOPD, averaged across
+benchmarks. Truncation is lower for AdaOPD on all six benchmarks. AIME24 and AIME25 show both the
+largest reductions in truncation and the largest gains in accuracy.
+Validation curves.Figure 2b shows that AdaOPD starts behind ReOPD but nearly closes the gap by 60
+updates. AdaOPD then leads at every subsequent checkpoint.
+Replay and token-weight diagnostics.With αh = 0.0025, the initial history sampler has a relative effective
+sample size of1/(N Pi qa(i)2) = 0.82. Clipping sets 4.9% of log weights to the lower bound−ca. First-turn
+records account for 50% of the pool and receive 70% of the sampling probability. Within turns two to four,
+the Spearman correlation betweenLouti and history length in characters ranges from−0.92to −0.91. Among
+second-turn records, the shortest quintile receives 1.7 times its uniform sampling probability, and the longest
+receives 0.15 times its uniform probability. Over all updates, AdaOPD samples about 30.8K distinct records,
+compared with 51.2K for ReOPD. Token weighting shifts supervision earlier within each action: the mean
+weight falls from 0.74 in the first tenth of an action to 0.12 in the last tenth, and the relative effective sample
+size is 0.45 per batch.
+Training cost.Generating and scoring the 256 current actions takes an average of 163s per update for AdaOPD
+and 161s for ReOPD. Full updates, including optimization, take 293s and 299s, respectively (Figure 2a).
+AdaOPD adds two one-time passes over the pool: 1,226s for teacher scoring and 638s for scoring with the
+initial student. The teacher scores can be reused across students. Including the scoring cost, AdaOPD reaches
+60.3% validation accuracy after 80 updates (49.9 GPU-hours), above ReOPD’s peak of 59.8% after 100 updates
+(60.7 GPU-hours; Figure 2c).
+9
+[PDF page 10]
+OPD ReOPD AdaOPD
+0
+200
+400
+600
+800
+Seconds per update
++ 9: one-time
+pool scoring,
+amortized over
+200 updates
+681
+161 163 + 9
+(a) Rollout time
+20 40 60 80 100 120
+Training updates
+52
+54
+56
+58
+60
+62
+Validation accuracy (%)
+T able 1
+(b) Accuracy vs. updates
+ReOPD
+AdaOPD
+0 20 40 60 80
+Cumulative GPU-hours (incl. pool scoring)
+52
+54
+56
+58
+60
+62
+Validation accuracy (%)
+(c) Accuracy vs. compute
+Figure 2 Training cost and validation accuracy(Qwen3-30B-A3B-Instruct teacher, Qwen3-8B student, one node with eight
+GPUs). (a) Mean rollout time per update: generating the current actions and scoring them with the teacher. The
+light segment is AdaOPD’s one-time scoring of the pool by the teacher (1,226s) and by the initial student (638s),
+amortized over updates. The hatched OPD bar is our ReOPD time scaled by the ratio of OPD to ReOPD rollout time
+that Liao et al. (2026) report on math (169s vs. 40s per step, Qwen3-8B teacher, Qwen3-4B-Instruct student, eight
+H100 GPUs). (b) Validation accuracy over the first 120 updates on 1,024 held-out prompts (four samples each); rings
+mark the checkpoint reported in Table 1. Each update is one OPD iteration: a batch of 256 replayed records and one
+optimizer step. (c) Validation accuracy against cumulative GPU-hours: eight GPUs times the wall-clock time of the
+training updates, including AdaOPD’s one-time scoring and excluding checkpointing and evaluation.
+5 Conclusion
+When multi-turn distillation relies on a fixed replay pool, the student must learn from histories recorded under
+another policy while generating its own output for the current turn. This raises two decisions about teacher
+supervision: how often to replay each history, and how much weight to give the teacher’s feedback at each
+token position. AdaOPD makes both decisions through one KL projection over prediction contexts. It uses the
+student-to-teacher likelihood ratio of recorded actions to sample histories and the teacher-to-student likelihood
+ratio of tokens already generated in the current turn to weight the reverse-KL loss. Both adjustments use
+policy scores and require no live environment interaction during student training.
+Impact Statement
+AdaOPD reduces the amount of environment interaction required to distill tool-using language models. Lower
+distillation costs can make smaller agents easier to train and deploy. These agents may inherit teacher errors
+and unsafe tool-use behavior, so wider deployment can increase exposure to those failures. Our experiments
+use public benchmarks and publicly released model checkpoints.
+10
+[PDF page 11]
+References
+Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr Stanczyk, Sabela Ramos, Matthieu Geist, and Olivier Bachem.
+On-policy distillation of language models: Learning from self-generated mistakes. InThe Twelfth International
+Conference on Learning Representations (ICLR), 2024.
+Samy Bengio, Oriol Vinyals, Navdeep Jaitly, and Noam Shazeer. Scheduled sampling for sequence prediction with
+recurrent neural networks. InAdvances in Neural Information Processing Systems, 2015.
+Baian Chen, Chang Shu, Ehsan Shareghi, Nigel Collier, Karthik Narasimhan, and Shunyu Yao. FireAct: Toward
+language agent fine-tuning.arXiv preprint arXiv:2310.05915, 2023.
+Zehui Chen, Kuikun Liu, Qiuchen Wang, Wenwei Zhang, Jiangning Liu, Dahua Lin, Kai Chen, and Feng Zhao. Agent-
+FLAN: Designing data and methods of effective agent tuning for large language models. InFindings of the Association
+for Computational Linguistics: ACL 2024, pages 9354–9366, 2024. doi: 10.18653/v1/2024.findings-acl.557.
+Lasse Espeholt, Hubert Soyer, Remi Munos, Karen Simonyan, Vlad Mnih, Tom Ward, Yotam Doron, Vlad Firoiu,
+Tim Harley, Iain Dunning, Shane Legg, and Koray Kavukcuoglu. IMPALA: Scalable distributed deep-RL with
+importance weighted actor-learner architectures. InProceedings of the 35th International Conference on Machine
+Learning, pages 1407–1416, 2018.
+Jiazhan Feng, Shijue Huang, Xingwei Qu, Ge Zhang, Yujia Qin, Baoquan Zhong, Chengquan Jiang, Jinxin Chi, and
+Wanjun Zhong. ReTool: Reinforcement learning for strategic tool use in LLMs. InThe Fourteenth International
+Conference on Learning Representations (ICLR), 2026.
+Zhibin Gou, Zhihong Shao, Yeyun Gong, Yelong Shen, Yujiu Yang, Minlie Huang, Nan Duan, and Weizhu Chen. ToRA:
+A tool-integrated reasoning agent for mathematical problem solving. InThe Twelfth International Conference on
+Learning Representations (ICLR), 2024.
+Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. MiniLLM: Knowledge distillation of large language models. InThe
+Twelfth International Conference on Learning Representations (ICLR), 2024.
+Chaoqun He, Renjie Luo, Yuzhuo Bai, Shengding Hu, Zhen Thai, Junhao Shen, Jinyi Hu, Xu Han, Yujie Huang,
+Yuxiang Zhang, Jie Liu, Lei Qi, Zhiyuan Liu, and Maosong Sun. OlympiadBench: A challenging benchmark for
+promoting AGI with olympiad-level bilingual multimodal scientific problems. InProceedings of the 62nd Annual
+Meeting of the Association for Computational Linguistics (Volume 1: Long Papers), pages 3828–3850, 2024. doi:
+10.18653/v1/2024.acl-long.211.
+Dan Hendrycks, Collin Burns, Saurav Kadavath, Akul Arora, Steven Basart, Eric Tang, Dawn Song, and Jacob
+Steinhardt. Measuring mathematical problem solving with the MATH dataset. InProceedings of the Neural
+Information Processing Systems Track on Datasets and Benchmarks, volume 1, 2021.
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling the knowledge in a neural network.arXiv preprint
+arXiv:1503.02531, 2015.
+Bowen Jin, Hansi Zeng, Zhenrui Yue, Jinsung Yoon, Sercan O. Arik, Dong Wang, Hamed Zamani, and Jiawei Han.
+Search-R1: Training LLMs to reason and leverage search engines with reinforcement learning. InSecond Conference
+on Language Modeling (COLM), 2025.
+Yoon Kim and Alexander M. Rush. Sequence-level knowledge distillation. InProceedings of the 2016 Conference on
+Empirical Methods in Natural Language Processing (EMNLP), pages 1317–1327, 2016.
+Jongwoo Ko, Sungnyun Kim, Tianyi Chen, and Se-Young Yun. DistiLLM: Towards streamlined distillation for large
+language models. InProceedings of the 41st International Conference on Machine Learning (ICML), volume 235 of
+Proceedings of Machine Learning Research, pages 24872–24895, 2024.
+Jongwoo Ko, Tianyi Chen, Sungnyun Kim, Tianyu Ding, Luming Liang, Ilya Zharkov, and Se-Young Yun. DistiLLM-2:
+A contrastive approach boosts the distillation of LLMs. InProceedings of the 42nd International Conference on
+Machine Learning (ICML), volume 267 ofProceedings of Machine Learning Research, pages 31044–31062, 2025.
+Alex Lamb, Anirudh Goyal, Ying Zhang, Saizheng Zhang, Aaron Courville, and Yoshua Bengio. Professor forcing: A
+new algorithm for training recurrent networks. InAdvances in Neural Information Processing Systems, 2016.
+Sergey Levine, Aviral Kumar, George Tucker, and Justin Fu. Offline reinforcement learning: Tutorial, review, and
+perspectives on open problems.arXiv preprint arXiv:2005.01643, 2020.
+11
+[PDF page 12]
+Aitor Lewkowycz, Anders Andreassen, David Dohan, Ethan Dyer, Henryk Michalewski, Vinay Ramasesh, Ambrose
+Slone, Cem Anil, Imanol Schlag, Theo Gutman-Solo, et al. Solving quantitative reasoning problems with language
+models.Advances in Neural Information Processing Systems, 35:3843–3857, 2022.
+Jia Li, Edward Beeching, Lewis Tunstall, Ben Lipkin, Roman Soletskyi, Shengyi Costa Huang, Kashif Rasul, Longhui
+Yu, Albert Jiang, Ziju Shen, Zihan Qin, Bin Dong, Li Zhou, Yann Fleureau, Guillaume Lample, and Stanislas Polu.
+NuminaMath. https://github.com/project-numina/aimo-progress-prize/blob/main/report/numina_dataset.pdf ,
+2024.
+Baohao Liao, Hanze Dong, Christof Monz, Xinxing Xu, Li Dong, and Furu Wei. Multi-turn on-policy distillation with
+prefix replay, 2026.https://arxiv.org/abs/2607.04763v3.
+Zhenghao Lin, Zhibin Gou, Yeyun Gong, Xiao Liu, Yelong Shen, Ruochen Xu, Chen Lin, Yujiu Yang, Jian Jiao, Nan
+Duan, and Weizhu Chen. Not all tokens are what you need for pretraining. InAdvances in Neural Information
+Processing Systems, 2024.
+Kevin Lu and Thinking Machines Lab. On-policy distillation.Thinking Machines Lab: Connectionism, 2025. doi:
+10.64434/tml.20251026.https://thinkingmachines.ai/blog/on-policy-distillation.
+MAA Committees. AIME Problems and Solutions. https://artofproblemsolving.com/wiki/index.php/AIME_
+Problems_and_Solutions, 2024.
+MAA Committees. AIME Problems and Solutions. https://artofproblemsolving.com/wiki/index.php/AIME_
+Problems_and_Solutions, 2025.
+Rémi Munos, Tom Stepleton, Anna Harutyunyan, and Marc G. Bellemare. Safe and efficient off-policy reinforcement
+learning. InAdvances in Neural Information Processing Systems, 2016.
+Reiichiro Nakano, Jacob Hilton, Suchir Balaji, Jeff Wu, Long Ouyang, Christina Kim, Christopher Hesse, Shantanu
+Jain, Vineet Kosaraju, William Saunders, et al. WebGPT: Browser-assisted question-answering with human feedback.
+arXiv preprint arXiv:2112.09332, 2021.
+Doina Precup, Richard S. Sutton, and Satinder Singh. Eligibility traces for off-policy policy evaluation. InProceedings
+of the Seventeenth International Conference on Machine Learning, pages 759–766, 2000.
+Marc’Aurelio Ranzato, Sumit Chopra, Michael Auli, and Wojciech Zaremba. Sequence level training with recurrent
+neural networks. InThe Fourth International Conference on Learning Representations (ICLR), 2016.
+Stéphane Ross, Geoffrey J. Gordon, and J. Andrew Bagnell. A reduction of imitation learning and structured prediction
+to no-regret online learning. InProceedings of the Fourteenth International Conference on Artificial Intelligence and
+Statistics (AISTATS), pages 627–635, 2011.
+Tom Schaul, John Quan, Ioannis Antonoglou, and David Silver. Prioritized experience replay. InInternational
+Conference on Learning Representations, 2016.
+Timo Schick, Jane Dwivedi-Yu, Roberto Dessì, Roberta Raileanu, Maria Lomeli, Eric Hambro, Luke Zettlemoyer,
+Nicola Cancedda, and Thomas Scialom. Toolformer: Language models can teach themselves to use tools. InAdvances
+in Neural Information Processing Systems (NeurIPS), 2023.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K.
+Li, Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits of mathematical reasoning in open language models.
+arXiv preprint arXiv:2402.03300, 2024.
+Hidetoshi Shimodaira. Improving predictive inference under covariate shift by weighting the log-likelihood function.
+Journal of Statistical Planning and Inference, 90(2):227–244, 2000.
+Masashi Sugiyama, Matthias Krauledat, and Klaus-Robert Müller. Covariate shift adaptation by importance weighted
+cross validation.Journal of Machine Learning Research, 8:985–1005, 2007.
+Shenzhi Wang, Le Yu, Chang Gao, Chujie Zheng, Shixuan Liu, Rui Lu, Kai Dang, Xiong-Hui Chen, Jianxin Yang,
+Zhenru Zhang, et al. Beyond the 80/20 rule: High-entropy minority tokens drive effective reinforcement learning for
+LLM reasoning. InAdvances in Neural Information Processing Systems, 2025.
+Yan Xie, Sijie Zhu, Tiansheng Wen, Bo Chen, and Yifei Wang. On the position bias of on-policy distillation, 2026.
+https://arxiv.org/abs/2606.22600v3.
+12
+[PDF page 13]
+Wenda Xu, Rujun Han, Zifeng Wang, Long T. Le, Dhruv Madeka, Lei Li, William Yang Wang, Rishabh Agarwal,
+Chen-Yu Lee, and Tomas Pfister. Speculative knowledge distillation: Bridging the teacher-student gap through
+interleaved sampling. InThe Thirteenth International Conference on Learning Representations (ICLR), 2025.
+Yuanda Xu, Hejian Sang, Zhengze Zhou, Ran He, Zhipeng Wang, and Alborz Geramifard. TIP: Token importance in
+on-policy distillation, 2026.https://arxiv.org/abs/2604.14084v4.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao, Chengen Huang,
+Chenxu Lv, et al. Qwen3 technical report.arXiv preprint arXiv:2505.09388, 2025.
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao. ReAct: Synergizing
+reasoning and acting in language models. InThe Eleventh International Conference on Learning Representations
+(ICLR), 2023.
+Qiying Yu, Zheng Zhang, Ruofei Zhu, Yufeng Yuan, Xiaochen Zuo, Yu Yue, Weinan Dai, Tiantian Fan, Gaohong
+Liu, Juncai Liu, et al. DAPO: An open-source LLM reinforcement learning system at scale. InAdvances in Neural
+Information Processing Systems, 2025.
+Zilin Zhu, Chengxing Xie, Xin Lv, and slime Contributors. slime: An LLM post-training framework for RL scaling.
+https://github.com/THUDM/slime, 2025. GitHub repository. Corresponding author: Xin Lv.
+13

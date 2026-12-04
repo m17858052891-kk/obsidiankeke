@@ -1,0 +1,880 @@
+[PDF page 1]
+MaRI: Accelerating Ranking Model Inference via
+Structural Re-parameterization in Large Scale
+Recommendation System
+Yusheng Huang*, Pengbo Xu, Shen Wang, Changxin Lao, Jiangxia Cao *,
+Shuang Wen, Shuang Yang, Zhaojie Liu
+Kuaishou Technology, Beijing, China
+{huangyusheng, xupengbo03, wangshen, laochangxin, caojiangxia,
+wenshuang, yangshuang08, zhaotianxing}@kuaishou.com
+Abstract—Ranking models, i.e., coarse-ranking and fine-ranking
+models, serve as core components in large-scale recommendation
+systems, responsible for scoring massive item candidates based on
+user preferences. To meet the stringent latency requirements of
+online serving, structural lightweighting or knowledge distillation
+techniques are commonly employed for ranking model accelera-
+tion. However, these approaches typically lead to a non-negligible
+drop in accuracy. Notably, the angle of lossless acceleration
+by optimizing feature fusion matrix multiplication, particularly
+through structural reparameterization, remains underexplored. In
+this paper, we propose MaRI, a novel Matrix Re-parameterized
+Inference framework, which serves as a complementary approach
+to existing techniques while accelerating ranking model inference
+without any accuracy loss. MaRI is motivated by the observation
+that user-side computation is redundant in feature fusion matrix
+multiplication, and we therefore adopt the philosophy of structural
+reparameterization to alleviate such redundancy. Furthermore,
+we propose a graph coloring algorithm (GCA) to automate the
+implementation of MaRI. In an offline MatMul benchmark,
+fragmented MaRI incurs 46.1% to 658.9% higher latency than
+MaRI with a neat input layout, depending on chunk size. Online
+A/B test conducted on a real-world large-scale recommendation
+system demonstrates that MaRI achieves a speedup of up to 1.3 ×
+with no loss in accuracy and a 5.9% coarse-ranking resource
+reduction. As this is industrial work built on proprietary company
+code and real-world data, the source code is still undergoing
+internal compliance review; however, the equations, pseudocode,
+and figures provided in this paper are sufficient for reproducing
+our method.
+I. INTRODUCTION
+Short video platforms have witnessed rapid growth in recent
+years. To improve user experience, sophisticated recommen-
+dation systems (RS) have been built to capture users’ long-
+and short- term interests, processing an enormous number of
+requests efficiently.
+Modern industrial RS follow a multi-stage recommendation
+pipeline:1 (1) Retrieval, which quickly matches user interests
+with relevant items from a large candidate pool. (2) Coarse-
+ranking, which efficiently scores thousands of candidates under
+*Corresponding authors: Yusheng Huang and Jiangxia Cao.
+1Recent advances in generative RS [1]–[4] may adopt an end-to-end pipeline,
+which however falls outside the scope of this work.
+tight latency constraints using a lightweight deep neural network
+(DNN) (3) Fine-ranking, which makes precise predictions for
+a small subset of items using a complex DNN model.
+Figure 2 shows the key inference stages related to ranking
+models triggered by a user request: feature collection, embed-
+ding fetching, and model inference (the most latency consuming
+stage). Hence, balancing ranking model’s inference efficiency
+and prediction accuracy is a critical topic in industrial RS.
+Existing acceleration solutions mainly fall into three categories:
+lightweight model design, knowledge distillation, and model–
+engine co-optimization. 2
+Besides the aforementioned related methods in Appendix A,
+we identify a promising while not well-explored optimization
+direction: the acceleration of matrix multiplication (MatMul)
+for feature fusion in ranking models. For modeling high-order
+feature interactions, user, item&cross features are concatenated
+and fed into DNNs and their variants, where MatMul serves
+as the primary means of feature fusion. As fine-grained
+features continue to proliferate in industrial recommendation
+scenarios, the dimension of the concatenated feature vectors
+surges, rendering MatMul the dominant contributor to inference
+latency.
+Current MatMul acceleration solutions are mostly focused
+on hardware and system-level optimizations [5]–[7], such
+as kernel optimization&fusion, precision quantization and
+memory access optimization. These methods rely on specific
+hardware architectures or engineering implementations to
+improve MatMul efficiency, yet do not explicitly target the
+structural design of MatMul used for feature fusion in ranking
+models.
+In this paper, we present amodel-design-levelMatMul
+acceleration method built upon the philosophy ofstructural
+re-parameterization[8], [9]. Our approach keeps the model
+training pipeline unchanged, and re-parameterizes the feature
+fusion MatMul operations by decoupling user, item and cross
+feature computations during ranking model inference. Such
+reformulation ismathematically equivalent, thus achieving
+2Detailed related works are presented in Appendix A.
+arXiv:2602.23105v2  [cs.IR]  2 Dec 2026
+[PDF page 2]
+FC1
+FC2
+Expert1…
+MMOE
+Tower1
+Target Attention
+Value
+Key
+Query
+Query Info
+User Seq
+ Main Inputs
+Task-Spec U Emb
+Run Graph
+MLP
+FC1
+FC2
+ExpertN
+FC1
+FC2
+FC3
+…
+FC1
+FC2
+FC3
+TowerK
+Tile
+ Tile
+Tile
+Model
+Scores
+Run Graph
+Identical
+<UID1, Item 1>
+Batched Training Data𝐵!"#$%
+𝐷& 𝐷’ 𝐷(
+…
+<UID2, Item 1>
+<UID1, Item 5>
+<UID3, Item 2>
+<UID9, Item 7>
+(a)Training
+Batched Inference Data𝐵(%)*"
+𝐷& 𝐷’ 𝐷(
+…
+<UID1, Item 1>
+<UID1, Item 2>
+<UID1, Item 3>
+<UID1, Item 4>
+<UID1, Item 9>
+Copy during 
+batching
+(b)VanillaInference(VanI)
+Batched 
+Inference Data𝐵(%)*"
+𝐷& 𝐷’ 𝐷(1
+…
+<UID1, Item 1>
+<UID1, Item 2>
+<UID1, Item 3>
+<UID1, Item 4>
+<UID1, Item 9>
+(c)User-Side One-Shot Inference(UOI) (d)Matrix Re-parameterized Inference(MaRI)
+Tile
+User-Only Struc
+Re-parameterizedStruc
+Item-Related Struc
+tf.tile()
+Activation function
+tf.concat()
+Notes:
+FC1
+FC2
+Expert1…
+MMOE
+Tower1
+Target Attention
+Value
+Key
+Query
+Query Info
+User Seq
+ Main Inputs
+Task-Spec U Emb
+Run Graph
+MLP
+FC1
+FC2
+ExpertN
+FC1
+FC2
+FC3
+…
+FC1
+FC2
+FC3
+TowerK
+FC1-MR
+FC2
+Expert1…
+MMOE
+Tower1
+Target Attention
+Value
+Key Query-MR
+Query Info
+User Seq
+ Main Inputs
+Task-Spec U Emb
+Run Graph
+MLP
+FC1-MR
+FC2
+ExpertN
+FC1-MR
+FC2
+FC3
+…
+FC1-MR
+FC2
+FC3
+TowerK
+Batched 
+Inference Data𝐵(%)*"
+𝐷& 𝐷’ 𝐷(1
+…
+<UID1, Item 1>
+<UID1, Item 2>
+<UID1, Item 3>
+<UID1, Item 4>
+<UID1, Item 9>
+Fig. 1. The proposed Matrix Re-parameterized Inference (MaRI) vs. Baseline Paradigms (Vanilla, User-Side One-Shot).
+<Uid>User Features
+<Item ids>
+Item Features
+<Uid, Item id>Cross Features
+<Feature Signs>Feature Embedding
+User
+Candidate Items
+Request
+User
+Feature
+Center
+Item 
+Feature
+Center
+Trigger Item Retrieval
+User
+Historical
+Interactions
+Parameter 
+Server
+Feature 
+Collecting
+Embedding 
+Fetching
+ Model Inference
+ Scores
+Stage
+-Retrieval
+Stage-CoarseRanking Stage-FineRankingor
+Fig. 2. Inference Workflow of Our Online Large-Scale Recommendation
+System.
+higher inference efficiency while maintaining lossless accuracy.
+Being hardware-agnostic, our method offers a novel comple-
+mentary angle for research on efficient inference in RS.
+Positioning.:MaRI is orthogonal to andstacks on top of
+three widely used inference-acceleration paradigms, rather than
+competing with them. (i)Framework auto-broadcasting(in
+TensorFlow/PyTorch) avoids materializing the tiled user tensor
+but still executes the user-side MatMul B times, because the
+backend has no semantic notion that a slice of the input is
+invariant across the batch. (ii)Engine-level operator fusion(e.g.,
+XLA, TensorRT) fuses adjacent kernels along the computation
+graph but cannot split a single feature-fusion MatMul into
+semantically decomposed parts, since doing so requires model-
+level information about user/item/cross feature boundaries
+that only MaRI exploits. (iii)User-side caching and pre-
+computationtarget cross-request reuse and are complementary
+rather than substitutable — MaRI attacks the intra-request
+B-fold redundancy that caching cannot see. In our online
+deployment, the UOI baseline already has all three paradigms
+enabled; the reported MaRI speedup is stacked on top of them.
+Our contributions are summarized as follows:
+• We proposeMaRI( Matrix Re-parameterized Inference), a
+model-design-level inference acceleration scheme for ranking
+models.
+• We further designGCA( Graph Coloring Algorithm), which
+automatically locates eligible MatMul operators for MaRI
+from model’s computation graph, replacing manual search,
+thus enhancing the applicability of the overall framework.
+• We show that feature and parameter reorganization matters
+for inference efficiency. Even at the largest chunk size tested,
+fragmented MaRI takes 46.1% longer than MaRI with a neat
+layout.
+• Extensive offline experiments and online deployment validate
+the effectiveness of the MaRI framework. In online A/B test,
+it maintains lossless core A/B metrics, yields up to1.3 ×
+inference speedup on the coarse-ranking model, reduces stage
+latency by2.2%, and cuts inference resource consumption
+of the coarse-ranking model by5.9%.
+II. METHODOLOGY
+A. Preliminaries
+Ranking model.:In RS, the core function of a ranking
+model is to score an incoming user against a set of candidate
+items. These scores typically represent the predicted prob-
+abilities of user’s implicit feedback, such as click-through
+rate, long-view rate, etc. Generally, industrial recommendation
+models are well-designed DNNs, equipped with sophisticated
+components, including sequence modeling modules (e.g., DIN
+[10], DIEN [11] or TWIN [12]) to capture user historical
+preferences, multi-task learning modules (e.g., MMOE [13] or
+PLE [14]) to handle multiple recommendation objectives, and
+feature crossing modules (e.g., DeepFM [15], CAN [16], Pepnet
+[17] or Rankmixer [18]) to extract user-item co-action patterns.
+(Fig. 1 presents a simplified ranking model.) It takes as input
+a rich feature set and outputs the predicted scores for each
+given user-item pair. The input features usually encompass user-
+side features (e.g., user ID, historical interaction sequences)
+represented by Xuser ∈R 1×Du where 1 denotes per single
+user and Du is the embedding dimension, item-side features
+(e.g., item ID, item attributes) represented by Xitem ∈R B×Di
+where B denotes the size of candidate items and Di is the
+[PDF page 3]
+embedding dimension, and user-item interaction features (e.g.,
+the interacting frequency between user and item) represented by
+Xcross ∈R B×Dc. During ranking model training (cf. Fig. 1(a)),
+interaction logs across different users are grouped to form the
+training dataset. For inference, Fig. 1(b) and Fig. 1(c) depicts
+two commonly used inference methods: vanilla inference (VanI)
+and user-side one-shot inference (UOI).
+Vanilla Inference (VanI).:In industrial deployment, each
+inference batch typically contains only one user request due
+to massive candidate items, and over-sized item pools are
+further split into mini-batches. In VanI (cf. Fig. 1(b)), item
+and cross features of the target user’s candidates are batched
+together, while user features are replicated and broadcast to
+match the batch dimension B to form valid input. This design
+ensures the inference computation graph behaves identically
+to that in training, but suffers from critical user-side redundant
+computation. For instance, the user interaction sequence Xu s ∈
+R1×Lu s×Du s is replicated B times as X T iledu s , causing the
+key and value projections to be redundantly computed B times
+during cross-attention:
+E⟨i q,uT ileds ⟩ =Cro Att
+ 
+q=Xi qWQ,
+k=X T iledu s WK,
+v=X T iledu s WV , (1)
+where E⟨i q,uT ileds ⟩ denotes the cross-attention output betweencandidate items and the replicated user sequence. WK, WV ∈
+RDu s and WQ ∈R Di q are the projection matrices for key,
+value, and query, respectively.
+User-Side One-Shot Inference (UOI).: 3 To address the
+key limitation of VanI, UOI computes the user-only module
+once without redundant batch-wise calculation by avoiding user
+feature replication during batching. 4 User tensor replication is
+deferred to just before concatenation with item/cross features
+(cf.“Tile” in Fig. 1(c)).
+B. Matrix Re-parameterization for Ranking Models
+While UOI effectively eliminates part of the user-side
+redundant computation in VanI, redundant computation still
+arises in MLP and other matrix-multiplication layers, after user
+features are tiled, concatenated with item/cross features, and
+fed into these layers. In our proposed MaRI, we aim to further
+resolve this issue.
+Preliminary: Consider a MatMul operation, where A=
+[A1, . . . ,AI ]∈R n×k with Ai ∈R n×ki being the i-
+th block of the column-partitioned matrix A, and where
+B= [B 1, . . . ,BI ]T ∈R k×m with BTi ∈R ki×m denoting
+thei-th block of the row-partitioned matrixB. We have
+AB=
+IX
+i=1
+Ai ·B Ti .(2)
+For the MatMul layer in ranking models, let W∈R D×d
+denote the weight matrix, where D=D user +D item +D cross
+3Also referred to as “User Compressed Inference” in our industrial system;
+this is a mature, widely deployed industrial paradigm.
+4Detailed FLOPs analysis is in Appendix B-A.
+is the concatenated feature dimension, and d is the output
+dimension. We could partition W into three row blocks
+corresponding to user, item, and cross features respectively:
+W=
+
+WTuser,W Titem,W TcrossT ,(3)
+withW user ∈R Duser×d,W item ∈R Ditem×d,W cross ∈R Dcross×d.
+Let the tiled user feature, item feature, and cross feature be
+concatenated as:
+XU Tiled =  XTileduser ,X item,X cross  ∈R B×D ,(4)
+then MatMul in the ranking model is defined as
+MatMul(XU Tiled,W) :=X U TiledW.(5)
+By the block matrix multiplication rule in (2), the forward
+MatMul can be decomposed into a sum of three separate
+terms5:
+XU TiledW=X Tileduser Wuser +X itemWitem +X crossWcross.(6)
+It can be observed that XTileduser Wuser isrepeatedly computed
+across the batch dimension, leading to substantial redundant
+computation.
+To address this issue in MaRI, we propose the structural re-
+parameterized MatMulMaRI, by further deferring the replication
+of Xuser and re-parameterizing the MatMul operation (i.e. Eq. 5)
+into:
+MatMulMaRI(X,W) :=Tile(X userWuser, B)
++X itemWitem +X crossWcross, (7)
+where Tile(·, B)represents tiling the tensor along the batch
+dimension. The re-parameterization in Eq. 7 reduces FLOPs
+by ≈D u/(Du +D i +D c) (for B≫1 ) via removing
+redundant user-side computation. 6 Another benefit is that item-
+side computation is decoupled and could be further offloaded
+to a near-line computation runner.
+C. Graph Coloring Algorithm for Eligible Node Detection
+In industrial ranking model with intricate structures, man-
+ually identifying MatMul nodes eligible for structural re-
+parameterization (MaRI) is labor-intensive and error-prone.
+To address this challenge, we propose the Graph Coloring
+Algorithm (GCA, cf. Algorithm 1) for automated detection of
+MaRI-optimizable MatMul nodes.
+• GCA first initializes each node’s color by its input feature
+types (user-side as Yellow, item/cross-side as Blue).
+• Then, DFS instead of BFS is applied for proper color
+propagation. Traversal pruning is required to avoid repeated
+traversals and is not demonstrated in the pseudocode.
+• After that, GCA detects “Concat” nodes with mixed Yel-
+low&Blue inputs, and finally locates all MatMul nodes reach-
+able from these “Concat” nodes through non-computational
+paths as the potential targets for MaRI optimization.
+5Xuser is tiled to XTileduser during data batching in VanI and just prior to
+user-item/cross feature concatenation in UOI.
+6Full FLOPs analysis is in Appendix B-B.
+[PDF page 4]
+Algorithm 1Graph Coloring Algorithm for the Detection of
+MaRI-Optimizable MatMul Nodes
+Input:Graph G of feature and operation nodes, and feature sets Fuser, Fitem,
+Fcross.
+Output:Set M of eligible MatMul nodes.
+1: Assign user inputs Yellow, item and cross inputs Blue, and all other nodes
+Uncolored.
+2: Push all colored inputs onto stackS; setM ←∅.
+3:whileSis nonemptydo
+4:u←pop(S)
+5:for alldownstream neighborsvofudo
+6: if color(u)>color(v) in the order Uncolored < Yellow < Blue
+then
+7:color(v)←color(u); pushvontoS.
+8:end if
+9:end for
+10:end while
+11:for allConcat nodes with both Yellow and Blue inputsdo
+12: Add to M each downstream MatMul reachable through only non-
+computational intermediate nodes.
+13:end for
+14:returnM
+D. A Bitter Lesson: Feature and Parameter Reorganization
+In industrial practice, online ranking models have evolved
+over years of iterative development. The input feature layout is
+often less neatly-structured than Eq. 4, with features interleaved
+arbitrarily across user, cross, and item domains, e.g.,
+X=
+
+Xuserf1 ,X crossf1 ,X itemf1 ,
+Xuserf2 ,X itemf2 ,X crossf2 , . . .
+
+∈R B×D .
+In such cases, directly applying MatMulMaRI creates nu-
+merous small, fragmented MatMuls, leading to severely sub-
+optimal inference efficiency. In our initial online experiments,
+fragmented MatMul MaRI was slower than the UOI baseline.
+Thus, to resolve this issue, it is necessary to reorganize the
+input feature layout and remap the corresponding learnable
+parameters into a clean, unified structure as in Eq. 4, so that
+MatMulMaRI only generates three large MatMuls. Detailed
+experimental validation of this reorganization is provided in
+Sec. III-A to validate the necessity of feature&parameter re-
+organization. In the production environment, we built a fully
+automatic tool that handles the reorganization process with
+zero human intervention; since deployment, all model releases
+have passed through this automatic reorganization withzero
+failure.
+E. Overall Architecture of MaRI
+The overall workflow of MaRI comprises three key steps:
+1) Automatic Node Detection.Apply the Graph Coloring
+Algorithm (GCA) proposed in Sec. II-C to automatically
+detect MaRI-optimizable MatMul nodes.
+2) Feature and Parameter Re-organization.Reorganize input
+features and remap corresponding learnable parameters into
+a neat, structured format (cf. Eq. 4 and Sec. II-D).
+3) MaRI Optimization.Replace the detected optimizable
+MatMul nodes with the proposed MatMulMaRI (cf. Sec. II-B)
+for inference acceleration.
+Fig. 1(d) illustrates an example of MaRI’s application in
+a simplified ranking model. A key distinction between MaRI
+100 500 1k 2k 5k 8k 10k
+0.0
+1.5
+3.0
+(a) Batch size
+500 1k 2k 5k 8k 10k
+0
+5
+10
+(b) User width
+500 1k 2k 5k 8k 10k
+0
+4
+8
+(c) Item/cross width
+128 512 1024 2048
+0
+2
+4
+(d) Hidden width
+FLOPs speedup Time speedup (±SD)
+Fig. 3. Offline simulation results: Performance comparison (latency/FLOPs)
+between MatMulMaRI and vanilla MatMul under varying B, Duser, Ditem/cross,
+andD hidden.
+and UOI lies in the handling of user-side features during
+MatMul involving user-item/cross interactions. In UOI, user-
+side features must be tiled to the B dimension prior to such
+MatMul. This is observed in multiple components, including
+the first fully-connected (FC) layer of each expert in the
+MMOE structure, the first FC layer of the task tower, and the
+query component of cross-attention. In contrast, MaRI replaces
+all these MatMul with MatMulMaRI, thereby significantly
+improving inference efficiency.
+Notably, initially only the first FC layer of each MMoE expert
+was manually identified as optimizable in our project, while our
+GCA algorithm uncovered the other two. This highlights the
+effectiveness and automation of our GCA algorithm in mining
+potential optimizable nodes.
+Quantitatively, on our production coarse-ranking model
+GCA locates MaRI-eligible MatMul nodes spanning all three
+structural roles mentioned above: MMoE-expert first-FCs, task-
+tower first-FCs, and cross-attention query projections whose
+inputs mix user and item/cross features. Under a typical
+candidate batch, these nodes account for approximately70%
+of the total inference-time MatMul FLOPs of the ranking
+model, and replacing them with MatMulMaRI removes user-
+side redundant computation equivalent to ∼44%of the total
+inference FLOPs (as B≫1 ). This confirms that MaRI’s
+optimization scope is far from being confined to a single layer:
+it covers a substantial fraction of the compute-intensive part
+of a modern industrial ranking model.
+III. EXPERIMENTS
+A. Offline Simulation
+MatMulMaRI is evaluated against the vanilla MatMul under
+identical hardware configurations across four experiments with
+distinct parameter settings. 7 We sample a subset real-world
+data and report the mean ± standard deviation (std) over 3
+independent trials.
+7Specifically, B∈ {100,500,1000,2000,5000,8000,10000} ,
+Duser, Ditem/cross ∈ {500,1000,2000,5000,8000,10000} , and
+Dhidden ∈ {128,512,1024,2048}.
+[PDF page 5]
+TABLE I
+COMPREHENSIVEOFFLINESIMULATIONRESULTS: FLOPS ANDRUNTIME
+SPEEDUPUNDERDIFFERENTPARAMETERCONFIGURATIONS.
+VaryingB
+Du=2000,D v=1000
+d=512
+VaryingD u
+B=2000,D v=1000
+d=512
+Value FLOPs Time±SD Value FLOPs Time±SD
+100 2.94 1.53±0.013 500 1.50 1.38±0.004
+500 2.99 2.26±0.008 1000 2.00 1.67±0.004
+1000 2.99 2.43±0.008 2000 3.00 2.45±0.008
+2000 3.00 2.46±0.006 5000 5.99 4.44±0.005
+5000 3.002.64±0.0028000 8.96 6.43±0.006
+8000 3.00 2.46±0.003 10000 10.957.67±0.009
+10000 3.00 2.46±0.002
+VaryingD v
+B=2000,D u=4000
+d=512
+Varyingd
+B=2000,D u=4000
+Dv=1000
+Value FLOPs Time±SD Value FLOPs Time±SD
+500 8.965.78±0.023128 4.99 3.65±0.004
+1000 4.99 3.88±0.011 512 4.99 3.87±0.005
+2000 3.00 2.52±0.010 1024 4.99 3.44±0.008
+5000 1.80 1.62±0.000 2048 4.994.13±0.003
+8000 1.50 1.40±0.001
+10000 1.40 1.32±0.000
+Dv denotes the item/cross width anddthe hidden width. Time speedup is
+calculated asT Ori/TMaRI;±std is the standard deviation of the speedup
+across 3 independent trials.
+50 100 200 400 800
+Chunk size
+0
+1
+2
+3
+(a) Latency (ms/iter.)
+50 100 200 400 800
+Chunk size
+0
+300
+600
+(b) Latency change (%)
+Vanilla Neat Frag. vs. vanilla vs. neat
+Fig. 4. Effect of chunk size on MatMul latency. Panel (a) shows latency per
+iteration and panel (b) shows the percentage change for fragmented MaRI
+relative to each baseline. Error bars show one standard deviation across three
+trials.
+Offline simulations presented in Figure 3 and Table I validate
+the effectiveness of MaRI: (1) For B≥500 , runtime speedup
+remains around 2.4× indicating MaRI’s stability for large-scale
+candidate item batches. (2) FLOPs and runtime speedup grow
+linearly with Duser peaking at 10.95× and 7.67×, while they
+decrease as Ditem/cross increases, which aligns with MaRI’s
+core design of optimizing redundant user-side computation. (3)
+Across the four hidden widths tested, the theoretical FLOPs
+speedup remains 4.99×, while the measured runtime speedup
+ranges from3.44×to4.13×with no monotonic trend.
+We split the user and item/cross features into chunks to
+simulate fragmented inputs, with B= 2000 , Duser = 4000,
+Ditem/cross = 1000, and Dhidden = 256. All three implemen-
+tations use the same device-resident inputs and weights. We
+time 50 iterations per call and take the median of 100 calls
+after warmup. Figure 4 and Table II show that neat MaRI
+has the lowest latency at every chunk size tested (about 0.39
+TABLE II
+LATENCY CHANGE OF FRAGMENTEDMARIRELATIVE TO VANILLA
+MATMUL AND NEATMARI.
+Chunk size vs. vanillaMatMul (%) vs. neatMaRI (%)
+50110.3 658.9
+10021.0 336.3
+200−26.7 164.4
+400−51.2 76.0
+800−59.5 46.1
+Values are three-trial means of100(T frag/Tbaseline −1). Negative values
+indicate lower latency.
+ms per iteration). At chunk size 50, fragmented MaRI takes
+2.983 ms per iteration, 110.3% longer than vanilla MatMul
+and 658.9% longer than neat MaRI. Chunk size 200 is the
+first tested setting at which fragmented MaRI is faster than
+vanilla MatMul. At chunk size 800, its latency falls to 0.571 ms,
+59.5% below vanilla MatMul but still 46.1% above neat MaRI.
+Larger chunks therefore reduce the cost of fragmentation, while
+reorganizing features and their corresponding weights yields
+the lowest latency.
+B. Online Deployment
+We deployed our proposed MaRI method into the live-
+streaming recommendation systems of Kuaishou platform (main
+app and its Lite version) and carried out an online A/B test from
+2025-06-21 to 2025-06-24. Each group was allocated 5% of the
+total users, where the experimental group (Exp) adopted our
+MaRI-optimized model, and the control group (Ctrl) employed
+the standard UOI method. Both models are served on thesame
+production-grade inference enginein which XLA-style graph
+compilation, TensorRT-style operator fusion, and customized
+kernel-level acceleration are already enabled for the UOI
+baseline; therefore, the reported MaRI speedup isorthogonal
+to and stacks on top ofthese engine-level optimizations rather
+than competing with them. Conclusions are listed as follows:
+• The training AUC of the MaRI-optimized model differs
+from the UOI baseline by less than0.1%across all tasks,
+confirming that MaRI introduces no measurable prediction
+difference.
+• Online business metrics presentedno statistically significant
+differencesbetween the two groups showing that the MaRI-
+optimized model maintains the same level of business
+performance as the baseline.
+• As presented in Table III, MaRI sped up model inference by
+1.32×(Avg)and1.26×(P99), achieving a latency reduction
+of2.24%and2.27%in the coarse-ranking stage, and
+0.42%and0.54%for the entire recommendation pipeline,
+respectively.
+• Furthermore, the full deployment of MaRI on 2025-07-04
+achieved a5.9%hardware resource reduction for the coarse-
+ranking inference stage.
+IV. CONCLUSIONS
+In this paper, we propose MaRI, a MatMul acceleration
+framework for ranking models in RS via structural reparame-
+terization. MaRI eliminates user-side redundant computations
+[PDF page 6]
+TABLE III
+RELATIVELATENCYDIFFERENCES INONLINERECOMMENDATION
+PIPELINE(EXP VS. CTRL).
+Stage Relative LatencyChange (%)↓ Relative RunGraphTime Speedup↑
+Main App Lite App Avg P99
+Coarse-ranking -2.24 -2.27 1.32×1.26×
+Overall -0.42 -0.54 – –
+in user-item&cross interaction MatMuls, and leverages a graph
+coloring algorithm (GCA) to automatically locate optimizable
+nodes. Increasing chunk size reduced the latency of fragmented
+MaRI, and grouping features by domain gave the lowest latency
+at all five settings. Extensive offline and online experiments
+validate its superior effectiveness and efficiency.
+APPENDIXA
+RELATEDWORKS
+Existing acceleration solutions for ranking models can be
+broadly categorized into three lines of research: knowledge
+distillation, lightweight model design, and model–engine co-
+optimization.
+Knowledge distillation.Knowledge distillation serves as a
+widely-used paradigm in RS, which transfers knowledge from
+large, cumbersome teacher models (e.g., LLMs or fine-ranking
+models) to smaller and more efficient student models (e.g., on-
+device models, pre-ranking or coarse-ranking models). For
+instance, Xia et al. [19] employ knowledge distillation to
+compress large-scale RS models into compact variants for
+efficient on-device deployment; Du et al. [20] distill world
+knowledge from LLMs into lightweight RS models; and Li et
+al. [21] enable cross-domain recommendation via cross-domain
+knowledge transfer. However, these methods primarily focus
+on knowledge transferring from teacher to student model rather
+than directly optimizing the computation of existing models.
+Lightweight model design.The core philosophy of this line
+of research is to enhance the intrinsic computational efficiency
+of models at the architectural design stage. For example,
+the Q-Former architecture [22] has been widely adopted in
+extreme long user sequence modeling for efficient historical
+information extraction [23], [24]; the sparse MoE structure
+is applied to high-order feature interaction [18], improving
+model capacity while maintaining affordable inference overhead
+via sparse routing; memory networks are introduced for user
+interest modeling [25], replacing online inference with efficient
+memory lookup. Nevertheless, the above methods rarely focus
+on accelerating MatMul operations in the deployed ranking
+models, which serves as the key motivation for this work.
+Model–engine co-optimization.Caching represents a widely
+adopted strategy for optimizing inference efficiency in RS.
+For instance, recent advances in generative RS models [1],
+[2], [4], [26] and long user-sequence RS models [23] employ
+KV-Cache to store the key-value states of tokenized user-
+side features, avoiding redundant recomputation in consecutive
+inference steps. Offline and nearline caching constitutes another
+industrial mainstream practice: through full pre-computation
+and frequent incremental updates, user and item representations
+generated from computationally expensive models (e.g., LLMs)
+can be served at reasonable overhead [24], [27]. In addition,
+vector hashing and quantization are widely adopted to enable
+efficient embedding indexing and similarity retrieval [28], [29].
+Techniques such as parameter quantization, model pruning,
+and kernel fusion are also highly effective and integrated into
+industrial-grade inference engines.
+APPENDIXB
+COMPUTATIONALCOMPLEXITYANALYSIS
+A. Analysis for UOI
+In this section, we present a brief FLOPs analysis of cross-
+attention under single-head attention. The number of query
+vectors per candidate item is set to 1 for simplicity (i.e., query
+count I= 1 ). Let B denote the batch size (number of candidate
+items), L the user historical sequence length, and d the hidden
+embedding dimension.
+In VanI, the user sequence is replicated B times across the
+batch dimension, so the key/value projections are redundantly
+executed B times. The dominant computational cost of cross-
+attention is: FLOPs vanilla ≈Bd 2(1 + 2L).
+By contrast, our User-Side One-Shot Inference (UOI) com-
+putes the key/value projections on the original user sequence
+onceby avoiding batch-wise replication. The corresponding
+cost is: FLOPs UOI ≈Bd 2 + 2Ld2.
+The FLOPs ratio between UOI and VanI is:
+FLOPsUOI/FLOPsvanilla ≈(B+ 2L)/[B(1 + 2L)]≪1,
+As L→ ∞, the FLOPs ratio of UOI to vanilla inference
+converges to 1/B; as B→ ∞, it approaches 1/(1 + 2L), both
+being far smaller than1in practice.
+B. Analysis for MaRI
+Traditional MatMul computes XU TiledW directly, leading
+to: FLOPsori = 2·B·D·d= 2Bd(D u +D i +D c). The
+core computational overhead stems from the tiled user features
+which results in B·D u·d redundant multiplications for user-side
+computation.
+The structural re-parameterized MatMulMaRI decomposes the
+original MatMul into three MatMul computations:
+•User-side:X userWuser with FLOPs u = 2·1·D u ·d;
+•Item-side:X itemWitem with FLOPs i = 2·B·D i ·d;
+•Cross-side:X crossWcross with FLOPs c = 2·B·D c ·d.
+The total FLOPs for MatMulMaRI is: FLOPsMaRI =
+2d[D u +B(D i +D c)].
+MaRI reduces FLOPs by avoiding redundant B-fold user-
+side MatMul, achieving an absolute saving of ∆FLOPs=
+2dDu(B−1) and a relative saving ratio of Ratiosave ≈
+Du/(Du +D i +D c) (since B≫1 in industrial RS). This
+decomposition introduces no extra FLOPs, and the savings grow
+more significant as the proportion of user feature dimension
+Du increases.
+[PDF page 7]
+REFERENCES
+[1] J. Deng, S. Wang, K. Cai, L. Ren, Q. Hu, W. Ding, Q. Luo, and G. Zhou,
+“Onerec: Unifying retrieve and rank with generative recommender and
+iterative preference alignment,”arXiv preprint arXiv:2502.18965, 2025.
+[2] G. Zhou, H. Hu, H. Cheng, H. Wang, J. Deng, J. Zhang, K. Cai,
+L. Ren, L. Ren, L. Yuet al., “Onerec-v2 technical report,”arXiv preprint
+arXiv:2508.20900, 2025.
+[3] X. Guo, B. Chen, S. Wang, Y . Yang, C. Lei, Y . Ding, and H. Li, “Onesug:
+The unified end-to-end generative framework for e-commerce query
+suggestion,”arXiv preprint arXiv:2506.06913, 2025.
+[4] Z. Wei, K. Cai, J. She, J. Chen, M. Chen, Y . Zeng, Q. Luo, W. Zeng,
+R. Tang, K. Gaiet al., “Oneloc: Geo-aware generative recommender
+systems for local life service,”arXiv preprint arXiv:2508.14646, 2025.
+[5] A. Kerr, D. Merrill, J. Demouth, and J. Tran, “Cutlass: Fast linear
+algebra in cuda c++,” NVIDIA Developer Blog, Dec 2017. [Online].
+Available: https://developer.nvidia.com/blog/cutlass-linear-algebra-cuda/
+[6] T. Chen, T. Moreau, Z. Jiang, L. Zheng, E. Yan, H. Shen, M. Cowan,
+L. Wang, Y . Hu, L. Cezeet al., “ {TVM}: An automated {End-to-End}
+optimizing compiler for deep learning,” in13th USENIX symposium
+on operating systems design and implementation (OSDI 18), 2018, pp.
+578–594.
+[7] N. Corporation, “Nvidia tensorrt,” NVIDIA Developer Online Official
+Documentation, n.d. [Online]. Available: https://developer.nvidia.com/
+tensorrt
+[8] X. Ding, X. Zhang, N. Ma, J. Han, G. Ding, and J. Sun, “Repvgg:
+Making vgg-style convnets great again,” inProceedings of the IEEE/CVF
+conference on computer vision and pattern recognition, 2021, pp. 13 733–
+13 742.
+[9] X. Ding, H. Chen, X. Zhang, J. Han, and G. Ding, “Repmlpnet:
+Hierarchical vision mlp with re-parameterized locality,” inProceedings
+of the IEEE/CVF conference on computer vision and pattern recognition,
+2022, pp. 578–587.
+[10] G. Zhou, X. Zhu, C. Song, Y . Fan, H. Zhu, X. Ma, Y . Yan, J. Jin, H. Li,
+and K. Gai, “Deep interest network for click-through rate prediction,”
+inProceedings of the 24th ACM SIGKDD international conference on
+knowledge discovery & data mining, 2018, pp. 1059–1068.
+[11] G. Zhou, N. Mou, Y . Fan, Q. Pi, W. Bian, C. Zhou, X. Zhu, and K. Gai,
+“Deep interest evolution network for click-through rate prediction,” in
+Proceedings of the AAAI conference on artificial intelligence, vol. 33,
+no. 01, 2019, pp. 5941–5948.
+[12] J. Chang, C. Zhang, Z. Fu, X. Zang, L. Guan, J. Lu, Y . Hui, D. Leng,
+Y . Niu, Y . Songet al., “Twin: Two-stage interest network for lifelong
+user behavior modeling in ctr prediction at kuaishou,” inProceedings of
+the 29th ACM SIGKDD Conference on Knowledge Discovery and Data
+Mining, 2023, pp. 3785–3794.
+[13] J. Ma, Z. Zhao, X. Yi, J. Chen, L. Hong, and E. H. Chi, “Modeling task
+relationships in multi-task learning with multi-gate mixture-of-experts,”
+inProceedings of the 24th ACM SIGKDD international conference on
+knowledge discovery & data mining, 2018, pp. 1930–1939.
+[14] H. Tang, J. Liu, M. Zhao, and X. Gong, “Progressive layered extraction
+(ple): A novel multi-task learning (mtl) model for personalized recommen-
+dations,” inProceedings of the 14th ACM conference on recommender
+systems, 2020, pp. 269–278.
+[15] H. Guo, R. Tang, Y . Ye, Z. Li, and X. He, “Deepfm: a factorization-
+machine based neural network for ctr prediction,”arXiv preprint
+arXiv:1703.04247, 2017.
+[16] G. Zhou, W. Bian, K. Wu, L. Ren, Q. Pi, Y . Zhang, C. Xiao, X.-R.
+Sheng, N. Mou, X. Luoet al., “Can: revisiting feature co-action for
+click-through rate prediction,”arXiv preprint arXiv:2011.05625, 2020.
+[17] J. Chang, C. Zhang, Y . Hui, D. Leng, Y . Niu, Y . Song, and K. Gai,
+“Pepnet: Parameter and embedding personalized network for infusing
+with personalized prior information,” inProceedings of the 29th ACM
+SIGKDD Conference on Knowledge Discovery and Data Mining, 2023,
+pp. 3795–3804.
+[18] J. Zhu, Z. Fan, X. Zhu, Y . Jiang, H. Wang, X. Han, H. Ding, X. Wang,
+W. Zhao, Z. Gonget al., “Rankmixer: Scaling up ranking models in
+industrial recommenders,” inProceedings of the 34th ACM International
+Conference on Information and Knowledge Management, 2025, pp. 6309–
+6316.
+[19] X. Xia, H. Yin, J. Yu, Q. Wang, G. Xu, and Q. V . H. Nguyen, “On-device
+next-item recommendation with self-supervised knowledge distillation,”
+inProceedings of the 45th International ACM SIGIR Conference on
+Research and Development in Information Retrieval, 2022, pp. 546–555.
+[20] Y . Du, Z. Sun, Z. Wang, H. Chua, J. Zhang, and Y .-S. Ong, “Active
+large language model-based knowledge distillation for session-based
+recommendation,” inProceedings of the AAAI Conference on Artificial
+Intelligence, vol. 39, no. 11, 2025, pp. 11 607–11 615.
+[21] X. Li, Z. Huang, Z. Wu, C. Wang, and Y . Chen, “Cross-domain
+recommendation via knowledge distillation,”Knowledge-Based Systems,
+vol. 311, p. 113112, 2025.
+[22] H. Liu, C. Li, Q. Wu, and Y . J. Lee, “Visual instruction tuning,”Advances
+in neural information processing systems, vol. 36, pp. 34 892–34 916,
+2023.
+[23] Z. Chai, Q. Ren, X. Xiao, H. Yang, B. Han, S. Zhang, D. Chen, H. Lu,
+W. Zhao, L. Yuet al., “Longer: Scaling up long sequence modeling
+in industrial recommenders,” inProceedings of the Nineteenth ACM
+Conference on Recommender Systems, 2025, pp. 247–256.
+[24] X. Hao, M. Zhang, A. Li, X. Qian, Z. Ma, Y . Zang, S. Yang,
+Z. Han, X. Ma, J. Liuet al., “Oxygenrec: An instruction-following
+generative framework for e-commerce recommendation,”arXiv preprint
+arXiv:2512.22386, 2025.
+[25] H. Lu, Z. Chai, Y . Zheng, Z. Chen, D. Xie, P. Xu, X. Zhou, and D. Wu,
+“Large memory network for recommendation,” inCompanion Proceedings
+of the ACM on Web Conference 2025, 2025, pp. 1162–1166.
+[26] S. Wang, Y . Huang, R. Yang, S. Wen, P. Xu, J. Cao, Y . Liu, K. Cai, C. Guo,
+S. Wanget al., “Onelive: Dynamically unified generative framework
+for live-streaming recommendation,”arXiv preprint arXiv:2602.08612,
+2026.
+[27] Z. Liu, S. Wang, X. Wang, R. Zhang, J. Deng, H. Bao, J. Zhang, W. Li,
+P. Zheng, X. Wuet al., “Onerec-think: In-text reasoning for generative
+recommendation,”arXiv preprint arXiv:2510.11639, 2025.
+[28] X. Bin, J. Cui, W. Yan, Z. Zhao, X. Han, C. Yan, F. Zhang, X. Zhou,
+X. Yang, and Z. Liu, “Real-time indexing for large-scale recommendation
+by streaming vector quantization retriever,” inProceedings of the 31st
+ACM SIGKDD Conference on Knowledge Discovery and Data Mining V .
+2, 2025, pp. 4273–4283.
+[29] Q. Chen, C. Pei, S. Lv, C. Li, J. Ge, and W. Ou, “End-to-end user
+behavior retrieval in click-through rateprediction model,”arXiv preprint
+arXiv:2108.04468, 2021.

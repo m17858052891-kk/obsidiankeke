@@ -1,0 +1,1401 @@
+[PDF page 1]
+PREFIX-LM: PREFIX-INVARIANTTRANSFORMERS
+FORWIDTH-ADAPTIVEPROGRESSIVEINFERENCE
+Riccardo Zaccone1,3∗ Avi Trost2∗ Mart´ın Bravo3
+Xinyang Xu2 Alexander Yun2 Frederic Sala2
+Carlo Masone1 Stefanos Laskaridis4† Samuel Horv´ath3
+1Polytechnic Institute of Turin
+2University of Wisconsin–Madison
+3Mohamed bin Zayed University of Artificial Intelligence
+4Amazon Science
+Correspondence to:riccardo.zaccone@mbzuai.ac.ae
+ABSTRACT
+LLMs require a significant amount of resources during autoregressive generation,
+but not all tokens are equal. Token prediction is a task of varying difficulty, but
+monolithic architectures allocate the same compute regardless of the difficulty of
+prediction. Progressive inference, where representations are incrementally com-
+puted and refined as needed, can address this challenge. This has traditionally
+been achieved through early-exiting methods that operate along the depth dimen-
+sion of the network. Elastic networks that operate along the width dimension can
+select a different computational budget per input, but the resulting outputs cannot
+be progressively refined. We identify the missing property asprefix invariance:
+the intermediate representations of smaller submodels are prefixes of larger ones.
+To this end, we propose PREFIX-LM: an architectural design that achieves prefix
+invariance by enforcing block-triangular maps, enabling KV cache sharing and
+full reuse of intermediate computations. We apply PREFIX-LM at the 1B scale,
+demonstrating practical speedups and establishing prefix invariance as a useful
+foundation for adaptive computation.
+1 INTRODUCTION
+Efficient text generation is a key challenge in deploying Large Language Models (LLMs). These
+models typically operateautoregressively, processing the prompt in parallel duringprefilland storing
+its representations in a key-value (KV) cache. Duringdecode, the latest token passes through the
+network, attending to cached representations to predict the next token and extending the cache.
+Although caching avoids recomputing past representations, generation remains costly because each
+decoding step requires a full model pass and depends on the token produced by the previous step.
+Efforts to reduce this cost build on the observation that many predictions can be handled by smaller,
+less expensive models.Routingexploits this variability by selecting a model for an entire request
+(Ong et al., 2025) or individual tokens (Zheng et al., 2024), whilecascading inferencestarts with
+a smaller model and invokes a larger one when its estimated prediction quality is not satisfactory
+(Narasimhan et al., 2025).Speculative decodinguses a smaller model to draft tokens that a larger
+model verifies in parallel (Leviathan et al., 2023). However, efficiency depends not only on which
+model evaluates each token, but also on whether computation can be reused across models. Without
+such reuse, invoking a larger model may require rebuilding cached representations of the accumu-
+lated context, even when only the next prediction requires additional capacity.
+This motivatesprogressive inference, in which representations are incrementally refined while re-
+taining prior computation (Zhang et al., 2018), enabling reuse both within a prediction and across
+the context.Early exitingprovides an established route to progressive inference, allowing predic-
+tions at intermediate layers while retaining their computation if deeper execution is needed (Schuster
+et al., 2022; Elhoushi et al., 2024). While these approaches adapt computation along depth, deeper,
+narrower Transformers can offer favorable performance–cost trade-offs (Tay et al., 2022). This mo-
+∗Equal contribution.
+†Work done independently of Amazon.
+1
+arXiv:2611.41819v1  [cs.LG]  30 Nov 2026
+[PDF page 2]
+(a) Model architecture:
+      Prefix-invariant layers
+(b) Progressive inference with reused computation (c) Shared KV cache
+Refine across 
+all layers
+S M L XL
+Output
+Shared across submodels, per head and layer.
+ℋ1Layer Weights Input dim
+Output dim
+𝑡1𝑀 𝑡2𝑋𝐿 𝑡3𝑆 𝑡4𝐿 𝑡5𝑆 𝑡6𝑋𝐿
+Reconstructed or masked KV entries
+𝑙 = 1, … , 𝐷
+S
+M
+L
+XL
+Reused New Computation Concatenation
+ℋ2
+ℋ3
+ℋ4
+Refine across 
+all layers
+Refine across 
+all layers
+S
+M
+L
+XL
+Figure 1:Progressive inference with PREFIX-LM. (a)Block lower-triangular weights make ev-
+ery layer prefix invariant:(b)escalating from a smaller submodel to a larger one augments existing
+representations by activating only the next refinement block.(c)Shared KV caches can be progres-
+sively augmented: lacking KV entries for tokens processed by smaller submodel (superscripts) can
+be exactly computed (checkerboard), or approximated by the other cache policies of Sec. 3.3.
+tivates a complementary question:Can progressive inference operate along width while retaining
+the network’s full depth?
+Elastic models already adapt computation through nested channel widths (Yu et al., 2019), feed-
+forward widths (Devvrit et al., 2024), or low-rank components (Zaccone et al., 2026). However, pa-
+rameter nesting does not ensure representation nesting. In slimmable networks, additional channels
+alter existing activations and thus subsequent layer inputs (Yu & Huang, 2019). MatFormer shares
+cached context between a narrower drafter and a wider verifier, but verification still recomputes the
+draft tokens’ representations and replaces their cached states (Devvrit et al., 2024). Progressive in-
+ference requires preserving existing representations while computing only the missing components.
+We identify this property asprefix invariance: smaller submodels’ representations are exact prefixes
+of larger ones at every layer. Width expansion thus refines a coherent representation hierarchy, pre-
+serving activations and KV-cache blocks while computing missing components. Unlike Matryoshka
+embeddings, which make final-vector prefixes independently useful (Kusupati et al., 2022), prefix
+invariance requires agreement across separately executed submodels at every layer.
+PREFIX-LM enforces prefix invariance by construction through block-triangular maps, making the
+firstdoutput coordinates depend only on the firstdinput coordinates at every layer. This struc-
+ture, which we prove necessary and sufficient for prefix invariance, allows width expansion to add
+computation without revising existing representations (see Fig. 1c). In contrast, standard slimmable
+networks (Yu et al., 2019) fail to attain prefix invariance even when trained with explicit consistency
+losses, as wider activations can perturb narrower representations (see Fig. 2).
+Concretely, we make the following contributions:
+• We identifyprefix invarianceas the property that enables progressive width expansion through the
+exact reuse of activations and KV-cache blocks.
+• We introduce PREFIX-LM, an architectural design that enforces prefix invariance via block-
+triangular maps, and connect it to the truncated SVD (Rippel et al., 2014).
+• We empirically show that explicit consistency loss fails to enforce prefix invariance in standard
+slimmable networks (Yu et al., 2019), whereas PREFIX-LM achieves inference speedups and fa-
+vorable cost-quality trade-offs through the reuse of hidden states and KV-cache blocks.
+2 PRELIMINARIES
+This section introduces reusable representations, showing why simply slimming a layer (Yu et al.,
+2019) does not translate nested parameters to shared representations. The required constraint is
+prefix invariance, enforced in neural networks by triangular dependencies in the functional map
+between input and output: the property is preserved under composition, so a model made of such
+weights is end-to-end prefix-invariant. This property is crucial for progressive inference: we show a
+realistic experiment where Slimmable Networks fail at achieving it, even augmenting the objective
+function with prefix-matching losses, while it holds for PREFIX-LM by construction.
+From shared parameters to reusable representations.Consider an affine layery=W x+b,
+with input and output features partitioned intoKordered blocks. A smaller submodel uses the first
+sblocks. In the full layer, the corresponding outputs receive contributions from both the retained
+2
+[PDF page 3]
+0.2 0.6 1
+0
+10
+20
+Different predictions (%)
+Prediction disagreement
+0.2 0.6 1
+0
+0.2
+0.4
+0.6
+Mean KL divergence
+Slimmable Augmented PREFIX-LM
+0.2 0.6 0.8
+1
+20
+40
+Layer
+Slimmable
+0.2 0.6 0.8
+Augmented
+0.2 0.6 0.8
+PREFIX-LM
+0
+0.5
+1
+RelativeL 2 defect
+Figure 2:Slimmable networks are not progressive.Prediction disagreement (left) and layerwise
+prefix discrepancy (right) at relative widthpfor slimmable, an augmented recipe, and PREFIX-LM,
+on CIFAR-100 and ResNet-20. Despite augmenting the objective with prefix-constraining losses,
+slimmable networks do not align intermediate representations, accumulating errors over layers
+input blocks and those available only at larger widths:
+y≤s =W ≤s,≤sx≤s +W ≤s,>sx>s +b ≤s.(1)
+The cross-block term generally changes existing outputs when additional inputs become active. For
+a fixed ordered partition, letP s extract the firstsblocks and letM s =P ⊤s Ps retain those blocks
+while setting the remaining coordinates to zero.
+Definition 2.1(Prefix invariance).A mapF:R D →R E isprefix invariantwith respect to its input
+and output partitions if, for every inputxand budgets∈ {1, . . . , K},
+P outs F(x) =P outs F(M ins x).(2)
+The corresponding width-soperation is the restrictionF (s)(u) =P outs F((P ins )⊤u). Prefix invari-
+ance ensures that evaluating this restricted operation produces exactly the matching prefix of the full
+operation: it imposes a simple restriction on how information can flow between blocks.
+Proposition 2.2(Prefix invariance requires triangular maps).A mapF= (F 1, . . . , FK)is prefix
+invariant if and only if each output block can be written asF r(x) =f r(x1, . . . , xr), r= 1, . . . , K.
+The triangular constraint concerns the complete layer function, relative to the chosen ordering and
+supported width boundaries. Section 3.1 describes how each operation in a transformer block is
+modified in PREFIX-LM to make the overall function prefix-invariant.
+Composition.Prefix invariance is preserved under composition with aligned intermediate partitions,
+aligned residual addition, and coordinate-wise nonlinearities. Consider a network of these operations
+in which each submodel evaluates its corresponding part, starting from a common input embedding.
+Leth ℓ,(s)(u)denote its hidden representation at depthℓ, evaluated at budgetson inputu. Applying
+prefix invariance successively through the network givesh ℓ,(s)(u) =h ℓ,(t)≤s (u), s≤t,for all layers
+ℓ, i.e., all submodel partitions can be extracted.
+Conventional slimmable networks.Standard slimmable networks (Yu et al., 2019) are not prefix-
+invariant because they retain the cross-block dependencies illustrated above. While their training
+procedures target useful predictions at multiple widths, they do not impose the prefix identity in
+Def. 2.1. To further validate that prefix-invariance cannot be imposed onto slimmable networks by
+properly adjusting the training objective, we propose a realistic experiment in which the standard
+cross-entropy loss is augmented with prefix-consistency penalties. Concretely, we impose anℓ 2
+penalty between the shared-prefixes of output features of each submodel, across all the layers. This
+is exactly what block triangular weights in PREFIX-LM enforce by construction. Results in Fig. 2
+show that both the standard recipe and the augmented objective function lead to non-negligible pre-
+diction disagreement between a progressive-style forward and the actual full recomputation without
+reuse, corroborating the theoretical result in Proposition 2.2.
+3 PREFIX-LM
+Here we describe the components of PREFIX-LM, depicted in Fig. 1: (i) the operations of a prefix-
+invariant transformer block, (ii) the optimized training procedure, matching the FLOPs of a regular
+one, (iii) efficient KV-cache reuse and approximate alternatives to backfilling for per-token progres-
+sive inference. Finally, we discuss the relation to truncated SVD. Proofs are deferred to Sec. B.
+3
+[PDF page 4]
+3.1 PREFIX-INVARIANTTRANSFORMER BLOCKS
+We useKordered refinement blocks throughout the hidden layers. Block sizes may differ between
+the residual stream and the feed-forward intermediate representation, but their ordering is aligned:
+Modelsretains blocks1:sat every layer. The input embedding remains dense because every budget
+receives the same raw input. Hidden transformations preserve prefix invariance, and a shared dense
+classifier accumulates the contributions of the final representation blocks.
+Linear maps and feed-forward layers.Following Proposition 2.2, letW rq map input blockqto
+output blockr. For a hidden affine mapF(x) =W x+b, it is sufficient to setW rq = 0forq > r,
+whereW rq maps input blockqto output blockror, equivalently,y r = Prq=1 Wrqxq +b r. We apply
+this ordering to both feed-forward projections and, for gated feed-forward layers, to both the feature
+and gate branches. Their element-wise product preserves the block structure.
+Hierarchical normalization.Standard normalization operators generally violate prefix invariance,
+since all the feature dimension blocks contribute to the calculation of the statistics. For this rea-
+son, for each blockrthe operation should be constrained to the cumulative feature dimension
+Dr = Pq≤r dq. Then, for each token, we define the normalization statistics of blockras:
+µ:r(x) = 1Dr Pi≤Dr xi, σ 2:r(x) = 1Dr Pi≤Dr (xi −µ :r(x))2.(3)
+Nested multi-head attention.Multi-Head Attention is modified by partitioning heads into groups
+H1, . . . ,HK; modelsactivates∪ q≤sHq, with head dimensions fixed across submodels. LetX
+contain the normalized embeddings as rows, and writeX ≤q =X(P inq )⊤. For a headh∈ H q, its
+query, key, and value projections read onlyX≤q. With a common causal additive maskC, its output
+and the subsequent block projection are
+Oh(X) = softmax
+
+Qh(X≤q)Kh(X≤q)⊤√dh +C  Vh(X≤q), ar(X) = Pq≤r concath∈HqOh(X)(W Orq)⊤,
+Each earlier head retains its queries, keys, values, attention weights, and output as later groups
+are activated. The triangular output projection prevents later head groups from modifying earlier
+residual-stream blocks. For grouped- or multi-query attention (Ainslie et al., 2023; Shazeer, 2019),
+the query heads sharing a key/value head must belong to the same group, so that the shared head is
+computed by the smallest budget that uses it and remains valid for all larger ones.
+Cumulative logits.Prefix invariance of features at the last transformer block allows a key property,
+making progressive inference efficient also for the final vocabulary projection: the output logits can
+be computed incrementally for each submodel, as activating blocks+ 1adds a logit refinement
+without recomputing the earlier contributions. More formally, leth L = (h L1 , . . . , hLK)denote the
+final representation and partition the shared (dense) classifier asA= [A 1 · · ·AK]. Its logits are
+zs(x) =b+ Psr=1 ArhLr (x), z s+1(x) =z s(x) +A s+1hLs+1(x).(4)
+This is relevant because it avoids repeating the cost of the final head multiplication when escalating
+to a bigger submodel, a typical overhead of non-exited heads in early-exiting.
+Prefix-invariant Mamba blocksFor the Nemotron-style Mamba-2 mixer, partition expanded chan-
+nels into groupsH 1, . . . ,HK of complete recurrent heads. A headh∈ Hr reads only the residual-
+stream prefix through blockrfor its input, gate, and step size. Its full-dimensionalB t, Ct vectors
+are shared across heads and depend only on the smallest prefix. With causal depthwise-convolved
+inputs¯xh,t, ¯Bt, ¯Ct and step size∆ h,t, each head updates its state and output as
+Sh,t = exp(∆h,tAh)Sh,t−1 + ∆h,t ¯xh,t ¯B⊤t , o h,t =S h,t ¯Ct +D h ¯xh,t. (5)
+The gate, hierarchical RMS normalization, and output projection preserve the same prefix order-
+ing. Existing heads’ convolution and recurrent states are therefore width-invariant for a common
+token history and mask. Escalation still requires backfilling the missing features and states of newly
+activated blocks through the earlier layers. Full formulas and the argument are in Sec. A.4.
+Architectural guarantees.The above constructions lead to prefix-invariant transformers.
+Theorem 3.1(Component invariance).The affine maps, hierarchical normalization, and nested
+attention are all prefix invariant.
+4
+[PDF page 5]
+0 1000 2000 3000 4000 5000
+2×10 −4
+5×10 −4
+10−3
+2×10 −3
+5×10 −3
+steps
+Gradient variance
+0 1000 2000 3000 4000 5000
+10−3
+10−2
+10−1
+steps
+Loss suboptimality
+Self-Distillation Hierarchical Self-Distillation
+Figure 3:A closer teacher gives lower-variance gradients.In nested low-rank regression, distill-
+ing each submodel from the next larger one (HSD) rather than from the full model (SD) reduces the
+variance of the stochastic gradient (left) and, as a result, yields lower suboptimality relative to the
+per-width optima (right). See Sec. C.3 for details.
+Theorem 3.2(Composability).Prefix-invariant maps compose when their intermediate partitions
+are aligned. The class is also closed under aligned addition, coordinate-wise nonlinearities, and
+concatenation within corresponding blocks.
+Corollary 3.3(Single-pass exactness).At every layer of the construction above, the firstsblocks of
+a full-width backbone produce outputs equal to those produced by evaluating submodelsalone, on
+the same input and with the same attention masks. The cumulative classifier in Eq. (4) consequently
+recovers every submodel’s logits from that pass.
+3.2 TRAININGPREFIX-LM
+Prefix invariance also shapes how PREFIX-LM is trained. Because every submodel’s representation
+is a prefix of the full model’s, a single forward pass exposes allKpredictions, and any per-budget
+objective can be optimized over one shared computation graph. This raises two questions: (i) how to
+supervise the smaller budgets, and (ii) how to weight the parameters that participate in only a subset
+of them. We address the first with ahierarchical self-distillation objectivethat trains each submodel
+from its immediate successor, and the second with amembership-normalized gradientthat equalizes
+the participation scaling introduced by joint training. Both use quantities already available from the
+single pass, so their overhead is confined to the readout.
+Training all models in a single pass.By Corollary 3.3, one full-width forward pass yields the logits
+z1, . . . , zK of every submodel, so all per-budget losses can be applied to a single computation graph
+and backpropagated together. This contrasts with the training of slimmable networks (Yu & Huang,
+2019), which introduces submodel sampling at each step. The classifier adds no overhead either,
+as the cumulative readout in Eq. (4) evaluates each productA rhLr once, so its total cost equals that
+of a single full-width classifier. The only additional work relative to a vanilla transformer lies in
+the readout: accumulating prefix logits, normalizing eachz s over the vocabulary, and evaluatingK
+losses instead of one.
+Hierarchical Self-Distillation (HSD).A common way to supervise the smaller budgets of a many-
+in-one model is self-distillation (Yu & Huang, 2019; Zaccone et al., 2026). Beyond transferring
+predictive knowledge, distillation also serves as a form of partial variance reduction: Safaryan et al.
+(2023) show that the variance of the student’s stochastic gradient scales with the discrepancy be-
+tween student and teacher predictions. This suggests supervising each submodel from the closest
+available teacher rather than the full model. In PREFIX-LM, the natural choice is the next larger
+budget, which differs from the student by exactly one refinement block and therefore provides a tar-
+get that is both stronger than the student and closer to it than the full model. We call thishierarchical
+self-distillation(HSD). ForK≥2, letp s = softmax(zs)and letsgstop teacher gradients:
+LHSD = 1K−1 PK−1s=1 DKL(sg[ps+1]∥p s),L= 1K (CE(zK, y) + (K−1)LHSD).(6)
+Only the full model receives label supervision; all other budgets follow the detached distribution of
+their successor, and all teachers come from the same forward pass, so HSD requires no additional
+teacher model or pass. HSD is also cheap to backpropagate (see Sec. A.1). We visualize its improved
+gradient variance and convergence in Figure 3 on nested low-rank regression, which is equivalent to
+solving a truncated SVD along each width (Sec. C.3).
+5
+[PDF page 6]
+(a) Backfilling
+H1
+H2
+H3
+H4
+t1 t2 t3 t4 t5 t6
+(b) Masking
+t1 t2 t3 t4 t5 t6
+(c) Copying
+t1 t2 t3 t4 t5 t6
+(d) Imputing
+≈ ≈
+≈ ≈ ≈
+≈ ≈ ≈ ≈
+t1 t2 t3 t4 t5 t6
+Computed Reconstructed Absent Copied ≈ Projected from earlier features
+Figure 4:KV cache strategies during progressive decoding visualized.Rows denote head groups
+Hr, and solid cells were computed during the original exits at the time of decoding each token.(a)
+Backfilling reconstructs missing historical KV states.(b)Masking performs sparse attention over
+absent heads.(c)Copying reads from KV states that belong to earlier blocks (cycling which block)
+if the entry is otherwise missing.(d)Imputing obtains KV states by applying each missing head’s
+KV projections to the available features at the original exit.
+Membership-Normalized Gradients (MNG).Joint training introduces a structural imbalance, as
+parameters first activated at budgetrreceive gradients only from the losses of budgetss≥r.
+Writingℓ s for budgetsin Eq. (6), the overall gradient with respect to such parametersθ r is
+∇θr L= 1K PKs=r ∇θr ℓs =c r · 1K−r+1 PKs=r ∇θr ℓs, c r = K−r+1K ,(7)
+that is,c r times the mean gradient over the objectives in whichθ r participates. Late blocks are
+therefore updated with systematically smaller steps, down to a factor1/Kfor the last one, for no
+reason other than submodel selection. MNG removes this factor by rescaling each block’s gradient
+by1/c r, thereby acting as a blockwise preconditioner to equalize participation scales.
+Whether this rescaling changes the update depends on the optimizer. AdamW (Loshchilov & Hutter,
+2019) normalizes each coordinate by the running magnitude of its own gradient, so a constant per-
+block factor cancels up to the effect ofϵ; MNG therefore has little effect in our language-model
+experiments, which use AdamW. It matters for optimizers without this invariance. With SGD, MNG
+accelerates convergence, increasingly so at larger widths (Sec. C.7). Muon (Jordan et al., 2024)
+orthogonalizes the update of each weight matrix as a whole: it is invariant to a uniform scale of the
+matrix, but not to the different factors1/c r that MNG applies to the blocks within one matrix, so
+we expect MNG to be relevant there as well.
+3.3 AUTOREGRESSIVEKV-CACHE REUSE
+KV cache reuse in autoregressive language modeling follows as a straightforward consequence of
+prefix invariance. Switching budgets during decoding, therefore, never invalidates existing cache
+entries. Methods without prefix invariance offer no such guarantee: their shared heads produce
+different keys and values at different widths, so a width change forces the receiving model to rebuild
+or approximate the context (Devvrit et al., 2024; Liu et al., 2026).
+However, in routing or model cascades, given the current token processed with budgett > sit is
+possible that a previous token was processed at budgets, missing cache entries for the heads in
+Hs+1, . . . ,Ht (Fig. 1c). PREFIX-LM supports a family of policies for these entries (Fig. 4).Back-
+fillingis exact: since blocks1:sof the past tokens remain valid, only blocks(s+1):tare evaluated
+over the context, in parallel, rather than re-prefilling it. The other three avoid this pass and instead
+alter the attention pattern:maskinglets each newly activated head attend only to tokens for which it
+has entries,copyingsubstitutes the entries of an existing head, andimputingestimates the missing
+entries from the token’s available prefix through the head’s own projections (Sec. A.2).
+A token processed at a small budget acts as a summary of itself for the larger heads that later attend
+to it. This can be thought of as KV-cache compression during inference: the smaller widths act as
+the compressor, and their entries are exactly those the full model would have shared, so nothing has
+to be reconciled afterward (Section A.2).
+6
+[PDF page 7]
+3.4 PROGRESSIVE INFERENCE
+Algorithm 1Cascading inference for one token
+Require:token input, KV cache, stopping rule ACCEPT, budgets1:K
+1:s←1; compute block1through all layers;z 1 ←b+A 1hL1
+2:whiles < Kand¬ACCEPT(z s)do
+3:compute blocks+1through all layers, reusing blocks1:sand the cache▷no recomputation
+4:z s+1 ←z s +A s+1hLs+1;s←s+ 1▷cumulative logits, Eq. (4)
+5:end while
+6:write blocks1:sof this token to the cache
+7:returnsoftmax(z s)
+PREFIX-LM starts each token at the smallest width and adds blocks until the stopping policy accepts
+its prediction or full width is reached. Previously computed blocks are reused (Sec. A.3). In Algo-
+rithm 1,Accept(z s)denotes the complete stopping policy, including the MLP and its threshold. The
+policy also accesses the computed hidden featureshL1:s and cached observations from earlier widths.
+Router training.We train one small MLP per non-final width to estimate the difference between
+its predictive distribution and that of the full model:
+ds(x) =D KL(pK(· |x)∥ps(· |x)), p s = softmax(zs).
+The MLP uses the hidden features, confidence summaries, and prediction features available at that
+width. It accepts predictions with sufficiently small estimated discrepancy; otherwise, computation
+continues. Full width is always accepted. During policy training, the language model remains
+frozen. A full-width pass provides all prefix outputs and their KL targets. We fit the MLPs using
+mean squared error on standardized KL or log-KL targets. A separate calibration split selects model
+settings and per-width thresholds to minimize mean KL under a chosen mean FLOP budget.
+3.5 ISPREFIX-LMEXPRESSIVE ENOUGH?
+The blocks of Sec. 3.1 zero out a large part of every hidden weight, and a natural worry is whether
+much is lost. Truncated SVD provides a test case: it is the prototypical progressive representation,
+since increasing the rank appends a component and leaves the others untouched, and it is optimal at
+every rank. A prefix-invariant network should therefore be able to recover it, and it does. The rank-r
+truncation ofA ⋆ =UΣV ⊤ is exactly a width-rprefix of one factorization, a dense mapΣV ⊤ into
+the singular basis followed by a dense readoutUwhose columns accumulate as in Eq. (4). This is
+PREFIX-LM with one hidden layer, and adding depth changes nothing:
+Theorem 3.4(Depth preserves the SVD chain).For any depth and any set of widths, there is
+a prefix-invariant linear network with dense endpoints whose full width computesA ⋆ and whose
+width-rprefix computes the optimal rank-rtruncation, simultaneously for every deployedr.
+The block-triangular constraint thus incurs no cost in the linear case: the class contains the optimal
+predictor for all widths and depths simultaneously. Beyond the linear case, no such simultaneous
+optimality can be expected, since the per-width objectives are no longer orthogonal as they are for
+truncated SVD. What the construction does guarantee is the structural counterpart: later blocks never
+alter what earlier ones compute, so training a larger submodel cannot degrade a smaller one through
+the forward pass, which is the interference that many-in-one models must otherwise counteract with
+sampling schedules and distillation (Yu & Huang, 2019; Devvrit et al., 2024; Zaccone et al., 2026).
+4 EXPERIMENTS
+Training.We consider LLAMA3.2-1B, NEMOTRON-FLASH-1B, and QWEN3.5-2B architectures
+on a data mixture adapted from SmolLM2 (allal et al., 2025). We fix a Token-per-Parameter (TPP)
+ratio of30, and extend it to90when evaluating LLAMA3.2-1B on open-ended text generation (see
+below). The ablation study uses a GPT-2 model, trained on FineWebEdu-100BT (Penedo et al.,
+2024) (more details in Sec. C.1).
+7
+[PDF page 8]
+0 1 2 3 4
+38
+40
+42
+44
+46
+48
+50
+Mean score (%)
+Llama-3.2-1B
+0 1 2 3 4
+Nemotron-Flash 1B
+0 2 4 6 8
+Qwen3.5-2B
+Mean decode GFLOPs/token
+Cascade: PREFIX-LM Slimmable Fixed widths: PREFIX-LM Slimmable Dense
+Figure 5:PREFIX-LM enables more compute-efficient cascading inference than Slimmable.
+Across most of the shared accuracy range, PREFIX-LM matches scores with fewer decode FLOPs,
+while recomputation limits Slimmable’s gains. Curves denote cascades and markers denote fixed
+models. Scores and costs are averaged equally over six tasks (per-task results presented in Fig. 14 ).
+Evaluation.Our evaluation focuses on elastic and cascading inference, and compares PREFIX-
+LM against Slimmable networks, the closest width-based state-of-the-art method. For additional
+context, we extend the comparison to include CaLM and Layer-Skip as representatives of early-
+exit methods. For both, we evaluate the mean zero-shot accuracy of models across commonsense
+datasets commonly used in the literature (see Sec C.2.1, using the lm-eval-harness tool (Gao et al.,
+2024). Cascading inference uses a per-model router trained on FineWebEdu with KL policies. For
+GPT-2, we show results on the evaluation loss on a held-out split of the pretraining dataset, as is
+common in the literature.
+Realistic Speedup Measurement.We measure the decode time of a LLAMA3.2-1B architecture
+with optimized kernels, comparing PREFIX-LM to dense and a parameter-matched sparse baselines
+(additional details in Sec. C.2.3). We evaluate the quality–compute trade-off of progressive inference
+of generated sequences using an LLM-as-a-judge evaluation as a proxy for generation quality. We
+use the first-turn subset of MT-Bench (Bai et al., 2024) on instruction-tuned models (Sec. C.1.1
+and Sec. C.2). The router used for cascading inference is calibrated on the instruction tuning dataset.
+The same setting is used to investigate the impact of different KV cache approximation strategies
+compared to exact backfilling.
+4.1 MAINRESULTS
+Performance on Downstream Tasks.In Fig. 5, we compare PREFIX-LM against Slimmable net-
+works and evaluate the trade-off between theoretical FLOP savings and accuracy on commonsense
+reasoning tasks. Cascading inference with PREFIX-LM achieves higher accuracy than Slimmable
+baselines at the same FLOPs budgets. The standalone models achieve similar or higher accuracy to
+the Slimmable models on their own, and the cascade’s efficiency gains are enabled by the reusability
+of computations across PREFIX-LM submodels. In contrast, cascading inference does not benefit
+Slimmable models equally, as they must recompute, sacrificing FLOP savings.
+Throughput Speedups of Cascading Inference.Figure 6 shows that ideal FLOP savings translate
+into wall-clock speedups. We measure throughput and relate to the original dense architecture,
+using in both case optimized kernels, in particular for PREFIX-LM supporting cascading inference
+(Sec. C.4). To confirm that these speedups are the result of cascading inference with PREFIX-LM,
+we provide two additional speed baselines: parameter-matched and sparsity-matched (Sec. C.2.3).
+The former compares PREFIX-LM with a parameter-matched dense model, which is 6.85% faster,
+while the latter compares with a randomly sparse model of the same size, which is 40% slower than
+its dense counterpart. This suggests that the sparsity pattern of PREFIX-LM is well aligned with
+GPU hardware, contributing to its practical speedups (Kwon et al., 2023).
+Tradeoffs in Historical KV Cache Approximation.The results in Fig. 7 show that cascading
+inference remains beneficial when generating sequences, reporting the quality and cost tradeoffs of
+the different KV cache approximation strategies detailed in Sec. 3.3. Tokens generated by smaller
+submodels do not populate the KV cache of attention heads belonging to larger submodels, and as a
+result, efficient solutions should approximate skipped entries as opposed tobackfillingthem.
+8
+[PDF page 9]
+.5×1×2×3×
+1.5
+2
+2.5
+Decode time speedup over dense
+Judged generation
+quality / 10
+Cascade Vanilla
+Fixed widths Param.-matched
+Dense Sparsity-matched
+37.5 50 75 100
+1.5
+2
+2.5
+Mean exit width (% of full)
+Judged generation
+quality / 10
+0.5 1 1.5 2 2.5
+Mean decode GFLOPs/token
+KV cache strategies:
+Masking Copying Imputing Backfilling
+Fixed widths: PREFIX-LM Dense
+Figure 6:PREFIX-LM cas-
+cading inference achieves wall-
+clock speedups.Latency on an
+A100 with batch size 1 against
+MT-Bench generation quality.
+Figure 7:Masking skipped KV cache entries during gen-
+eration is an efficient approximation:With LLAMA3.2-1B,
+themaskingstrategy is a good approximation compared to ex-
+pensivebackfilling(left), while also leading to efficient use of
+FLOPs (right). FLOPs are calculated according to Tab. 1.
+0.5 1 1.5 2 2.5 3 3.5 4
+36
+38
+40
+42
+44
+46
+48
+Mean ideal decode GFLOPs/token
+Mean score (%)
+PREFIX-LM CALM
+LayerSkip Dense
+Figure 8:Width-based cascading infer-
+ence reaches comparable accuracy with
+less computation than depth-based cas-
+cading inference.Under the same KL
+policy. CALM reaches a higher maximum
+score, so the advantage concerns compu-
+tation at comparable accuracy.
+Backfillingachieves high quality, but any efficiency gains
+by generating a token with a smaller submodel are out-
+weighed by the need to recompute the KV cache of skipped
+entries.Maskingemerges as an approximation strategy that
+achieves high quality while saving FLOPs, requiring only
+70.2% of the FLOPs of the fixed-width medium model to
+match its quality, a1.42×FLOPs speedup.
+Comparison with Early Exiting.We finally compare
+width-elastic PREFIX-LM with early-exit methods such
+as LayerSkip and CALM on downstream tasks in Fig. 8.
+Based on the results, PREFIX-LM achieves higher accu-
+racy within the same FLOP budget (Schuster et al., 2022;
+Elhoushi et al., 2024). We note that width-wise and depth-
+wise adaptivity operate on different axes, so they could be
+combined, resulting in a form of joint adaptivity.
+4.2 ABLATIONS
+Scaling with training tokens.Figure 9 compares PREFIX-LM and Slimmable, jointly training 12
+nested submodels at evenly-spaced width increments. We analyze the scaling at2.5B,5B,10B, and
+20B tokens. Plots (a–b) show improvements across widths as training increases, with the largest sub-
+models approaching dense references matched to their parameter counts and trained for2.5B tokens.
+Plots (c–d) compare joint and independent training, similarly as in (Zaccone et al., 2026, Fig. 5). In
+0 25 50 75
+3.5
+4.5
+5.5
+Held-out cross-entropy↓
+(a) PREFIX-LM
+0 40 80 120
+(b) Slimmable
+0 25 50 75
+(c) PREFIX-LM
+0 40 80 120
+(d) Slimmable
+Active learnable parameters (millions)
+Tokens: 2.5B 5B 10B 20B Dense·2.5BTraining: Joint·20B Indep.·2.5B each
+Figure 9:PREFIX-LM scales better than Slimmable across training token budget:performance
+scaling across submodels for PREFIX-LM (a) and Slimmable (b). Comparing to non-elastic training,
+PREFIX-LM surpasses independently trained models with less overall training budget (c).
+9
+[PDF page 10]
+model elasticity, the ability to instantiate smaller models without retraining from scratch (Yu et al.,
+2019) motivates additional training, provided that the shared effort remains competitive with train-
+ing those models separately (Cai et al., 2020). For PREFIX-LM, all the submodels trained jointly
+for20B tokens outperform their counterparts trained independently for2.5B tokens each, indicating
+successful elastic training and higher cost-effectiveness optimization than Slimmable.
+Architectural and parameter-count costs.Figure 10(a) shows the loss gap decomposition be-
+0 20 40 60 80
+0
+0.1
+0.2
+0.3
+65%
+35% 60%
+40%
+62%
+38%
+62%
+38%
+Mean CE gap (nats)
+(a) Independent-model gap
+Architecture vs parameter count
+4 8 16 32 64
+0
+2
+4
+Excess CE (%)
+(b) Independent PREFIX-LM
+vs matched-parameter dense
+4 8 16 32 64 128
+0
+10
+20
+(c) Joint-training penalty
+At matched token budgets
+Active learnable parameters (millions)
+Gap: Architecture Parameters Total PREFIX-LM SlimmableTokens: 2.5B 5B 10B 20B
+Figure 10:PREFIX-LM triangular weights impact marginally the representational capability:
+(a) shows the error decomposition between PREFIX-LM and slimmable, with the residual regret
+due to triangularity impacting quality around5% at scaled training budget (b). PREFIX-LM cost-
+effective procedure reduces the the jointly to independently trained model performance gap (c).
+tween PREFIX-LM and Slimmable at the same hidden width, averaged over the four training bud-
+gets (more details on the procedure in Sec. C.5.2). The ratio is roughly60%architectural and40%
+parameter-count-related, and remains stable across widths and budgets (see Fig. 12). Figure 10(b)
+quantifies the quality cost of choosing triangular connectivity over an unconstrained dense archi-
+tecture at the same parameter and training budgets. This cost results in a≈5%higher held-out
+cross-entropy, indicating that the structure for prefix invariance comes with a modest regret.
+Sample efficiency of joint training.Figure 10(c) compares jointly and independently trained sub-
+models within each architecture at equal token budgets, showing a smaller joint-training penalty for
+PREFIX-LM than for Slimmable. This is motivated by prefix invariance joint submodel optimization
+in a single shared forward pass, making it cost-effective to optimize every submodel on every batch.
+5 RELATEDWORK
+Elastic models and nested representations.Elastic models make one set of weights usable at
+several compute budgets. Slimmable networks do so by varying channel width (Yu et al., 2019; Yu
+& Huang, 2019), and once-for-all networks allow broader architecture choices (Cai et al., 2020).
+For language models, MatFormer nests feed-forward blocks (Devvrit et al., 2024), while Flextron,
+LlamaFlex, Star Elastic, and FlexRank offer other forms of shared, variable-capacity models (Cai
+et al., 2024; 2025; Taghibakhshi et al., 2026; Zaccone et al., 2026). These approaches reduce the
+cost of maintaining multiple model sizes. However, sharing weights does not imply representation
+reuse. Increasing the budget can change activations that the smaller model has already produced.
+PREFIX-LM addresses this distinction by preserving those activations at every layer. This also
+differs from Matryoshka representations and nested dropout, which make truncated representations
+useful without requiring separately executed widths to agree throughout the network (Kusupati et al.,
+2022; Rippel et al., 2014).
+Adaptive and progressive inference.Once several budgets are available, inference can choose
+where to spend them. Routing selects a model for a request or token (Ong et al., 2025; Zheng et al.,
+2024); cascading inference tries a cheaper model first and escalates when needed (Narasimhan et al.,
+2025). Speculative decoding uses a stronger model to verify cheap drafts (Leviathan et al., 2023).
+The benefit of “escalating” depends on how much of the first model’s work survives the switch.
+Progressive inference seeks precisely this reuse as a prediction is refined (Laskaridis et al., 2020a;b;
+Zhang et al., 2018). In language generation, CALM and LayerSkip pursue it along depth, while
+managing the KV states of tokens that exited early (Schuster et al., 2022; Elhoushi et al., 2024; Bae
+et al., 2023). PREFIX-LM instead adds width while retaining full depth. With a shared token history
+10
+[PDF page 11]
+and attention mask, PREFIX-LM preserves existing KV entries exactly across widths; only missing
+blocks need to be computed for full-context attention.
+Triangular connections.Preserving earlier work as width grows requires controlling which chan-
+nels can influence each other. Doubly Nested Networks use channel-causal convolutions to support
+width and depth slicing (Kim et al., 2018), and Any-Width Networks use lower-triangular weights
+in adjustable-width CNNs (Vu et al., 2020). Unlike prior work, focusing on small CNNs, we formu-
+late the underlying requirement as prefix invariance and enforce it across Transformer operations,
+including normalization, attention, and residual paths. Our work is the first to extend logits and
+KV caches incrementally during autoregressive generation, giving true progressive inference for
+language models.
+6 CONCLUSION
+We introduced PREFIX-LM, a Transformer whose submodels are prefixes of one another at every
+layer. This prefix invariance lets additional width refine rather than replace earlier computation, so
+predictions, hidden states, and KV caches are reused exactly across budgets. The class recovers
+truncated SVD at any depth in the linear case, and in practice, a learned router cascades billion-
+parameter models to near full-model agreement at a fraction of the cost, with the savings carrying
+through to decoding throughput. Investigating better cascading policies and combining width-wise
+refinement with depth-wise early exit are natural next steps.
+AIUSE STATEMENT
+We used generative AI tools to assist with implementing and debugging PREFIX-LM’s cascad-
+ing policies and evaluation pipelines, and with optimizing inference code for decoding throughput.
+These tools also supported analysis of agreement–compute tradeoffs, discussion of theoretical ar-
+guments, figure preparation, and manuscript drafting and editing. Implementation checks included
+automated tests and comparisons with reference outputs. The authors take responsibility for the final
+methodology, claims, experimental results, and artifacts.
+FUNDING
+Riccardo Zaccone declares that financial support was received for the research, authorship, and/or
+publication of this article. This study was carried out within the project FAIR - Future Artificial In-
+telligence Research - and received funding from the European Union Next-GenerationEU [PIANO
+NAZIONALE DI RIPRESA E RESILIENZA (PNRR) – MISSIONE 4 COMPONENTE 2, INVES-
+TIMENTO 1.3 – D.D. 1555 11/10/2022, PE00000013 - CUP: E13C22001800001]. This manuscript
+reflects only the authors’ views and opinions, neither the European Union nor the European Commis-
+sion can be considered responsible for them. A part of the computational resources for this work was
+provided by hpc@polito, which is a Project of Academic Computing within the Department of Con-
+trol and Computer Engineering at the Politecnico di Torino (http://www.hpc.polito.it).
+We acknowledge the CINECA award under the ISCRA initiative for the availability of high-
+performance computing resources. We are grateful for the support of the National Science Foun-
+dation (NSF) (CCF2106707), the Defense Advanced Research Projects Agency (DARPA Young
+Faculty Award), and the Wisconsin Alumni Research Foundation (W ARF).
+REFERENCES
+Joshua Ainslie, James Lee-Thorp, Michiel de Jong, Yury Zemlyanskiy, Federico Lebron, and Sumit
+Sanghai. GQA: Training generalized multi-query transformer models from multi-head check-
+points. InThe 2023 Conference on Empirical Methods in Natural Language Processing, 2023.
+URLhttps://openreview.net/forum?id=hmOwOZWzYE.
+Loubna Ben allal, Anton Lozhkov, Elie Bakouch, Gabriel Martin Blazquez, Guilherme Penedo,
+Lewis Tunstall, Andr´es Marafioti, Agust´ın Piqueres Lajar´ın, Hynek Kydl´ıˇcek, Vaibhav Srivastav,
+Joshua Lochner, Caleb Fahlgren, Xuan Son NGUYEN, Ben Burtenshaw, Cl ´ementine Fourrier,
+Haojun Zhao, Hugo Larcher, Mathieu Morlon, Cyril Zakka, Colin Raffel, Leandro V on Werra,
+and Thomas Wolf. SmolLM2: When smol goes big — data-centric training of a fully open
+11
+[PDF page 12]
+small language model. InSecond Conference on Language Modeling, 2025. URLhttps:
+//openreview.net/forum?id=3JiCl2A14H.
+Sangmin Bae, Jongwoo Ko, Hwanjun Song, and Se-Young Yun. Fast and robust early-exiting
+framework for autoregressive language models with synchronized parallel decoding. In Houda
+Bouamor, Juan Pino, and Kalika Bali (eds.),Proceedings of the 2023 Conference on Empir-
+ical Methods in Natural Language Processing, pp. 5910–5924, Singapore, December 2023.
+Association for Computational Linguistics. doi: 10.18653/v1/2023.emnlp-main.362. URL
+https://aclanthology.org/2023.emnlp-main.362/.
+Ge Bai, Jie Liu, Xingyuan Bu, Yancheng He, Jiaheng Liu, Zhanhui Zhou, Zhuoran Lin, Wenbo Su,
+Tiezheng Ge, Bo Zheng, and Wanli Ouyang. Mt-bench-101: A fine-grained benchmark for eval-
+uating large language models in multi-turn dialogues. InProceedings of the 62nd Annual Meet-
+ing of the Association for Computational Linguistics (Volume 1: Long Papers), pp. 7421–7454.
+Association for Computational Linguistics, 2024. doi: 10.18653/v1/2024.acl-long.401. URL
+http://dx.doi.org/10.18653/v1/2024.acl-long.401.
+Han Cai, Chuang Gan, Tianzhe Wang, Zhekai Zhang, and Song Han. Once-for-all: Train one
+network and specialize it for efficient deployment. InInternational Conference on Learning
+Representations, 2020.
+Ruisi Cai, Saurav Muralidharan, Greg Heinrich, Hongxu Yin, Zhangyang Wang, Jan Kautz, and
+Pavlo Molchanov. Flextron: Many-in-one flexible large language model. In Ruslan Salakhut-
+dinov, Zico Kolter, Katherine Heller, Adrian Weller, Nuria Oliver, Jonathan Scarlett, and Felix
+Berkenkamp (eds.),Proceedings of the 41st International Conference on Machine Learning, vol-
+ume 235 ofProceedings of Machine Learning Research, pp. 5298–5311. PMLR, 21–27 Jul 2024.
+URLhttps://proceedings.mlr.press/v235/cai24e.html.
+Ruisi Cai, Saurav Muralidharan, Hongxu Yin, Zhangyang Wang, Jan Kautz, and Pavlo Molchanov.
+Llamaflex: Many-in-one llms via generalized pruning and weight sharing. InInternational Con-
+ference on Learning Representations, volume 2025, pp. 42250–42263, 2025.
+Devvrit, Sneha Kudugunta, Aditya Kusupati, Tim Dettmers, Kaifeng Chen, Inderjit Dhillon, Yulia
+Tsvetkov, Hannaneh Hajishirzi, Sham Kakade, Ali Farhadi, and Prateek Jain. MatFormer: Nested
+transformer for elastic inference. InAdvances in Neural Information Processing Systems, 2024.
+Mostafa Elhoushi, Akshat Shrivastava, Diana Liskovich, Basil Hosmer, Bram Wasti, Liangzhen Lai,
+Anas Mahmoud, Bilge Acun, Saurabh Agarwal, Ahmed Roman, et al. Layerskip: Enabling early
+exit inference and self-speculative decoding. InProceedings of the 62nd Annual Meeting of the
+Association for Computational Linguistics (Volume 1: Long Papers), pp. 12622–12642, 2024.
+Leo Gao, Jonathan Tow, Baber Abbasi, Stella Biderman, Sid Black, Anthony DiPofi, Charles Fos-
+ter, Laurence Golding, Jeffrey Hsu, Alain Le Noac’h, Haonan Li, Kyle McDonell, Niklas Muen-
+nighoff, Chris Ociepa, Jason Phang, Laria Reynolds, Hailey Schoelkopf, Aviya Skowron, Lintang
+Sutawika, Eric Tang, Anish Thite, Ben Wang, Kevin Wang, and Andy Zou. The language model
+evaluation harness, 07 2024. URLhttps://zenodo.org/records/12608602.
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling the knowledge in a neural network. In
+NeurIPS Deep Learning and Representation Learning Workshop, 2015.
+Keller Jordan, Yuchen Jin, Vlado Boza, J. You, F. Cesista, L. Newhouse, and J. Bernstein. Muon:
+An optimizer for hidden layers in neural networks, 2024.
+Jaehong Kim, Sungeun Hong, Yongseok Choi, and Jiwon Kim. Doubly nested network for resource-
+efficient inference, 2018. URLhttps://arxiv.org/abs/1806.07568.
+Aditya Kusupati, Gantavya Bhatt, Aniket Rege, Matthew Wallingford, Aditya Sinha, Vivek Ra-
+manujan, William Howard-Snyder, Kaifeng Chen, Sham Kakade, Prateek Jain, and Ali Farhadi.
+Matryoshka representation learning. InProceedings of the 36th International Conference on Neu-
+ral Information Processing Systems, NIPS ’22, Red Hook, NY , USA, 2022. Curran Associates Inc.
+ISBN 9781713871088.
+12
+[PDF page 13]
+Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E.
+Gonzalez, Hao Zhang, and Ion Stoica. Efficient memory management for large language model
+serving with pagedattention. InProceedings of the ACM SIGOPS 29th Symposium on Operating
+Systems Principles, 2023.
+Stefanos Laskaridis, Stylianos I. Venieris, Mario Almeida, Ilias Leontiadis, and Nicholas D. Lane.
+Spinn: synergistic progressive inference of neural networks over device and cloud. InPro-
+ceedings of the 26th Annual International Conference on Mobile Computing and Networking,
+MobiCom ’20, New York, NY , USA, 2020a. Association for Computing Machinery. ISBN
+9781450370851. doi: 10.1145/3372224.3419194. URLhttps://doi.org/10.1145/
+3372224.3419194.
+Stefanos Laskaridis, Stylianos I. Venieris, Hyeji Kim, and Nicholas D. Lane. Hapi: hardware-
+aware progressive inference. InProceedings of the 39th International Conference on Computer-
+Aided Design, ICCAD ’20, New York, NY , USA, 2020b. Association for Computing Machin-
+ery. ISBN 9781450380263. doi: 10.1145/3400302.3415698. URLhttps://doi.org/10.
+1145/3400302.3415698.
+Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast inference from transformers via spec-
+ulative decoding. In Andreas Krause, Emma Brunskill, Kyunghyun Cho, Barbara Engel-
+hardt, Sivan Sabato, and Jonathan Scarlett (eds.),Proceedings of the 40th International Con-
+ference on Machine Learning, volume 202 ofProceedings of Machine Learning Research,
+pp. 19274–19286. PMLR, 23–29 Jul 2023. URLhttps://proceedings.mlr.press/
+v202/leviathan23a.html.
+Yuhan Liu, Yuyang Huang, Jiayi Yao, Shaoting Feng, Zhuohan Gu, Kuntai Du, Hanchen Li, Yi-
+hua Cheng, Junchen Jiang, Shan Lu, Madan Musuvathi, and Esha Choukse.DroidSpeak: KV
+cache sharing across fine-tuned model variants. USENIX Association, USA, 2026. ISBN 978-1-
+939133-54-0.
+Ilya Loshchilov and Frank Hutter. Decoupled weight decay regularization. InInternational Con-
+ference on Learning Representations (ICLR), 2019. URLhttps://openreview.net/
+forum?id=Bkg6RiCqY7.
+Seyed-Iman Mirzadeh, Mehrdad Farajtabar, Ang Li, Nir Levine, Akihiro Matsukawa, and Hassan
+Ghasemzadeh. Improved knowledge distillation via teacher assistant, 2019. URLhttps://
+arxiv.org/abs/1902.03393.
+Harikrishna Narasimhan, Wittawat Jitkrittum, Ankit Singh Rawat, Seungyeon Kim, Neha Gupta,
+Aditya Krishna Menon, and Sanjiv Kumar. Faster cascades via speculative decoding. In
+The Thirteenth International Conference on Learning Representations, 2025. URLhttps:
+//openreview.net/forum?id=vo9t20wsmd.
+Isaac Ong, Amjad Almahairi, Vincent Wu, Wei-Lin Chiang, Tianhao Wu, Joseph E. Gonzalez,
+M Waleed Kadous, and Ion Stoica. RouteLLM: Learning to route LLMs from preference
+data. InThe Thirteenth International Conference on Learning Representations, 2025. URL
+https://openreview.net/forum?id=8sSqNntaMr.
+Guilherme Penedo, Hynek Kydl´ıˇcek, Loubna Ben allal, Anton Lozhkov, Margaret Mitchell, Colin
+Raffel, Leandro V on Werra, and Thomas Wolf. The fineweb datasets: Decanting the web for
+the finest text data at scale. InThe Thirty-eight Conference on Neural Information Processing
+Systems Datasets and Benchmarks Track, 2024. URLhttps://openreview.net/forum?
+id=n6SCkn2QaG.
+Oren Rippel, Michael A. Gelbart, and Ryan P. Adams. Learning ordered representations with nested
+dropout.arXiv preprint arXiv:1402.0915, 2014.
+Mher Safaryan, Alexandra Peste, and Dan Alistarh. Knowledge distillation performs partial variance
+reduction. InThirty-seventh Conference on Neural Information Processing Systems, 2023. URL
+https://openreview.net/forum?id=tzxP9Rx0LV.
+13
+[PDF page 14]
+Tal Schuster, Adam Fisch, Jai Gupta, Mostafa Dehghani, Dara Bahri, Vinh Tran, Yi Tay, and Donald
+Metzler. Confident adaptive language modeling.Advances in Neural Information Processing
+Systems, 35:17456–17472, 2022.
+Noam Shazeer. Fast transformer decoding: One write-head is all you need, 2019. URLhttps:
+//arxiv.org/abs/1911.02150.
+Ali Taghibakhshi, Ruisi Cai, Saurav Muralidharan, Sharath Turuvekere Sreenivas, Aditya Vavre,
+Ameya Sunil Mahabaleshwarkar, Bilal Kartal, Sheldon Liang, Marcin Chochowski, Zijia Chen,
+et al. Star elastic: Many-in-one reasoning LLMs with efficient budget control.arXiv preprint
+arXiv:2605.07182, 2026.
+Rohan Taori, Ishaan Gulrajani, Tianyi Zhang, Yann Dubois, Xuechen Li, Carlos Guestrin, Percy
+Liang, and Tatsunori B. Hashimoto. Stanford alpaca: An instruction-following llama model.
+https://github.com/tatsu-lab/stanford_alpaca, 2023.
+Yi Tay, Mostafa Dehghani, Jinfeng Rao, William Fedus, Samira Abnar, Hyung Won Chung, Sharan
+Narang, Dani Yogatama, Ashish Vaswani, and Donald Metzler. Scale efficiently: Insights from
+pretraining and finetuning transformers. InInternational Conference on Learning Representa-
+tions, 2022. URLhttps://openreview.net/forum?id=f2OYVDyfIB.
+Thanh Vu, Marc Eder, True Price, and Jan-Michael Frahm. Any-width networks. In2020 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition Workshops (CVPRW), pp. 3018–3026,
+2020. doi: 10.1109/CVPRW50498.2020.00360.
+Jiahui Yu and Thomas S. Huang. Universally slimmable networks and improved training techniques.
+InIEEE/CVF International Conference on Computer Vision, pp. 1803–1811, 2019.
+Jiahui Yu, Linjie Yang, Ning Xu, Jianchao Yang, and Thomas Huang. Slimmable neural networks. In
+International Conference on Learning Representations, 2019. URLhttps://openreview.
+net/forum?id=H1gMCsAqY7.
+Riccardo Zaccone, Stefanos Laskaridis, Marco Ciccone, and Samuel Horv ´ath. FlexRank: Nested
+low-rank knowledge decomposition for adaptive model deployment. InInternational Con-
+ference on Machine Learning, 2026. URLhttps://openreview.net/forum?id=
+DK0kvnNelx. Spotlight.
+Zhi Zhang, Guanghan Ning, Yigang Cen, Yang Li, Zhiqun Zhao, Hao Sun, and Zhihai He. Pro-
+gressive neural networks for image classification, 2018. URLhttps://arxiv.org/abs/
+1804.09803.
+Wenhao Zheng, Yixiao Chen, Weitong Zhang, Souvik Kundu, Yun Li, Zhengzhong Liu, Eric P.
+Xing, Hongyi Wang, and Huaxiu Yao. CITER: Collaborative inference for efficient large lan-
+guage model decoding with token-level routing. InAdaptive Foundation Models: Evolving AI for
+Personalized and Efficient Learning, 2024. URLhttps://openreview.net/forum?id=
+0tSUpTUgfP.
+14
+[PDF page 15]
+A ADDITIONALDISCUSSION
+A.1 EFFICIENTEXECUTION OFDISTILLATIONLOSS
+We exploit the fact that the output head of PREFIX-LM is cumulative because it is shared between
+the submodels,
+zi =
+X
+j≤i
+∆zj, p i = softmax(zi).
+For equally weighted adjacent-prefix distillation with detached teachers and a final hard-label loss,
+the gradients reaching classifier blockitelescope:
+∇∆zi L= 1K
+
+
+K−1X
+j=i
+(pj −p j+1) +p K −y
+
+ = pi −yK ,
+whereyis the one-hot target.
+For hard-label HSD, the compiled CUDA path also simplifies the backward without changing the
+objective. Ifz i is the cumulative logits at prefixiandp i = softmax(z i), detached-teacher HSD
+produces successive logit gradientsp i −p i+1, followed byp K −y. A disjoint projection block
+appears in every cumulative prefix from its own prefix onward, so those gradients telescope top i −
+yfor that block. The implementation therefore returns the true HSD scalar while attaching the
+equivalent gradient from one hard-label cross-entropy per block, with preceding cumulative logits
+detached. This preserves the scalar and first-order parameter gradients used by the optimizer.
+A.2 KV CACHEPOLICIESDURINGDECODING
+Lets i be the budget used to process tokeni, and let KV headhbelong to blockr. Suppressing layer
+indices, write ¯hi,1:si for the available normalized features andR i for rotary encoding at the original
+position. Prompt tokens are processed at full width. Each policy specifies stored KV entries and the
+positionsI h,t over which attention is normalized.
+Backfilling (exact reconstruction).Reconstruct missing historical feature blocks through all lay-
+ers before evaluating a larger budget. Since blocks1:sof those tokens are already available and
+remain valid, this requires evaluating only blockss+1:tover the context, rather than re-prefilling it.
+This policy ensures no approximation is made during ifnerence, conditioned on the sequence.
+Masking (sparse history).We perform regular attention over heads whose previous entries are all
+filled, and sparse attention for heads that are missing some entries, depending on which tokens in
+the sequence cascaded to which budget:
+Ih,t ={i≤t:s i ≥r},( ˜kh,i,˜vh,i) = (kh,i, vh,i).
+Missing positions are excluded from the softmax.
+Copying (using smaller KV cache).LetH(s i)be the number of computed KV heads, indexed
+from one. For each missing head, cyclically select an available head at the same layer and position:
+ϕi(h) = 1 + ((h−1) modH(s i)),( ˜kh,i,˜vh,i) = (kϕi(h),i, vϕi(h),i).
+Computed entries remain unchanged; the heads of larger models read from the KV cache of smaller
+ones. Copied keys already include rotary encodings and do not need to be applied again.
+Imputing (partial projection).For each missing head in blockr > s i, use its own projections
+restricted to available features:
+˜kh,i =R iW Kh,1:si ¯hi,1:si ,˜v h,i =W Vh,1:si ¯hi,1:si .
+This zero-extends the already-normalized features, and computed entries remain unchanged, simi-
+larly to copying.
+15
+[PDF page 16]
+Table 1:Idealized per-token costs.AddF s to obtain total matrix-product FLOPs; multiply the KV
+columns by2bNto obtain bytes. Reads count logical accesses, not physical HBM traffic. Copying
+aliases existing entries rather than storing duplicates.
+Policy FLOPs beyondF s KV reads/(2bN)KV writes/(2bN)
+Backfilling4N tD s + ∆Ft tUs + P(i,r)∈Bt ivr Us + P(i,r)∈Bt vr
+Masking4N Pr≤s drmr,t Pr≤s vrmr,t Us
+Copying4N tD s tUs Us
+Imputing4N tD s + 4N Ds(UK −U s)tU s UK
+A.3 IDEALIZEDCOST OFPROGRESSIVEINFERENCE
+Progressive inference computes each reached block once; restarting at every width repeats blockra
+total ofs−r+ 1times for exits. Let
+Fs =
+X
+r≤s
+(Cr +E r)
+denote the current token’s non-attention backbone and incremental shared-readout FLOPs.
+ForNlayers, letd r, vr be the residual/query and KV widths added by blockr, and letbbe the bytes
+per cached scalar. Withtincluding the current token ands=s t, define
+Ds =
+X
+r≤s
+dr, U s =
+X
+r≤s
+vr, m r,t =|{i≤t:s i ≥r}|.
+For backfilling,a i is tokeni’s largest cached exact budget:
+Bt ={(i, r) :i < t, ai < r≤s},∆F t =
+X
+(i,r)∈Bt
+(Cr + 4N idr).
+Reconstruction assumes retained intermediate activations and requires no historical readouts.
+Counts use two FLOPs per multiply–add and omit elementwise work, routing, and non-KV traf-
+fic; physical traffic and runtime depend on the implementation.
+A.4 MAMBABLOCKFORMULATION ANDSTATEREUSE
+Let the expanded channels be partitioned into groups of complete recurrent headsH 1, . . . ,HK,
+with fixed head dimensiond h and state dimensionN. Budgetsactivates Sr≤s Hr. Writeu t for
+the prefix-invariant, pre-normalized residual stream at tokent. Forh∈ H r, triangular projections
+ofu t,≤r produce a gatez h,t, recurrent inputx h,t ∈R dh, and step inputδ h,t. The projections for the
+shared vectorsB t, Ct ∈R N read onlyu t,≤1; unlike the head channels, their state dimensions are
+retained in full at every budget.
+LetDWConvbe a causal depthwise convolution applied separately tox,B, andC, and letϕ=
+SiLU. The scan inputs and head-specific coefficients are
+¯xh,t =ϕ(DWConv h(xh)t), ¯Bt =ϕ(DWConv B(B)t), ¯Ct =ϕ(DWConv C(C) t),
+∆h,t = softplus(δh,t +b h), A h =−exp(a h), D h ∈R. (8)
+Herea h, bh, Dh are head-specific parameters. From an initial stateS h,0 ∈R dh×N , each active head
+follows Eq. (5). The gate acts before output normalization: concatenate the head outputs and gates
+in head order and setv t =o t ⊙ϕ(z t). IfM r is the number of expanded channels through group
+r, hierarchical RMS normalization and the block-triangular output projection give, for channeliin
+groupr,
+bvt,i =γ i
+vt,iq
+M −1r Pj≤Mr v2t,j +ϵ , m t,r =
+X
+q≤r
+W Orq bvt,q, h ′t,r =h t,r +m t,r.(9)
+16
+[PDF page 17]
+Method Mean generated tokens
+Masking 228.2
+Copying 255.0
+Imputing 225.3
+Backfilling 209.2
+Vanilla 207.2
+Table 2:Average generated sequence lengths on MT-Bench.Results use 90B-token pretraining
+followed by instruction tuning. Lengths exclude prompt tokens. Each KV strategy averages over all
+nine evaluated routing settings, 80 questions, and two generation seeds (1,440 responses); Vanilla
+averages over 80 questions and two seeds (160 responses). Generation is capped at 1,024 tokens.
+For any budgetss≤s ′, consider a headh∈ Hr withr≤s. Its projectedx, z, δagree becauseu t,≤r
+agrees by prefix invariance; its sharedB, Cagree becauseu t,≤1 agrees. Depthwise convolution
+uses only that head’s channels or the sharedB, Cchannels, so its convolution history and barred
+inputs also agree by induction on tokens. Starting from identical recurrent states, Eq. (5) then gives
+identicalS h,t ando h,t at every token. At masked positions, neither the convolution histories nor the
+recurrent states advance. Finally, the gate and the fixed-boundary statistics in Eq. (9) leave earlier
+normalized groups unchanged, while its triangular projection prevents later heads from modifying
+earlier residual blocks. Thus the complete Mamba residual block is prefix invariant for the same
+token history and padding mask. On a width increase, existing convolution and recurrent states
+remain valid. Exact escalation must backfill the missing residual features and newly activated heads’
+convolution and recurrent states over earlier tokens, proceeding layer by layer because deeper mixers
+depend on the new outputs of earlier layers. Tab. 2 reports how different policies can affect sequence
+length.
+B PROOFS
+B.1 DEEP LINEAR NETWORKS AND TRUNCATEDSVD
+Throughout,A ⋆ =UΣV ⊤ is a compact SVD withΣ = diag(σ 1, . . . , σk),σ 1 ≥ · · · ≥σk >0,
+andA r =UΣM rV ⊤ is its rank-rtruncation, whereM r is the prefix mask of Sec. 2 with single-
+coordinate blocks. Equation
+Arx=U M r (ΣV ⊤x) =
+rX
+i=1
+ui
+ 
+σiv⊤i x,(10)
+shows that a network with dense input mapΣV ⊤, one hidden layer of widthk, and dense readout
+Urealizes everyA r as a prefix. The question is whether inserting hidden layers, which must be
+block-triangular to preserve prefix invariance, restricts this. Thm. 3.4 states that it does not: at any
+depth, and for any choice of the hidden maps but one, the network still computesA ⋆ at full width
+andA r at every deployed prefix.
+For deployed budgetsK={r 1, . . . , rJ }withr J =k, define the block-triangular class
+LK =
+
+G∈R k×k :M rG(I−M r) = 0for allr∈ K 	.(11)
+Lemma B.1(Closure).L K is closed under products and under inversion of its invertible elements,
+contains every diagonal matrix, and satisfiesM rG=M rGMr for allG∈ LK andr∈ K.
+Proof.The last identity restates equation 11. For products,M rGH(I−M r) =M rGMrH(I−
+Mr) +M rG(I−M r)H(I−M r) = 0, sinceM rH(I−M r) = 0andM rG(I−M r) = 0. For
+inverses, fixr∈ Kand writeGin block form with respect toR k =R r ⊕R k−r; thenG=  G11 0G21 G22 
+withG 11, G22 invertible becausedetG= detG 11 detG 22, andG −1 = h G−111 0−G−122 G21G−111 G−122 i hasthe same zero block. Diagonal matrices satisfy equation 11 trivially.
+Proof of Thm. 3.4.We first treat hidden widthsd 1 =· · ·=dL =k. ForL= 1takeG 1 = Σ,
+recovering the factorization in equation 10. ForL≥2, choose arbitrary invertibleG 1, . . . , GL−1 ∈
+17
+[PDF page 18]
+LK and setG L = Σ(G L−1 · · ·G1)−1, which lies inL K by Lemma B.1. The network isx7→
+U GL · · ·G1V ⊤xwith dense endpointsV ⊤ andU, and its full-width product isUΣV ⊤ =A ⋆.
+For the prefix claim, the width-rsubmodel retains the firstrcoordinates after every hidden map
+and reads out through the firstrcolumns ofU, i.e., computesU M rGLMrGL−1 · · ·MrG1V ⊤x. By
+Lemma B.1,M rGLMr =M rGL, soM rGLMrGL−1 =M r(GLGL−1); since products stay inLK,
+repeating the step givesM rGL · · ·G1 =M rΣ = ΣMr. Hence the prefix computesUΣM rV ⊤x=
+Arxfor everyr∈ K. The same identity shows that feedingG 1 the fullV ⊤xor its prefixM rV ⊤x
+gives the same result, so the dense input map need not be masked.
+For general widthsd ℓ ≥k, letE ℓ ∈R dℓ×k embedR k into the firstkcoordinates of layerℓ, and
+define fW1 =E 1G1V ⊤, fWℓ =E ℓGℓE⊤ℓ−1 for2≤ℓ≤L, and readoutU E ⊤L . Each fWℓ placesG ℓ
+in its top-leftk×kblock and is zero elsewhere, hence block-triangular for every boundaryr≤k.
+SinceE ⊤ℓ Eℓ =I k, the unmasked product isU G L · · ·G1V ⊤ =A ⋆. WritingM (ℓ)r for the prefix
+mask on layerℓ, we haveM (ℓ)r Eℓ =E ℓMr andE ⊤ℓ M (ℓ)r =M rE⊤ℓ , so the masked product reduces
+to the width-kcase and equalsA r.
+The theorem shows that depth is free in the linear case: the dense endpoints fix the singular basis,
+and within that basis any invertible block-triangular trunk can be compensated by one further block-
+triangular factor. The simplest instance takesG1 =· · ·=GL−1 =IandG L = Σ, or symmetrically
+Σ1/2 on each endpoint with identity hidden maps, so that each hidden coordinate carries one singular
+direction and widening appendsσ r+1ur+1v⊤r+1xwithout altering the rest.
+Lemma B.2(Squared loss with general input covariance).LetR(M) =E∥y−M x∥ 22 withC x =
+E[xx⊤]≻0, and letA ⋆ minimizeR. Then for everyM,R(M)− R(A ⋆) =∥(M−A ⋆)C 1/2x ∥2F .
+Consequently, ifA ⋆C 1/2x =UΣV ⊤, the minimizer ofRover rank≤risA rC −1/2x with excess riskP
+i>r σ2i .
+Proof.The normal equations giveE[(y−A ⋆x)x⊤] = 0, soR(M) =R(A ⋆)+tr (M−A ⋆)Cx(M−
+A⋆)⊤, which is the stated identity. SinceC 1/2x is invertible,rank(M C1/2x ) = rank(M), so mini-
+mizing over rank≤ris the best rank-rapproximation ofA ⋆C 1/2x , given by Eckart–Young.
+Applying Thm. 3.4 toA ⋆C 1/2x and composing the input map withC −1/2x , which remains dense,
+yields a prefix-invariant deep linear network whose width-rprefix attains the optimal excess risk at
+every deployedr; this is the risk statement following the theorem in the main text.
+C EXPERIMENTALSETTING
+C.1 TRAININGDETAILS
+For LLAMA3.2-1B and NEMOTRON-FLASH-1B we train on a data mixture inspired by the one
+proposed by allal et al. (2025), scaled down and adapted according author recommendations from
+11T to30B tokens, comprising 60% FineWeb-Edu, 20% Stack-Edu, 15% FineMath-4+, and 5%
+Cosmopedia-v2. For PREFIX-LM, unless otherwise specified, we train using Hierarchical Self-
+Distillation (HSD) and Membership-Normalized Gradients (MNG), and choose the same nested
+widths both for PREFIX-LM and Slimmable networks. For LLAMA3.2-1B we choose the nested
+widths corresponding to using3,6and8over the total8attention/KV cache heads; for NEMOTRON-
+FLASH-1B and QWEN3.5-2B we train nested widths corresponding to all of4heads.
+Over all the main experiments, we fix a sequence length of2048and global batch size of1024,
+and use AdamW optimizer with standard parameters and learningηrate separately tuned for each
+method. We found the best ones being consistent across the methods, beingη= 5e−5for both
+architectures. We employ a Warmup-Schedule-Decay (WSD) schedule with a warmup of500steps
+and a linear cooldown phase to0in the last10%of training, following the practice of allal et al.
+(2025).
+18
+[PDF page 19]
+C.1.1 INSTRUCTIONTUNINGDETAILS
+We instruction-tune the 90B-token-pretrained Llama model onyahma/alpaca-cleanedfor
+two epochs (14M total response tokens) (Taori et al., 2023). All parameters are updated using
+response-only cross-entropy averaged equally across widths 0.375, 0.75, and 1.0. We use AdamW
+with a peak learning rate of 2e-5, cosine decay, 1% warmup, weight decay 0.1, and an effective
+batch size of 64. Exact duplicate examples are removed, as are examples exceeding 4,096 tokens.
+C.2 EVALUATIONDETAILS
+C.2.1 BENCHMARKS
+We evaluate zero-shot multiple-choice accuracy on ARC-Challenge, ARC-Easy, HellaSwag, Open-
+BookQA, PIQA, and WinoGrande using the lm-evaluation-harness (Gao et al., 2024). We score each
+answer choice by full-history teacher-forced log-likelihood and report the nativeacc normmetric,
+except for WinoGrande, which usesacc. Scores and per-task mean decode FLOPs/token are aver-
+aged equally across the six tasks, rather than pooling questions or tokens across tasks. FLOPs are
+analytical estimates, not measured latency.
+Evaluation splits.Figure 5 uses the harness’s default evaluation splits: test for ARC-Challenge,
+ARC-Easy, and OpenBookQA, and validation for the other three tasks. The router-training-data
+ablation, its per-dataset breakdown, and the depth-based comparison (Figs. 11 and 14 and Sec. 4.1)
+instead use validation splits for all six tasks. Every evaluation uses the complete selected split.
+Cascading policies.Unless otherwise specified, each language model is frozen and its KL policy is
+fitted on 3,000 FineWeb-Edu documents, with 1,000 disjoint documents for calibration, following
+Sec. 3.4. The resulting policy and threshold vectors are reused across benchmarks without task-
+specific tuning. The task-trained ablation in Sec. C.5.1 replaces these documents with task-specific
+training data.
+C.2.2 GENERATIONQUALITYEVALUATION
+We evaluate on the first turn of all 80 MT-Bench questions, generating two responses per question
+with different random seeds. We use a temperature of 1.0 across all categories and a maximum of
+1,024 generated tokens. Each response is scored independently on a 1-10 scale by GPT-6-Luna with
+low reasoning effort, using FastChat’s MT-Bench single-answer judging prompts (single-v1and
+single-math-v1) (Bai et al., 2024).
+C.2.3 GENERATIONSPEEDUPMEASUREMENTS ANDCOMPARISONS
+Parameter-matched reference.As a timing baseline, we compare PREFIX-LM against a
+parameter-matched dense model, which has the same architecture as Llama-1B aside from the fol-
+lowing modifications: hidden width of 1,664 instead of 2,048, FFN intermediate width of 7,552
+instead of 8,192, and 24 query heads and 6 KV heads instead of 32 and 8, respectively. It retains 16
+layers and a head dimension of 64. Its total parameter count is 918.9M (down from 1.236B), which
+is within0.3%of PREFIX-LM’s effective 916.5M.
+Sparsity-matched reference.As an additional timing baseline, we apply37.5%unstructured spar-
+sity to the dense Llama-1B model’s attention and FFN projection matrices, using randomly selected
+zero locations within each row. Embeddings and the output head remain unchanged. We execute
+this model within vLLM using native PyTorch CSR sparse matrix operations with CUDA graphs
+enabled for decoding.
+Measuring speed.We measure batch-1 decoding latency on an NVIDIA A100, using our optimized
+inference engine for PREFIX-LM and vLLM for the parameter-matched dense baseline, both in
+FP16. We time 127 decode steps per prompt, excluding prefill, reporting the median aggregate
+throughput over five repetitions as milliseconds per token. The dense baseline uses untrained weights
+and serves only as a timing control.
+19
+[PDF page 20]
+C.3 HIERARCHICAL DISTILLATION ON NESTED LOW-RANK REGRESSION
+We study a neural network with one hidden layer of 12 neurons, with trainable linear input and output
+layers and no activations or biases. Each submodel uses a prefix of the hidden neurons, yielding 12
+nested predictors with shared parameters. Inputs are sampled independently and uniformly from the
+unit sphere in 12 dimensions. Targets are generated by a fixed diagonal linear map whose singular
+values are equally spaced from 1.5 to 0.5, without added observation noise. Under this isotropic
+input distribution, the optimal population predictor at each width is the corresponding truncated
+SVD of the target matrix. These optima can be represented simultaneously by prefixes of a single
+network.
+We compare self-distillation from the current full model (SD) with hierarchical self-distillation from
+the next larger submodel (HSD). Teacher predictions are detached during gradient computation,
+whereas the full model is supervised with the true targets in both methods. For this regression
+experiment, distillation uses half-squared Euclidean prediction error, and the training objective av-
+erages the losses equally across all widths. We optimize both factor matrices using plain SGD with
+minibatch size 8 and a constant learning rate. Initial parameter entries are sampled independently
+from a zero-mean Gaussian distribution with standard deviation 0.12.
+We select a separate learning rate for each method via a powers-of-two grid search, minimizing
+the mean final population suboptimality after 5,000 updates across three tuning seeds. The grid is
+extended whenever the minimizing candidate lies at a boundary. We then evaluate the methods on
+five additional seeds, with matched initial parameters and input streams across methods. Figure 3
+reports the comparison over 5,000 SGD updates.
+Population suboptimality is computed exactly as the population half-squared prediction loss above
+the corresponding truncated-SVD optimum, averaged over all widths. Curves show means over the
+five evaluation seeds, and shaded regions indicate one standard error.
+C.4 IMPLEMENTINGEFFICIENTCASCADINGINFERENCE FORPREFIX-LM
+We engineer an optimized PREFIX-LM inference implementation that reuses intermediate compu-
+tations across cascade stages, uses stage-specific packed weights and fused kernels, and reduces
+dispatch overhead through CUDA Graphs with GPU-side conditional execution. Fixed-width base-
+lines receive the same applicable engine optimizations, allowing us to assess the additional benefit
+of progressive inference. Measurements use FP16 weights and activations with FP32 accumulation
+for numerically sensitive operations.
+Numerical precision.Implementation uses FP16 for storage and FP32 for accumulation of logits
+and attention. The use of FP16 over BF16 for cascaded inference is important because intermediate
+computations face numerical issues during accumulation of intermediate accumulations; accumu-
+lations over a subset of channel widths may round differently than an accumulation over the entire
+width of the model. We observed that BF16 exacerbates these issues.
+C.5 ADDITIONALABLATIONS
+C.5.1 ROUTER TRAINING DATA
+We compare FineWeb-Edu-trained and per-task-trained policies, keeping models frozen and policy
+architectures and optimizer searches unchanged. Task-specific policies use up to 3,000 fitting and
+1,000 calibration questions from disjoint training subsets (80/20 for smaller datasets). Both settings
+follow the benchmark protocol in Sec. C.2.1. Task-trained and FineWeb-Edu-trained policies yield
+very similar average accuracy–FLOPs curves (Fig. 11). We therefore use FineWeb-Edu policies
+across tasks, avoiding task-specific retraining.
+C.5.2 ARCHITECTURAL AND PARAMETER-COUNT COSTS
+A natural question is how big the gap between between PREFIX-LM and Slimmable architectures
+is and how much of it depends on the sparsity introduced by triangular weights. Understanding this
+decomposition provides useful insights to predict how scaling the model size affects its performance.
+The plot in Fig. 10(a) is obtained by averaging the ones in Fig. 12 over training budgets. Hereafter
+20
+[PDF page 21]
+0 1 2 3 4
+38
+40
+42
+44
+46
+48
+50
+Mean score (%)
+Llama-3.2-1B
+0 1 2 3 4
+Nemotron-Flash 1B
+0 2 4 6 8
+Qwen3.5-2B
+Mean ideal decode GFLOPs/token
+Model: PREFIX-LM Slimmable Dense Policy data: FineWeb-Edu Task-trained
+Figure 11:Task-specific router training offers little average benefit over FineWeb-Edu.Aver-
+aged over six tasks, both training sources yield similar accuracy–FLOPs curves for PREFIX-LM and
+Slimmable. This supports reusing FineWeb-Edu-trained policies across tasks.
+0 20 40 60 80
+0.0
+0.1
+0.2CE gap (nats)
+2.5B
+54%
+46%
+56%
+44%
+58%
+42%
+60%
+40%
+0 20 40 60 80
+5B
+58%
+42%
+59%
+41%
+61%
+39%
+62%
+38%
+0 20 40 60 80
+10B
+91%
+9% 62%
+38%
+64%
+36%
+64%
+36%
+0 20 40 60 80
+20B
+65%
+35%
+62%
+38%
+63%
+37%
+63%
+37%
+Active learnable parameters (millions)
+Gap: Architecture Parameters T otal
+Figure 12:Independent-model loss-gap decomposition:the decomposition between indepen-
+dently trained PREFIX-LM and Slimmable architectures is stable across training budgets.
+we provide the details behind the analysis and the extended results, showing that the error gap
+decomposition is approximately constant across training token budgets.
+This comparison is carried out using independently trained models: the respective architecture are
+fixed at the one supporting the12nested submodels, but we train them separately, for the total
+training budget. In the case of PREFIX-LM, it means that we fix the block triangular structure
+needed to support prefix-invariance with all the submodels, which leaves the model with less active
+parameters. This is intended to eliminate the confounder of nested model optimization, which would
+favor PREFIX-LM because it optimizes all the model at each step (see Fig. 9(c-d)).
+To show how the gap decomposes, we compare across each supported width:
+•L T : the loss of the PREFIX-LM architecture. In particular, the model still supports prefix-
+invariance across all the12submodel, but is trained only to serve one of them.
+•L S: the loss of Slimmable architecture, which corresponds to a version of the original
+architecture that uses a fraction of attention heads and projection dependent of the chosen
+width
+•L D: the loss of a parameter-matched dense version of the architecture, obtained by properly
+resizing the dimensions of attention heads and projections. We found empirically that this
+LD andL S lie in the same parameter-loss front for this study on GPT-2.
+Given these references, the total gap decomposes as:
+LT −L S| {z }
+total gap
+=L T −L D| {z }
+architectural component
++L D −L S| {z }
+parameter-count component
+.
+The first component measures the remaining disadvantage of PREFIX-LM at a matched parameter
+budget, while the second measures the loss increase associated with reducing the dense model’s
+parameter count to that budget.
+C.5.3 LOSS EVALUATION FOR COMPLEX TASKS
+Our main results mainly consider commonsense downstream tasks, while evaluation on math and
+code, usually regarded as more complex tasks, are not considered. This is not related to the capa-
+21
+[PDF page 22]
+200 600 1000
+2.2
+2.4
+2.6
+Held-out cross-entropy↓
+(a) Mixture validation
+200 600 1000
+1.6
+1.8
+2
+(b) Math: GSM8K
+200 600 1000
+1.4
+1.5
+1.6
+1.7
+(c) Code: MBPP
+Active learnable parameters (millions)
+Method: PREFIX-LM Slimmable Dense full·30BTokens: 30B 90B
+Figure 13:Optimization on complex tasks for Llama3.2-1B:both PREFIX-LM and Slimmable
+correctly optimize for tasks in the training mixture usually regarded as more difficult (math and
+code). This suggest that, on a properly sized training horizon like the one proved by allal et al.
+(2025), the elastic models can reach similar downstream performance on these tasks too. The train-
+ing recipe used in this work is≈367×shorten the one found optimal from the authors, hence why
+even the baseline has no competitive performance on those tasks.
+bilities of our models, but only to practical considerations regarding model training for these tasks.
+As outlined by allal et al. (2025), good performance in code and math only emerge already for
+a traditional non-nested architecture after extended training. In particular, they consider the same
+LLAMA3.2-1B of our study and pretrain it with a similar recipe for11T tokens. roughly367×the
+chinchilla training budget allocated in this study. Under that setting, they prove performance similar
+to the official pretrained checkpoint from Meta.
+However, to show that slimmable models and in particular PREFIX-LM do not hurt the optimization
+capabilities for more complex tasks, in Fig. 13 we show that the loss scales across widths and training
+budgets similarly for (a) our held-out test set which resambles the composition of the training data
+mixture, (b) the external GSM8K dataset for math domain and (c) MBPP for code. In particular,
+both methods show that under scaled training the full model reaches performances closer to the
+dense vanilla reference.
+C.5.4 REPLACINGKDWITHHSD
+As in Slimmable Networks, also PREFIX-LM can be trained successfully with standard self-
+distillation from the full model, HSD is not a requirement of the architecture. Distilling smaller
+submodels from a larger one is standard for many-in-one models (Hinton et al., 2015; Yu et al.,
+2019). HSD changes only the choice of teacher: each submodel learns from the next larger one
+instead of from the full model. This is motivated by evidence that distillation degrades when the
+capacity gap between teacher and student is large, and that intermediate teachers help (Mirzadeh
+et al., 2019). In slimmable networks, such a chain is impractical because each additional teacher
+output requires a separate forward pass. Under prefix invariance, all K outputs come from a single
+pass, so adjacent-teacher distillation is free. The ablation in Sec. C.5.4 on GPT-2 replaces HSD
+with standard KD from the full model, with everything else fixed. The full model reaches a loss
+of3.461with HSD and3.494with KD (+0.033). HSD also has system benefits (Sec. A.1): in the
+same setup, it gives 7% higher training throughput and 15% lower peak memory than KD.
+CE CE+HSD CE+KD KD-HSD KD excess (%)
+Mean over 12 submodels 3.969 3.863 3.867 0.005 0.12
+Full model 3.465 3.461 3.494 0.034 0.97
+Table 3:HSD provides better distillation than KD:held-out cross-entropy loss on GPT-2 shows
+that HSD is a better distillation loss than standard KD.
+22
+[PDF page 23]
+C.6 PER-DATASETCASCADINGRESULTS
+Figure 14 breaks down the router-training-data comparison in Fig. 11 by dataset for PREFIX-LM
+and Slimmable. FineWeb-Edu-trained and task-trained policies are evaluated on the same complete
+validation splits, with fixed-width submodels and dense checkpoints as controls, following the pro-
+tocol in Sec. C.2.1. Thresholds are fixed before validation evaluation, and Slimmable cascading
+inference retains its cumulative FLOP cost.
+20
+25
+30
+35
+ARC-Challenge
+Llama-3.2-1B Nemotron-Flash 1B Qwen3.5-2B
+35
+40
+45
+50
+55
+60
+ARC-Easy
+25
+35
+45
+55
+HellaSwag
+25
+30
+35
+40
+OpenBookQA
+55
+60
+65
+70
+75
+PIQA
+0 1 2 3 4
+45
+50
+55
+60
+WinoGrande
+0 1 2 3 4 0 2 4 6 8
+Ideal decode GFLOPs/token
+Model: PREFIX-LM Slimmable Dense Policy data: FineWeb-Edu Task-trained
+Figure 14:The accuracy–compute trade-off varies across datasets.Task-wise validation results
+underlying Fig. 11, with scores shown in percent. Curves compare FineWeb-Edu-trained and task-
+trained policies; markers denote fixed widths and dense references. PREFIX-LM often reaches
+comparable scores with less computation, but Slimmable reaches higher maximum scores on some
+tasks. Each row uses the same score scale across models.
+23
+[PDF page 24]
+10−3
+10−2
+10−1
+100
+width 1/12 width 2/12 width 3/12 width 4/12
+10−3
+10−2
+10−1
+100
+width 5/12 width 6/12 width 7/12 width 8/12
+0 2,000 4,000
+10−3
+10−2
+10−1
+100
+width 9/12
+0 2,000 4,000
+width 10/12
+0 2,000 4,000
+width 11/12
+0 2,000 4,000
+width 12/12
+steps
+Suboptimality to the truncated-SVD optimum
+SD SD + MNG HSD HSD + MNG
+Figure 15:Convergence of each width.Suboptimality of each prefix width relative to its own
+truncated-SVD optimum (rank equal to the width), for SD and HSD without (solid) and with
+(dashed) MNG. Lines show the mean over five seeds and shaded bands±one standard error.
+C.7 MEMBERSHIP-NORMALIZED GRADIENTS ON NESTED LOW-RANK REGRESSION
+All language models in this paper are trained with AdamW, which normalizes each coordinate’s
+update by the running magnitude of its own gradient. A constant per-block rescaling of the gradient
+therefore cancels up to the effect ofϵ, and MNG has little effect in those runs. To isolate what MNG
+does, we evaluate it with plain SGD, which has no such invariance.
+Setup.We reuse the nested low-rank regression of Sec. C.3 without modification: a one-hidden-
+layer linear network with 12 hidden neurons andK= 12nested widths, the same data distribution,
+initialization, minibatch size, and evaluation protocol. The only change is the gradient rescaling.
+Hidden neuronrparticipates in the losses of the widthss≥r, so its gradient carries the factor
+cr = (K−r+ 1)/Kof Eq. equation 7; MNG multiplies the gradient of the parameters of neuronr
+by1/c r. We compare four configurations: SD and HSD, each with and without MNG. The learning
+rate is selected separately for each configuration with the grid search of Sec. C.3.
+Results.Figure 15 reports the suboptimality of each width relative to its truncated-SVD optimum.
+MNG acts where equation 7 predicts.At width 1 the factor isc 1 = 1, and with HSD the curves with
+and without MNG perform similarly. The effect grows with width, asc r decreases to1/Kfor the
+last neuron.
+With SD, MNG lowers the suboptimality at every width above the smallest.The gap is widest at the
+largest widths, where after 5,000 steps the suboptimality is approximately3×lower with MNG.
+With HSD, MNG accelerates convergence at the larger widths.At width 12, HSD with MNG reaches
+a suboptimality of2×10 −3 in roughly 700 steps, against 1,700 without. Both variants reach ap-
+proximately the same value by the end of training.
+HSD converges faster than SD in all cases.With or without MNG, HSD is more than an order of
+magnitude closer to the optimum than SD at every width after 5,000 steps.
+24

@@ -1,0 +1,1430 @@
+[PDF page 1]
+Neural Engineering with Weight-Space Programming: Efficient Tabular
+Predictors Built by LLMs
+Janis Zenkner * 1 Christian Bartelt * 1 Markus Herre * 1 Mihail Birsan 1
+1CORE Lab, TU Clausthal, Clausthal-Zellerfeld, Germany
+Abstract
+Tabular foundation models (TFMs) are the most
+accurate tabular predictors, but they pay for this
+accuracy at every prediction: each query condi-
+tions on the training data again, and the data, or
+a cache derived from them, must ship with the
+model. Cheaper predictors, such as tree ensem-
+bles and distilled networks, give up accuracy, and
+all of them set their parameters by optimisation.
+We ask whether a small predictor obtained with-
+out optimisation can strike a better balance. We
+propose CoreTab, a weight space programming
+(WSP) framework in which a general-purpose
+large language model (LLM) agent engineers ev-
+ery weight of a sparse ReLU network from the
+training data, under a contract that forbids fitting.
+Only this network is deployed; it needs no LLM,
+no training data and no cache. On 30 binary clas-
+sification tasks from TabArena, the engineered
+networks lie on the Pareto front of ROC-AUC and
+inference time. With a median of 238 nonzero
+weights, they are level with an EBM, a tuned
+RealMLP and default CatBoost and slightly be-
+hind tuned CatBoost; they predict faster than ev-
+ery tree model on the same CPU and 238× faster
+than TabPFN-3.5 with a KV cache on a GPU.
+Trained by gradient descent, the same architec-
+ture is worse on 22 of 30 tasks, which supports
+our hypothesis that what holds small networks
+back is how their weights are set. Finally, given
+TabPFN-3.5 as a teacher, an engineered student
+is as accurate as a distilled MLP while remaining
+sparser and faster.
+*Equal contribution 1CORE Lab, TU Clausthal, Clausthal-
+Zellerfeld, Germany. Correspondence to: Janis Zenkner
+<janis.zenkner@tu-clausthal.de>.
+Preprint. December 2, 2026.
+10−3 10−2 10−1
+Inference time per 1K rows (s) (median)
+0.79
+0.80
+0.81
+0.82
+0.83
+0.84
+0.85
+0.86T est AUC (median over tasks)
+Optimal
+Fitted
+Distilled
+Conditioned
+Engineered
+Default
+T uned
+Pareto front
+CatBoost
+CoreWSP
+CoreWSP arch., gradient-trained
+Decision tree
+EBM
+HyperFast (fine-tuned)
+HyperFast (generated)
+Linear model
+Random forest
+RealMLP
+TabPFN-3.5 (KV cache)
+TabPFN-3.5 (no cache)
+TabPFN-3.5-Fast (KV cache)
+TabPFN-3.5-Fast (no cache)
+TabPFN→MLP (distilled)
+CoreWSP
+(zero-shot)
+Figure 1.Accuracy versus inference time.Median test AUC
+against median inference time per 1,000 rows (log scale) over 30
+tasks; each task’s value is the median over its 4 splits. Inference
+times are measured on a GPU for the TFMs, RealMLP and Hy-
+perFast, and on a CPU for all other methods, including CoreWSP.
+CoreWSP lies on the Pareto front (dashed line). Its accuracy is
+level with EBM, tuned RealMLP and default CatBoost and slightly
+below tuned CatBoost, and it is faster than every tree model on the
+same CPU and 238× faster than TabPFN-3.5 with a KV cache on
+a GPU.
+1. Introduction
+Tabular data are common in applications such as medicine,
+finance and industry (Borisov et al., 2022; Shwartz-Ziv &
+Armon, 2022). In many of these applications, a model is
+trained once and then makes predictions for new rows as
+they arrive, for instance to score credit applications or to
+predict customer churn. Over its deployment, such a model
+is queried far more often than it is trained, so the cost of
+inference outweighs the cost of training in relevant appli-
+cations. This holds especially for high-throughput scoring,
+under latency limits and on devices without a GPU.
+1
+arXiv:2612.01168v1  [cs.LG]  1 Dec 2026
+[PDF page 2]
+Weight-Space Programming for Tabular Prediction
+Tabular foundation models (TFMs) (Hollmann et al., 2023a;
+2025; Prior Labs, 2026; Qu et al., 2025; Zhang et al., 2025)
+are the state of the art in tabular prediction: they lead the
+TabArena benchmark (Erickson et al., 2025) by a wide mar-
+gin. However, they pay for this accuracy at every inference.
+A TFM predicts by in-context learning: a pretrained trans-
+former receives the training rows together with the rows to
+predict, so every prediction conditions on the training data
+again. A key–value ( KV) cache stores the transformer’s
+keys and values for the training rows, so that they are not re-
+computed but every later prediction still attends to all cached
+rows. The cache thus reduces the work without removing it:
+the cost recurs with every batch of queries for as long as the
+model is deployed, and the training data, or a cache derived
+from them, must ship with the model.
+Cheaper predictors exist like tree ensembles such as
+gradient-boosted decision trees (GBDTs) (Chen & Guestrin,
+2016; Ke et al., 2017; Prokhorenkova et al., 2018), ran-
+dom forests (Breiman, 2001) and explainable boosting ma-
+chines (EBMs) (Nori et al., 2019). Those have long been the
+standard for tabular prediction. They are fast and compact
+but trail TFMs in accuracy (Figure 1). Default CatBoost
+fitted on 10,000 rows needs 2.8 ms on CPU per 1,000 predic-
+tions while TabPFN-3.5 (Prior Labs, 2026) withKV caching
+needs 0.10 s per 1,000 predictions on a GPU and 22 s on 8
+CPU threads. Distillation, in turn, exploits properties of both
+families by training a small student network on a TFM’s
+predictions, but it needs a teacher and gradient training, and
+it produces a dense network. Different as these approaches
+are, they share one trait: all of them set their parameters by
+optimisation. This raises the question of whether a small
+predictor obtained in a different way could strike a better
+balance between accuracy and inference cost.
+We argue that what holds small neural networks back is
+not the network but how its weights are set. A ReLU net-
+work can express what trees compute: sharp thresholds,
+lookups over categories and zero weights for irrelevant
+columns. Whether a trained network actually computes
+such functions, however, depends on its inductive bias, and
+for neural networks this bias comes largely from gradient
+descent, not from the architecture alone. Gradient descent
+favours smooth, low-frequency functions (Rahaman et al.,
+2019), is hurt by uninformative features and learns in a
+rotation-invariant way (Ng, 2004). Tabular targets, in con-
+trast, are often irregular, depend on few features and are
+tied to individually meaningful columns (Grinsztajn et al.,
+2022). This mismatch helps explain why neural networks
+long trailed tree ensembles on tabular data (Grinsztajn et al.,
+2022; McElfresh et al., 2023). Setting the weights without
+gradient descent replaces this implicit bias with an explicit
+one: a small network whose weights are chosen to encode
+rules could keep its speed while avoiding the mismatch.
+Setting weights without optimisation has recently become
+possible. Large language models ( LLMs) can read and
+write the weights of neural networks without gradient de-
+scent; Takehi et al. (2026) call this weight-space program-
+ming (WSP). So far, however,WSP has been applied in sim-
+pler settings, which spare the LLM the hardest part: the rule
+is known in advance (game agents and simulators (Lehmann,
+2026)), the training data are small (Garrido-Merchán, 2026;
+Varam et al., 2026) or the task lies in a narrow domain (Lind-
+holz et al., 2026). Tabular prediction offers none of these
+simplifications. The rule must be inferred from thousands
+of noisy rows, and strong learners set a high bar.
+LLMs have been used in tabular prediction before, but not to
+engineer network weights. In TabLLM (Hegselmann et al.,
+2023), the LLM is itself the predictor. CAAFE (Hollmann
+et al., 2023b) and FeatLLM (Han et al., 2024) wrap a fit-
+ted learner: the LLM contributes features or rules, and an
+optimised model makes the prediction. Talking Trees (Yaku-
+shev et al., 2025) and CLIPPER (Kumar et al., 2026) let the
+LLM write trees and rules. Their reported gains concentrate
+in few-shot and low-resource settings, and against CART,
+rule learners or other few-shot methods rather than strong
+learners trained on full data. None of them engineers the
+weights of a neural network from full tabular training data
+at benchmark scale. It therefore remains open whether an
+LLM, reading only the training data, can engineer a small
+network that competes with strong tabular learners.
+To answer this question, we propose CoreWSP, a WSP
+framework in which the LLM writes the predictor instead
+of being it. An LLM agent inspects the training rows and
+engineers every weight of a small ReLU network, either as
+a literal value or as a formula on statistics of the rows. A
+contract excludes optimisers, iterative fitting and fitted esti-
+mators throughout, so every weight comes from the agent.
+Over at most 20 rounds, the agent refines its network with
+feedback from development folds of the training data, and
+it locks one network before any test data are seen. Only
+this network is deployed: it needs no LLM, no training
+data and no cache, and at inference it applies per-column
+preprocessing followed by a few sparse matrix products.
+We evaluate CoreWSP on 30 binary classification tasks
+from TabArena, each with 4 train/test splits. Across these
+tasks, CoreWSP lies on the Pareto front of accuracy and
+inference time (Figure 1). Our contributions and findings
+are as follows.
+• CoreWSP,a protocol for writing tabular predictors
+from data under a contract that forbids fitting.
+• Small, fast, explicit predictors.The written networks
+have a median of 238 nonzero weights. They are more
+accurate than decision trees and random forests, level
+with EBMs, a tuned RealMLP (Holzmüller et al., 2024)
+2
+[PDF page 3]
+Weight-Space Programming for Tabular Prediction
+and default CatBoost (Prokhorenkova et al., 2018), and
+slightly behind tuned CatBoost. On the same CPU,
+they predict faster than every tree model, and they are
+238× faster than TabPFN-3.5 with a KV cache on a
+GPU.
+• Neural engineering versus gradient descent.Most
+of the accuracy comes from the written per-column fea-
+tures. Beyond that, the written rule units add a gain that
+gradient descent does not find in the same architecture:
+CoreWSP is more accurate than the gradient-trained
+network on 22 of 30 tasks. This is in line with our
+hypothesis that the difficulty lies in how the weights
+are set.
+• Neural engineering versus distillation.On one split,
+a network that the agent engineers from TabPFN-3.5’s
+predictions instead of the labels is as accurate as a
+distilled multilayer perceptron (MLP) and faster.
+• Few training rows.With 500 training rows, CoreWSP
+loses less accuracy than CatBoost and about as little
+as TabPFN-3.5. Column names did not generally help,
+but the LLM recognised most domains even without
+them, so whether domain knowledge helps requires a
+more controlled study.
+• Where it falls short.CoreWSP trails on the tasks
+where TFMs lead every non-TFM method, and on a
+few smooth or high-dimensional tasks where fitted
+learners nearly match TabPFN-3.5. These shortfalls
+motivate a controlled synthetic study of which func-
+tions can be written into weights.
+This paper presents an initial version of CoreWSP, limited to
+binary classification and a single LLM (Claude Opus 5.5).
+2. Background
+Problem setting.We consider binary classification on
+tabular data. The training set D={(x i, yi)}ni=1 contains
+heterogeneous numerical and categorical columns with miss-
+ing values, and labels yi ∈ {0,1}. It comes with metadata
+m: the column names, the category labels, the positive class
+and the name of the task. The goal is a predictor f that
+maps a new row x to a score. A predictor incurs two costs:
+building it, which is paid once, and evaluating f(x), which
+is paid for every query. Following Section 1, we focus on
+the second, that is, on the inference time per 1,000 rows and
+on what must be deployed to computef(x).
+Four ways to obtain a predictor.We distinguish four
+ways to obtain a predictor which we use throughout the
+paper. They differ in how the parameters are set and in what
+inference requires.
+Fit.A learning algorithm A maps the training set to a pre-
+dictor by optimisation, f=A(D) . Trees, GBDTs, EBMs
+and MLPs are obtained in this way. Onlyfis deployed, so
+the inference cost depends onfbut not onn.
+Condition.A network gθ, pretrained once on synthetic
+tasks, predicts by conditioning on the training set, ˆy=
+gθ(x| D). This is how TFMs predict. The deployed model
+therefore comprises gθ together with D or a cache derived
+from it. TabPFN offers two modes: it stores either only
+the preprocessed training set, which every prediction re-
+encodes, or also the transformer’s keys and values for it, the
+KV cache, to which later predictions attend.
+Distill.A student network fD is fitted by gradient training to
+the predictions of a teacher, typically a TFM, on D and pos-
+sibly on perturbed rows. Only the student, a dense network,
+is deployed, but building it requires the teacher.
+Engineer.A pretrained model M maps the training set,
+and possibly its metadata, to the weights of a network,
+fD =M(D, m), without optimisation on the task at hand.
+Only fD is deployed. We distinguish two cases: M be-
+ing a hypernetwork (Ha et al., 2016) that was pretrained
+on a distribution of tasks for exactly this mapping and pro-
+duces the weights in a single forward pass, as in HyperFast
+(Bonet et al., 2024) and M being a general-purpose LLM
+that was never trained for this mapping; it sets the weights
+by reasoning over the data, as in CoreWSP.
+Fit and Distill differ in their target, the labels or a teacher’s
+predictions, but not in their mechanism: both set the param-
+eters by optimisation on the task at hand. Engineer, like
+Fit and Distill, deploys a standalone network, but it sets the
+parameters without optimisation on the task. This is the
+contrast on which our hypothesis in Section 1 rests. Within
+the Engineer way, CoreWSP differs from hypernetworks in
+that the mapping itself is not learned.
+Weight-space programming.Takehi et al. (2026) show
+that frontier LLMs can read the weights of a neural network
+and write or edit them without gradients. A precursor are In-
+terpretation Networks (I-Nets) (Marton et al., 2022; 2024b),
+which read a network’s weights with another network that
+must be trained up front for one family of functions. WSP
+replaces this trained network with a general-purpose LLM
+and adds the opposite direction, writing. CoreWSP uses
+only the writing mode: the network is built from scratch,
+without gradients at any point.
+Written networks.CoreWSP engineers networks of the
+form
+f(x) =W L ReLU
+ 
+· · ·ReLU(W1 ϕ(x) +b1)· · ·
+
++b L,
+(1)
+3
+[PDF page 4]
+Weight-Space Programming for Tabular Prediction
+whose output is a logit. Both the per-column preprocessing
+ϕ and all weights Wℓ and biases bℓ are written, either as
+literal values or as formulas on statistics of D. The weight
+matrices are sparse, so inference amounts to a few sparse
+matrix products.
+This function class can carry the rules that trees compute.
+Let z=ϕ(x) denote the preprocessed row. A sharp thresh-
+old on column j needs two hidden units, combined by the
+next layer:
+ReLU
+ 
+k(zj −t)
+
+−ReLU
+ 
+k(zj −t)−1
+
+(2)
+is 0 for zj ≤t and 1 for zj ≥t+ 1/k , where k sets the
+sharpness of the step. A lookup over categories assigns each
+one-hot category its own weight, and an irrelevant column
+receives zero weights. Finally, a unit ReLU
+ Pd
+r=1 sr −
+(d−1)
+
+over d such indicators sr outputs 1 exactly when
+all of them are 1; it thus implements a conjunction, like a
+path in a decision tree. In this way, each hidden unit of a
+written network can implement one readable rule.
+3. Method: A Framework for Writing Tabular
+Predictors
+CoreWSP (Figure 2) obtains a predictor by using a general-
+purpose LLM in theEngineerway (Section 2). Given
+training data D and metadata m, an LLM agent writes the
+preprocessing ϕ, the weights W1, . . . , WL and the biases
+b1, . . . , bL of a ReLU network of the form Equation (1).
+The framework has three components. Theagent, an LLM,
+inspects the task and engineers the network. Theenviron-
+mentgives the agent access to the data, enforces the contract
+and evaluates candidate networks. Theprotocolfixes the
+budget, separates development from test data and locks one
+final network. None of these components is tied to a spe-
+cific LLM, task or architecture; this paper instantiates the
+framework for binary classification. We describe a run in
+order: what the agent sees, what counts as writing, what the
+agent writes, how it refines its network, how one network is
+locked and what is deployed.
+What the agent sees.The agent works in a sandboxed
+shell with full read access to all development rows and their
+labels, with the original column names and with categorical
+values as strings. It writes its own analysis scripts, using
+numpy, pandas and scipy, to compute descriptive statistics
+of any kind. It also receives the metadata m defined in
+Section 2. Finally, the agent receives a specification of its
+output: the contract described next; the network format, with
+a fixed menu of preprocessing steps; and the architecture, a
+ReLU network of free depth and width without a size cap,
+whose single linear output unit gives a logit that is read
+through a sigmoid. The agent never sees test data, test labels
+or test feedback. The sandbox denies reads of test rows and
+results, and also of every other split of the same dataset,
+since the training rows of those splits contain this split’s test
+rows.
+The contract.The contract makes precise what “without
+optimisation on the task” means. It allows descriptive statis-
+tics of any kind, literal values, formulas that set a weight
+from a statistic chosen by the agent, and preprocessing from
+the fixed menu. It forbids optimisers and iterative fitting,
+closed-form model fitting, automated search over config-
+urations, fitted or pretrained estimators, and memorising
+rows. The boundary lies between setting one weight and
+fitting many. A statistic sets one weight because the agent
+chose it for that weight, as when a log-odds ratio becomes
+an output weight. Fitting, in contrast, sets many weights
+jointly to minimise a loss, as logistic regression does even
+in closed form. Forbidding pretrained estimators also keeps
+the agent from handing the mapping to a trained model, such
+as a hypernetwork or a TFM, so every weight comes from
+the agent’s own reasoning. Static checks reject forbidden
+operations before a program runs, and every run is audited.
+What the agent engineers.The agent writes every pa-
+rameter of Equation (1) explicitly, through three kinds of
+decisions.Features: for each column, it chooses a trans-
+formation from the menu (clipping, logarithms, quantile
+maps, bins, missing-value indicators and encodings of cat-
+egories) and takes its parameters, such as cut points or a
+category’s positive rate, from the data. Single-column steps
+such as Equation (2) can be written directly into ϕ as clip-
+and-rescale steps.Architecture: it chooses the depth and
+the widths per task.Weights: it writes each weight either as
+a literal value or as a formula on a statistic. Literal values
+serve for the wiring, structural coefficients and the biases
+of AND and OR units; formulas serve, for example, for a
+cut point at the gap between the classes used as a bias, or
+a log-odds ratio used as an output weight. A conjunction
+of k conditions, for instance, becomes one unit with bias
+−(k−1), as shown in Section 2.
+Worked example.Figure 3 shows the locked network of
+one run (churn, split 4), which illustrates these decisions.
+The agent first identified rules that are pure churn on the
+development rows: an international plan combined with
+many international minutes or few international calls, no
+voice-mail plan combined with a high total charge, and
+many service calls combined with a low total charge. It read
+each threshold off the data, placing it in the gap between
+the most extreme non-churner and the nearest churner, for
+example between 13.0 and 13.1 international minutes, or at
+a total charge of 74.0 with slope25 = 1/gap width.
+The single-column steps went into ϕ: x5 rises from 0 to 1
+between 13.0 and 13.1 international minutes, x6 = 1 for
+4
+[PDF page 5]
+Weight-Space Programming for Tabular Prediction
+Tabular task
+rows + semantics
+LLM agent
+writes the weights ϕ, W1, . . . , WL
+Environment
+5-fold check
+Lock
+smallest near-best
+Test
+scored once
+Deploy
+no LLM, no data
+/table ♂robot ♂project-diagra¶ /flask 🔒 /clipboard-check ♂¶icrochip
+♂redofold AUCs, out-of-fold scores, network· ≤20 rounds
+intl
+plan
+intl
+min
+svc
+calls churn
+1 13.6 3 1
+0 12.4 1 0
+0 12.0 5 1
+...
+3,333 rows × 19 cols
+“Churn is the OR
+of four rules, e.g.
+intl plan & intl
+minutes > 13.05 . . . ”
+h1 = [ 2x8 +x 5
++x 6 −2 ]+
+fold AUCs
+.91 .96 .87 .94 .95
+cv_auc = 0.927
+round 1: 55 nonzero
+round 2:19nonzero
+same cv_auc
+🔒 round 2
+test AUC0.941
+TabPFN-3.5: 0.944
+1.4 KB
+0.2 msper 1,000 rows
+on a CPU
+♂searchExample from our evaluation: churn (TabArena split 4)
+/da◎abaseConstruction: development data only 👁Evaluation 🚀Deployment
+Figure 2.The CoreWSP framework.An LLM agent engineers every weight of a ReLU network; the environment scores it on the
+development folds and feeds the results back, round by round. One network is locked, scored once on the test split and deployed without
+the LLM or the data. Bottom row: the values of one actual run from our evaluation (churn, split 4; hypothesis shortened; [·]+: ReLU),
+whose locked network Figure 3 shows in full.
+at most two international calls, and x7 = 1 for at least
+four service calls. The remaining inputs are the four charge
+columns x1, . . . , x4, whose sum is the total charge, and the
+indicators x8 of an international plan and x9 of a voice-
+mail plan. Each conjunction became one ReLU unit, with
+[·]+ = max(0,·), whose bias requires all of its conditions;
+a negative weight larger than any possible charge switches
+a unit off:
+h1 = [2x8 +x 5 +x 6 −2] +,
+h2 =
+h
+25
+X
+i≤4
+xi −974.5x 9 −1850.5
+i
++
+,
+h3 =
+h
+473.1x 7 −8.33
+X
+i≤4
+xi
+i
++
+.
+Thus, h1 is positive only with an international plan and
+either many international minutes or few international calls,
+h2 only for a total charge above 74.0 without a voice-mail
+plan, and h3 only with at least four service calls and a total
+charge below 56.8.
+The output bias, −3.72, is the log-odds of churn outside
+the rules (2.4%), and each output weight is the log-odds of
+x8intl plan: 1 if yes
+x5intl minutes: clip to[13.0,13.1], rescale to[0,1]
+x6intl calls: clip to[2,3],3− ·
+x9voice-mail plan: 1 if yes
+x1day charge, clipped
+x2evening charge, clipped
+x3night charge, clipped
+x4intl charge, clipped
+x7service calls: clip to[3,4],· −3
+preprocessingϕ
+h1
+b=−2
+h2
+b=−1850.5
+h3
+b= 0
+z
+b=−3.72
+p=σ(z)
+2
+1
+1
+−974.5
+25(x 1..x4)
+−8.33(x 1..x4)
+473.1
+8.94
+9.78
+9.04
+Figure 3.An engineered neural network(churn, split 4) with ev-
+ery stored weight and bias (rounded; dashed: negative; 19 nonzero
+parameters). Each hidden unit implements one readable rule, and
+the output adds up the rules’ log-odds; no weight is fitted.
+its rule’s smoothed churn rate minus this bias. No gradient
+step and no fit are involved. With 19 nonzero parameters,
+the network reaches a test area under the receiver operating
+characteristic curve (AUC) of 0.941, compared with 0.944
+for TabPFN-3.5, 0.942 for CatBoost, 0.926 for a random
+forest and 0.887 for a decision tree.
+Construction loop.The agent refines its network over
+rounds, with feedback from development folds only. The
+training rows of the split are divided into 5 stratified de-
+velopment folds, and the agent sees all development rows
+while writing. In each round, the agent submits its network.
+For every fold, the environment evaluates the formulas on
+the other folds and scores the resulting network on the held-
+out fold. The round’s score, cv_auc, is the mean of the
+5 fold AUCs. Because formulas are re-evaluated per fold,
+cv_auc measures a written rule rather than values tuned
+to the held-out fold. Literal values, in contrast, are read
+from all development rows, so cv_auc can be optimistic
+for them; the test score is unaffected.
+As feedback, the agent receives the fold AUCs, the pooled
+out-of-fold AUC, the out-of-fold score of every development
+row and the network built on all development rows, whose
+activations it can inspect. It can then revise any part of
+the network, from the preprocessing and the architecture to
+individual weights, testing one hypothesis per round. The
+budget is at most 20 rounds, failed rounds count against
+it, and the agent decides when to stop. The first round is
+written before any score. We call this network CoreWSP
+(zero-shot): it is zero-shot with respect to feedback, not
+to data, since the agent has full access to the development
+rows.
+Locking and evaluation.When the agent stops, the envi-
+ronment locks the smallest network, measured by its number
+of nonzero weights, whose cv_auc lies within 0.001 of
+5
+[PDF page 6]
+Weight-Space Programming for Tabular Prediction
+the best round. This rule favours small networks without
+capping what the agent may engineer. The locked network
+is evaluated once on the test split. Earlier rounds, such as
+the zero-shot network, are scored on test only after all runs
+have ended.
+The deployed artifact.Only the preprocessing ϕ and the
+weights and biases are deployed. Inference applies ϕ and
+then L sparse matrix products with ReLUs in between; it
+needs no LLM, no training data and no cache. Like every
+predictor obtained by Fit, Distill or Engineer, and unlike
+Condition (Section 2), the deployed network therefore has
+an inference cost that depends on its own size and not on
+the number of training rowsn.
+4. Experimental Setup
+Tasks.We use all 30 binary classification tasks of
+TabArena-v0.1 (Erickson et al., 2025). Each task is evalu-
+ated on 4 of TabArena’s outer train/test splits, namely folds
+0 and 1 of repeats 0 and 1 (TabArena split indices 0, 1, 3 and
+4), which gives 120 task-splits. On each split, the training
+rows form the development data, divided into 5 folds as
+described in Section 3. The test rows are never seen by the
+agent.
+CoreWSP.The agent is Claude Opus 5.5 at reasoning ef-
+fort xhigh, run as a Claude Code agent. Arunis one fresh
+agent session that writes and locks one network, and each
+task-split receives one run, for 120 runs in total. All tasks
+share the same instructions and contract, rendered per task
+with the task name, the numbers of rows and columns and
+the positive class. These instructions were written before
+the first run and were not changed during the study, apart
+from file paths. We report two variants: the locked network,
+CoreWSP, and the network of the first round, CoreWSP
+(zero-shot). Building all 120 networks, a cost paid once
+per task-split (Section 2), took 80.5 hours of wall time and
+26.1M output tokens, and cost $1,224 at list price.
+Baselines.We group the baselines by the way in which
+they obtain a predictor (Section 2). Each baseline is built on
+all development rows and scored once on the test rows.Fit:
+a decision tree, tuned by inner cross-validation, as well as a
+random forest (Breiman, 2001), CatBoost (Prokhorenkova
+et al., 2018), an EBM (Nori et al., 2019), a linear model
+and RealMLP (Holzmüller et al., 2024), each in TabArena’s
+default and tuned configurations.Condition: TabPFN-3.5
+(Prior Labs, 2026) and TabPFN-3.5-Fast, each with and with-
+out a KV cache.Distill: students of TabPFN-3.5, trained on
+the development rows with the teacher’s out-of-fold proba-
+bilities, plus swap-noise copies of these rows labelled by the
+teacher with all development rows as context. The generic
+student is an MLP with three hidden layers of 256 units on
+quantile- and one-hot-encoded columns, trained with soft-
+label cross-entropy and early stopping on 10% of the rows
+held out.Engineer: besides CoreWSP, the hypernetwork
+case is represented by HyperFast (Bonet et al., 2024), which
+maps the training set to the weights of a network in a single
+forward pass. HyperFast fails on one task, which leaves 29
+tasks for this baseline.
+CoreWSP as a student.To compare writing with distilla-
+tion directly, we also run CoreWSP on the distillation data,
+with the teacher’s probabilities in place of the labels, on split
+0 of every task. This student thus has the target ofDistill
+but the mechanism ofEngineer. Its cv_auc becomes a
+soft-label AUC, that is, a measure of agreement with the
+teacher. The LLM, contract, budget and lock rule stay the
+same, and the locked network is scored once on the true test
+labels.
+Controls in CoreWSP’s architecture.To test the hypoth-
+esis of Section 1 that what matters is how the weights are set,
+we keep the preprocessing ϕ and the layer widths of each
+locked network and change only how its weights are set.
+These controls make no LLM calls, and each is scored once
+on the test rows.Gradient descent instead of writing: this
+control obtains the same architecture by Fit. We train the
+network from default initialisation on standardised inputs
+with Adam at a learning rate of 10−3, using 3 seeds and at
+most 20,000 steps with early stopping on development fold
+0, and then retrain on all development rows. We run this
+once on all connections and once only on the connections
+that CoreWSP’s weights use, its sparsity mask.Written
+hidden units, fitted output: we refit the output layer by L2-
+regularised logistic regression on the written hidden units,
+with the regularisation chosen on the development folds.
+This separates the contribution of the written rules from that
+of the written output weights.Written features, fitted rest:
+we train other learners onϕ(x), namely logistic regression,
+a dense MLP in which every hidden layer is four times as
+wide, and CatBoost in its default configuration. This mea-
+sures how much of the accuracy the written features carry
+on their own.Further training: to test whether the written
+weights lie at a point that gradient descent would leave, we
+train them further as stored, together with a control trained
+from scratch to its early-stopping point. Both are trained
+with a fresh Adam optimiser on development folds 1–4 with-
+out early stopping, at learning rates of 10−4 and 10−3 and
+in float64. We report the AUC on development fold 0 over
+the first 100 steps.
+Further studies.To study few training rows, we subsam-
+ple 500 development rows per task-split and rerun CoreWSP,
+CatBoost and TabPFN-3.5 on them; we compare each
+method’s loss in test AUC against its own result on all de-
+velopment rows. To study the role of domain knowledge,
+6
+[PDF page 7]
+Weight-Space Programming for Tabular Prediction
+we rerun CoreWSP with anonymised column names and
+category labels and without any other domain information,
+such as the task name. To analyse where CoreWSP falls
+short, we distinguish the tasks on which TFMs lead every
+non-TFM method from those on which fitted learners nearly
+match TabPFN-3.5.
+Metrics.We measure test AUC per task-split. Every statis-
+tic is computed over the 30 tasks: since the 4 splits of a task
+share most of their rows, each task enters once, with the
+median over its splits, and paired differences and ratios are
+formed per split first. For accuracy, we report the median
+test AUC and, against each baseline, win/tie/loss counts and
+the median paired difference with a 95% bootstrap interval
+over 10,000 resamples of tasks. For inference time, we
+measure the time per 1,000 test rows end to end, from the
+raw table to probabilities, as the median of repeated warm
+passes. The speed-up over a method is the paired ratio of
+its time to that of CoreWSP. For size, we count the nonzero
+weights of each locked network.
+Timing harness.Each method runs on the hardware it
+is built for, so speed-ups across hardware compare a de-
+ployment on a CPU with one on a GPU. CoreWSP, the
+decision tree, the random forest, CatBoost, the EBM, the
+linear model and the distilled students run on one CPU node
+(AMD EPYC 9555, 8 threads). TabPFN-3.5 and TabPFN-
+3.5-Fast, each with and without a KV cache, as well as
+RealMLP and HyperFast run on one GPU (NVIDIA RTX
+PRO 6000). For the comparison in Section 1, we addition-
+ally time TabPFN-3.5 with a KV cache and 10,000 training
+rows on the CPU node.
+5. Results
+Engineered networks are as accurate as strong fitted learn-
+ers and faster than all of them, which places CoreWSP on
+the Pareto front of accuracy and inference time. We first
+establish this position and then ask where it comes from:
+whether writing the weights finds what gradient descent in
+the same architecture misses, and whether writing can re-
+place distillation. We close with the limits of the approach,
+from few training rows to the tasks on which it falls short.
+5.1. CoreWSP Lies on the Pareto Front
+Over the 30 tasks, CoreWSP reaches a median test AUC
+of 0.831, compared with 0.854 for TabPFN-3.5, 0.840 for
+CatBoost, 0.829 for the EBM, 0.823 for the random forest
+and 0.797 for the decision tree (Table 1).
+Among the fitted baselines, CoreWSP is ahead of the
+tuned decision tree, being better on 29 of 30 tasks
+(+0.033 [+0.020,+0.039]; Figure 5), and of the random
+forest (24 of 30; +0.012 [+0.005,+0.023]). It is level
+with the EBM (18 of 30; 0.000 [−0.001,+0.006]), a tuned
+RealMLP (16 of 30; +0.001 [−0.002,+0.005]) and default
+CatBoost (10 of 30; −0.002 [−0.004,0.000]): all three in-
+tervals include zero, although CatBoost is better on 20 of the
+30 tasks. CoreWSP is slightly behind tuned CatBoost (10 of
+30; −0.002 [−0.005,−0.0002]) and, as expected, behind
+TabPFN-3.5 (3 of 30;−0.011 [−0.013,−0.007]).
+Within theEngineerway, CoreWSP is ahead of the net-
+works that HyperFast generates (better on 27 of the 29
+tasks HyperFast completes; +0.031 [+0.014,+0.062]), and
+on 19 tasks also ahead of HyperFast’s fine-tuned networks
+(+0.009 [−0.001,+0.029]). A general-purpose LLM that
+reasons over the data thus outperforms a hypernetwork
+trained for exactly this mapping.
+At this accuracy, CoreWSP is faster than every tree model on
+the same CPU and 238× faster than TabPFN-3.5 on a GPU
+(Figure 1 and Table 1). It needs a median of 0.8 ms per 1,000
+rows on 8 CPU threads. This is 1.9× faster than the decision
+tree, 3.3× faster than CatBoost, 4.2× faster than the EBM
+and 19× faster than the random forest. Against TabPFN-
+3.5 with a KV cache on a GPU, the speed-up is 238×. As
+argued in Section 1, the KV cache reduces TabPFN-3.5’s
+cost without removing it: it yields a median speed-up of
+only 2.4×, and the cached model is even slower on 6 of 30
+tasks.
+Within CoreWSP, most of the time goes into the prepro-
+cessing rather than into the network: 84% of the inference
+time is spent in ϕ, whereas the sparse matrix products take
+0.06 ms per 1,000 rows.
+The deployed artifact takes a median of 5.8 KB and contains
+no training data. It has a median of 238 nonzero weights,
+and 80% of all its weights are exactly zero. TabPFN-3.5’s
+KV cache, by contrast, peaks at 4.5 GB of GPU memory
+and must ship with the model. Building a network is a cost
+paid once: a median of $11 and 40 minutes per run.
+Part of this building cost goes into the construction loop,
+which adds accuracy without overfitting the development
+folds. By design, cv_auc is optimistic: the agent sees
+the held-out folds while writing, and the lock rule selects
+among up to 20 rounds. Yet cv_auc exceeds the test AUC
+by a median of only 0.001. The network of the first round,
+CoreWSP (zero-shot), already reaches a median testAUC of
+0.825, level with the random forest (0.823), and the locked
+network beats it on 24 of 30 tasks. Most of what the agent
+writes thus comes from reading the data, and the feedback
+refines it.
+5.2. Where the Accuracy Comes From
+Gradient descent in the same architecture.The central
+test of our hypothesis is to obtain the same architecture by
+Fitinstead ofEngineer. Trained from scratch by gradient
+7
+[PDF page 8]
+Weight-Space Programming for Tabular Prediction
+Table 1.Accuracy and inference cost.All columns over the 30 tasks, each task entering with the median over its 4 splits. AUC: median
+test ROC-AUC. W / T / L and ∆AUC: CoreWSP against the method (CoreWSP − method; median, 95% bootstrap interval). ms: median
+inference time per 1,000 rows, with the device it ran on in parentheses; speed-up: median paired time(method) / time(CoreWSP).†Over
+the 29 tasks HyperFast completes. CoreWSP is level with EBM, a tuned RealMLP and default CatBoost, slightly behind tuned CatBoost,
+ahead of the other trees, and faster than every baseline.
+Method AUC W / T / L∆AUC [95% CI] ms speed-up
+TabPFN-3.5, no cache 0.854 3 / 0 / 27−0.011[−0.013,−0.007]292(GPU)583
+TabPFN-3.5, KV cache 0.854 3 / 0 / 27−0.011[−0.013,−0.007]207(GPU)238
+CatBoost, tuned 0.845 10 / 0 / 20−0.002[−0.005,0.000]3.0(CPU)4.5
+RealMLP, tuned 0.842 16 / 0 / 14+0.001[−0.002,+0.005]15.6(GPU)17
+CatBoost 0.840 10 / 0 / 20−0.002[−0.004,0.000]2.5(CPU)3.3
+TabPFN-3.5→MLP, distilled 0.835 9 / 0 / 21−0.004[−0.006,−0.002]3.0(CPU)4.3
+CoreWSP0.831 – – 0.8(CPU)–
+EBM 0.829 18 / 0 / 120.000[−0.001,+0.006]3.0(CPU)4.2
+CoreWSP (zero-shot) 0.825 24 / 1 / 5+0.004[+0.002,+0.010]0.7(CPU)0.9
+Random forest 0.823 24 / 0 / 6+0.012[+0.005,+0.023]14.5(CPU)19
+CoreWSP architecture, gradient-trained 0.816 22 / 0 / 8+0.004[+0.001,+0.013]0.8(CPU)1.0
+Decision tree, tuned 0.797 29 / 0 / 1+0.033[+0.020,+0.039]1.1(CPU)1.9
+Linear model 0.791 24 / 0 / 6+0.019[+0.006,+0.028]6.1(CPU)7.2
+HyperFast, generated† 0.788 27 / 0 / 2+0.031[+0.014,+0.062]380(GPU)575
+HyperFast, fine-tuned† 0.820 19 / 0 / 10+0.009[−0.001,+0.029]402(GPU)700
+descent with CoreWSP’s preprocessing and layer widths,
+the network is worse than the engineered one on 22 of 30
+tasks (+0.004 [+0.001,+0.013]), with a median test AUC
+of 0.816.
+Mostly the features, plus the engineered rules.Ab-
+lations of the locked networks show where this advan-
+tage comes from (differences: ablation − CoreWSP
+over the 30 tasks). The engineered features carry
+most of the accuracy. Logistic regression on ϕ(x) is
+only −0.004 [−0.009,−0.000] behind CoreWSP, whereas
+the linear model on the raw columns is 0.019 be-
+hind, and CatBoost on ϕ(x) is level with CoreWSP
+(−0.005 [−0.008,+0.002] ). Yet ϕ is not a generally
+better feature set: CatBoost on ϕ(x) reaches a median
+AUC of 0.829, compared with 0.840 on the raw table,
+so ϕ is written for this network. On top of the fea-
+tures, the engineered rule units add a gain that gradi-
+ent descent does not recover, neither in a dense MLP in
+which every hidden layer is four times as wide (better
+on 9 of 30 tasks; −0.003 [−0.009,−0.001]) nor when
+it is restricted to CoreWSP’s sparsity mask (6 of 30;
+−0.007 [−0.014,−0.003]). The engineered output weights,
+finally, are as good as fitted ones: refitting the output layer by
+logistic regression on the engineered hidden units changes
+nothing (−0.000 [−0.001,+0.000]).
+Far from a stationary point.The engineered weights are
+not where gradient descent leads, which explains why gradi-
+ent descent does not find them (Figure 4). At the engineered
+weights, the gradient of the training loss is a median of 34×
+that of the same architecture after gradient training. At a
+learning rate of 10−4, 100 Adam steps move each weight
+by at most about 0.01, which is small against engineered
+weights of order one, so most networks barely change (me-
+dian −0.001). Still, on 2 of 30 tasks the development AUC
+falls by at least 0.05, and on 4 tasks it does so on at least
+one split. At 10−3, the weights do move, and the devel-
+opment AUC falls, with a median worst change of −0.027
+and a drop of at least 0.05 on 8 of 30 tasks, against none
+for the control. The largest drops come with very large
+starting gradients, caused by large weights on raw inputs of
+large magnitude or by very steep thresholds. This fragility
+matches that of the written game agents of Lehmann (2026).
+Steep units do not, however, make the predictions overcon-
+fident: CoreWSP’s probabilities are about as well calibrated
+−0.04 −0.02 0.00 0.02 0.04
+development AUC after 100 fine-tuning steps − before
+Gradient-trained
+CoreWSP
+2
+2
+0
+≤ − 0.05
+Figure 4.Further gradient steps from the engineered weights.
+Change in development AUC per task (median over its splits)
+after 100 further gradient steps at learning rate 10−4 without early
+stopping, from CoreWSP’s weights or from the same architecture
+trained by gradient descent (bars: medians; values beyond ±0.05
+drawn at the edge; right: tasks losing at least 0.05). At a small
+learning rate most engineered networks barely change, but some
+collapse; no gradient-trained one does.
+8
+[PDF page 9]
+Weight-Space Programming for Tabular Prediction
+as those of a refitted output layer, with a median test log-loss
+of 0.313 against 0.325.
+5.3. Engineered versus Distilled
+A dense MLP distilled from TabPFN-3.5 is slightly more
+accurate than CoreWSP, being better on 21 of 30 tasks
+(CoreWSP − student: −0.004 [−0.006,−0.002]). It is,
+however, 4.3× slower on the same CPU and has 149,441
+dense parameters.
+To separate the effect of the teacher from that of writ-
+ing, we run CoreWSP as the student on split 0, with
+TabPFN-3.5’s probabilities in place of the labels. This stu-
+dent has the target ofDistillbut the mechanism ofEngi-
+neer. Its networks are as accurate as the distilled MLP,
+being better on 14 of 25 tasks (+0.001 [−0.002,+0.007]),
+and as accurate as CoreWSP on the true labels (16 of
+25; +0.003 [−0.001,+0.006]). On split 0, the gap to
+TabPFN-3.5 shrinks from −0.009 [−0.012,−0.005] to
+−0.003 [−0.011,−0.001]. The engineered student needs
+1.8 ms per 1,000 rows, which is 1.7× faster than the distilled
+MLP but 2.8× slower than CoreWSP. It has a median of
+871 nonzero weights, against 205 for CoreWSP on split 0:
+matching a teacher’s smooth probabilities takes more units
+than separating the labels.
+Writing is therefore an alternative to distillation, not only
+to fitting. With the target held fixed, only the mechanism
+differs, and the engineered student matches the distilled one
+in accuracy while staying sparser and faster. The speed
+thus comes from the engineered representation, not from the
+missing teacher. Without a teacher, the engineered networks
+come within −0.003 [−0.007,+0.003]of the distilled MLP
+on split 0 (−0.004 [−0.006,−0.002]over all 30 tasks), and
+they keep three properties that distillation lacks: they need
+no teacher and no gradient training, and each unit imple-
+ments one readable rule.
+5.4. Few Rows and Column Names
+For this study, we use the 12 TabArena tasks with mean-
+ingful column names, on split 0. We run CoreWSP either
+with column names, category labels and dataset name, or
+anonymised, with columns x01, . . . , category codes and
+an opaque task key. Each variant runs on 500, 2,000 or all
+development rows, with one run per cell, and TabPFN-3.5
+and CatBoost are trained on the same rows.
+Fewer rows.Anonymised CoreWSP degrades about as
+little as TabPFN-3.5 and less than CatBoost (Table 2). We
+report the anonymised runs so that the comparison does not
+depend on column names. From all rows to 500, CoreWSP’s
+median test AUC falls by 0.028, against 0.025 for TabPFN-
+3.5 and 0.035 for CatBoost; with names, it falls by 0.031.
+At 500 rows, CoreWSP is above CatBoost on 9 of the 12
+Table 2.Accuracy with fewer training rows(12 tasks, split 0).
+Median test AUC with all development rows and with 500, and the
+median change from all rows; CoreWSP anonymised (with names
+the numbers are about the same); one run per cell. CoreWSP loses
+about as little as TabPFN-3.5 and less than CatBoost.
+CoreWSP TabPFN-3.5 CatBoost
+AUC, all rows 0.811 0.841 0.827
+AUC, 500 rows 0.786 0.787 0.780
+change, 2,000 rows−0.009−0.007−0.012
+change, 500 rows−0.028−0.025−0.035
+tasks. With one run per cell, however, differences of a few
+thousandths should not be read as real.
+Metadata.Metadata had no general effect. With column
+names and domain labels, CoreWSP’s AUC is about the
+same at every size, with a median difference of −0.001 at
+500 rows, 0.000 at 2,000 and 0.000 with all rows. The
+clearest exception is in-vehicle coupon, where domain infor-
+mation halves the loss at 500 rows. Removing it, however,
+did not remove the domain. In 27 of the 36 anonymised
+runs, the agent recognised the domain from the table itself,
+and in 7 even the specific public dataset, in line with the
+memorisation concern of Ahmed (2026). The experiment
+therefore tests what names add once the domain is already
+recognisable. What domain knowledge contributes requires
+a more controlled study.
+−0.05 0.00 0.05 0.10 0.15
+CoreWSP − baseline, test AUC (median over 4 splits; bar: min to max)
+hazelnut-spread-contaminant-detection
+Bioresponse
+jm1
+in vehicle coupon recommendation
+qsar-biodeg
+Marketing Campaign
+credit-g
+Is-this-a-good-customer
+polish companies bankruptcy
+Diabetes130US
+taiwanese bankruptcy prediction
+seismic-bumps
+credit card clients default
+blood-transfusion-service-center
+coil2000 insurance policies
+Amazon employee access
+APSFailure
+kddcup09 appetency
+bank-marketing
+NATICUSdroid
+heloc
+online shoppers intention
+HR Analytics Job Change of Data Scientists
+GiveMeSomeCredit
+E-CommereShippingData
+customer satisfaction in airline
+Bank Customer Churn
+diabetes
+Fitness Club
+churn
+vs. TabPFN-3.5
+vs. CatBoost
+vs. Random forest
+vs. CoreWSP arch., trained from scratch
+Figure 5.Per-task accuracy.Test-AUC difference CoreWSP −
+baseline per task (median over the 4 splits; bar: range), tasks sorted
+by the gap to TabPFN-3.5. The gap to TabPFN-3.5 varies widely
+between tasks, while CoreWSP is ahead of the decision tree on all
+but one.
+9
+[PDF page 10]
+Weight-Space Programming for Tabular Prediction
+5.5. Where CoreWSP Falls Short
+The medians in Table 1 hide a wide spread across tasks. The
+gap to TabPFN-3.5, in particular, varies widely (Figure 5):
+CoreWSP is within 0.01 of TabPFN-3.5 on 14 of 30 tasks
+but more than 0.03 behind on 5. Two groups of tasks account
+for the large gaps.
+A shared shortfall.The first group consists of tasks on
+which TFMs lead every non-TFM method. There, the gap is
+largest where a single decision tree is weak. We measure the
+tree’s gap to TabPFN-3.5 on the development folds only, so
+that it uses no test data, and find a Spearman correlation of
+ρ= 0.75 with CoreWSP’s test gap to TabPFN-3.5 over the
+30 tasks (p <10−3). This is not specific to CoreWSP: the
+same statistic is 0.75 for the EBM, 0.78 for CatBoost and
+0.65 for the distilled MLP. On the tasks where TabPFN-3.5
+leads the best fitted learner most, by 0.016 to 0.034 (polish
+bankruptcy, jm1, coil2000, in-vehicle coupon, Marketing
+and credit-g), CoreWSP is at or near that learner. This
+shortfall is thus shared by every non- TFM method and is
+not a shortfall of writing.
+A shortfall specific to CoreWSP.The second group con-
+sists of tasks on which fitted learners nearly match TabPFN-
+3.5 but CoreWSP does not. On hazelnut, Bioresponse and
+qsar-biodeg, TabPFN-3.5 leads the best fitted learner by
+only about 0.01, but CoreWSP trails that learner, RealMLP
+or the random forest, by 0.02 to 0.06. These targets are
+smooth or high-dimensional, and, together with Marketing,
+they are the tasks on which gradient descent in CoreWSP’s
+own architecture beats the engineered weights. This is the
+flip side of Section 5.2: writing helps where the target is
+rule-like, whereas gradient descent, with its bias towards
+smooth solutions (Grinsztajn et al., 2022), helps where the
+target is smooth. In-vehicle coupon and jm1 fall into both
+groups.
+Real tasks vary observability, smoothness and complexity
+at once, and the LLM may know them. Both shortfalls
+therefore additionally motivate a controlled synthetic study
+of which functions can be engineered into weights.
+6. Related Work
+Tabular foundation models and their inference cost.
+TFMs predict by conditioning on the training data. Beyond
+TabPFN (Hollmann et al., 2023a; Müller et al., 2022), they
+include TabICL (Qu et al., 2025), TabDPT (Ma et al., 2025)
+and LimiX (Zhang et al., 2025), which improve accuracy
+and efficiency. Other work targets the cost of conditioning
+directly: a KV cache avoids re-encoding the training rows,
+and in-context data distillation (Ma et al., 2024) and TuneTa-
+bles (Feuer et al., 2024) learn compact contexts. All of them
+reduce the cost, but inference still runs a transformer over a
+context derived from the training data.
+Small, fast tabular predictors.Beyond fitted models
+such as trees and EBMs, two lines of work produce small
+predictors that need neither a transformer nor the training
+data at inference. Distillation compresses a TFM into a
+student that runs on a CPU, as in Pocket Foundation Mod-
+els (Tanna et al., 2026) and our distilled MLP. However,
+it needs a teacher and gradient training, and it produces
+a dense network. Hypernetworks (Ha et al., 2016) gener-
+ate the predictor in a single forward pass, as in HyperFast
+(Bonet et al., 2024), MotherNet (Mueller et al., 2023) and
+GAMformer (Mueller et al., 2024); in our terms, they are the
+hypernetwork case ofEngineer. They avoid optimisation on
+the task but rely on a mapping from data to weights that is
+learned up front on a distribution of tasks. CoreWSP shares
+with distilled and generated networks an inference cost that
+does not depend on the number of training rows. Its net-
+work, however, is written by reasoning over the data, with
+no teacher, no gradient training and no learned mapping.
+Trees versus neural networks.Why gradient-trained net-
+works trailed trees on tabular data underlies the hypothesis
+in Section 1. Grinsztajn et al. (2022) identify three causes:
+networks are biased towards overly smooth solutions (Ra-
+haman et al., 2019), are hurt by uninformative features and
+are rotation-invariant, whereas tabular features are individu-
+ally meaningful (Ng, 2004). Other benchmarks reach similar
+conclusions (McElfresh et al., 2023; Shwartz-Ziv & Armon,
+2022), and tuned MLPs such as RealMLP (Holzmüller et al.,
+2024) and gradient-trained trees such as GradTree (Marton
+et al., 2024a) narrow the gap. Each of the three causes con-
+cerns the solutions that gradient training finds rather than
+what the architecture can express, and writing the weights
+addresses each of them directly. A written network has
+sharp thresholds instead of smooth functions, zero weights
+for uninformative columns, and per-column, axis-aligned
+units instead of rotation-invariant ones.
+Weight-space programming.Takehi et al. (2026) intro-
+duced WSP, in which LLMs read, edit and write the weights
+of neural networks. Applications that write weights have
+so far relied on simplifying conditions. Lehmann (2026)
+compile game agents from known rules. Varam et al. (2026)
+write EEG and ECG networks from five training subjects,
+and Garrido-Merchán (2026) write networks for small struc-
+tured datasets in a single response. Lindholz et al. (2026)
+write medical image classifiers from medical knowledge
+alone. Closest to the tabular setting, Hoo et al. (2026) write,
+repair and steer a TFM through its KV cache. Other work
+edits and audits networks by reading their weights (Li et al.,
+2026; Liu & Yang, 2026; Nusrat & Nusrat, 2026). Ahmed
+(2026) caution that weight reading leans on local arithmetic
+and memorised dataset priors. Since TabArena’s datasets
+10
+[PDF page 11]
+Weight-Space Programming for Tabular Prediction
+are public, such priors may also help CoreWSP, a risk that
+we examine in Section 5.4. The game agents of Lehmann
+(2026) are, like CoreWSP’s networks, sparse and rule-like,
+and they are fragile under further gradient training, which
+our further-training probe tests for tabular networks (Sec-
+tion 4). CoreWSP differs from this work in writing from full
+tabular training data, at benchmark scale and against strong
+tabular baselines. Unlike Hoo et al. (2026), it writes the
+predictor itself rather than modifying a TFM, so inference
+needs no transformer.
+Compiled networks.Weights can also be set without
+gradient descent by compilation. RASP and Tracr (Lindner
+et al., 2023; Weiss et al., 2021) compile a fully specified
+program into the weights of a transformer. In CoreWSP,
+by contrast, the computation is not specified in advance but
+inferred from data.
+LLMs for tabular prediction. LLMs enter tabular predic-
+tion in three roles. As the predictor, TabLLM (Hegselmann
+et al., 2023) serialises rows as text, so that every predic-
+tion calls the LLM. Around a fitted learner, CAAFE (Holl-
+mann et al., 2023b) generates features for a downstream
+learner and is the work closest to CoreWSP’s written fea-
+tures (Section 5.2); FeatLLM (Han et al., 2024) combines
+rules from an LLM with a trained linear layer; and LLM-
+Boost (Jayawardhana et al., 2025) corrects the priors of an
+LLM by boosting. Data-science agents such as DS-Agent
+(Guo et al., 2024), Data Interpreter (Hong et al., 2024) and
+AIDE (Jiang et al., 2025), evaluated for instance on MLE-
+bench (Chan et al., 2025), write whole pipelines, but their
+final predictors are fitted. As the author of a symbolic pre-
+dictor, an LLM can write decision trees from feature names
+alone (Carrasco et al., 2025; Knauer et al., 2025). Talking
+Trees (Yakushev et al., 2025), the protocol closest to ours,
+uses an LLM agent to construct and manipulate a decision
+tree, combining prior knowledge with data-driven refine-
+ment. CLIPPER (Kumar et al., 2026) uses a coding LLM to
+propose executable classification rules and integrates them
+into an iterative boosting procedure that emphasises pre-
+viously misclassified examples. Related in their use of
+metadata, semantics-aware TFMs such as CARTE (Kim
+et al., 2024), TabSTAR (Arazi et al., 2025) and ConText-
+Tab (Spinaci et al., 2025) read column names through text
+embeddings; unlike CoreWSP, they condition on the train-
+ing data at inference. None of these approaches sets the
+weights of a neural network. The closest, Talking Trees and
+CLIPPER, produce a decision tree and a boosted rule set,
+and CLIPPER combines its rules by boosting. CoreWSP, in
+contrast, engineers every parameter of a network, including
+the weights that combine its rules, under a contract that
+forbids fitting.
+7. Conclusion
+Tabular models are queried far more often than they are built,
+yet the most accurate ones, TFMs, pay for their accuracy at
+every prediction, while cheaper predictors give up accuracy.
+CoreWSP offers a different route. Instead of fitting the
+parameters or learning a mapping from data to weights, a
+general-purpose LLM engineers every weight of a ReLU
+network from the data, under a contract that forbids fitting.
+What is deployed is only this network.
+The engineered networks reach the Pareto front of accuracy
+and inference time. Their accuracy matches that of the
+EBM, a tuned RealMLP and default CatBoost and comes
+close to tuned CatBoost, and they surpass the networks that
+HyperFast generates. At the same time, they predict faster
+than every tree model and 238 × faster than TabPFN-3.5
+with a KV cache on a GPU. This accuracy stems mostly
+from the engineered features, but also from rule units that
+gradient descent does not find: trained by gradient descent,
+the same architecture is worse on 22 of 30 tasks, and the
+engineered weights lie far from where gradient descent leads.
+This supports our hypothesis that what holds small networks
+back is how their weights are set. Finally, engineering can
+stand in for distillation: given TabPFN-3.5 as a teacher, the
+engineered student is as accurate as a distilled MLP while
+remaining sparser and faster.
+Limitations.As an initial evaluation, our study is limited
+in scope. It covers binary classification, one LLM and 30
+tasks with 4 splits each, and it compares engineering with
+distillation, and studies few rows and column names, on a
+single split; the latter study, moreover, uses one run per cell.
+Its evidence on why CoreWSP falls short is observational,
+and the column-name experiment is confounded by domain
+recognition.
+Engineering also has costs and weaknesses of its own. Build-
+ing a network takes $11 and 40 minutes per task-split, com-
+pared with about 2.3 s of gradient training for the distilled
+student. Because this cost is paid only once, it is amortised
+over the many queries a deployed model serves, but it be-
+comes relevant when models must be rebuilt often. Nor does
+engineering beat gradient descent everywhere: on smooth
+or high-dimensional targets, the same architecture trained
+by gradient descent is more accurate. Engineered networks
+are, in addition, fragile under further gradient training and
+therefore cannot simply be fine-tuned on new data.
+Finally, the LLM sees the training data while it engineers.
+Sensitive data would therefore call for an open-weight
+model run locally, although the deployed network, unlike a
+TFM with its context or cache, carries no training data.
+Outlook.These limitations lead to the central open ques-
+tion of which functions can be engineered into weights. A
+11
+[PDF page 12]
+Weight-Space Programming for Tabular Prediction
+controlled synthetic study can answer it on fresh data that
+the LLM cannot know, varying observability, smoothness,
+feature relevance and complexity independently. Such data
+would remove both the confounders of our shortfall analysis
+and the risk of contamination, and giving or withholding col-
+umn names on them would separate domain knowledge from
+recognition. Our results also suggest combining engineer-
+ing with gradient descent, so that engineered rules capture
+rule-like structure and gradient-trained components capture
+smooth structure; this, in turn, requires engineered networks
+that withstand further training. Extending CoreWSP to mul-
+ticlass classification, regression and other LLMs, including
+open-weight ones, would broaden the picture further. Even
+in its initial form, however, CoreWSP shows that anLLM
+can engineer tabular predictors that compete with strong
+fitted learners and need nothing but their own weights at
+inference.
+References
+Ahmed, N. S. Can an LLM actually reason and program
+about neural network’s weights or is it just memorization
+on steroids? Exploring “weight-space programming”.
+arXiv preprint arXiv:2611.08070, 2026.
+Arazi, A., Shapira, E., and Reichart, R. TabSTAR: A tabular
+foundation model for tabular data with text fields. InAd-
+vances in Neural Information Processing Systems, 2025.
+arXiv:2505.18125.
+Bonet, D., Mas Montserrat, D., Giró-i Nieto, X., and Ioan-
+nidis, A. G. HyperFast: Instant classification for tabular
+data. InProceedings of the AAAI Conference on Artificial
+Intelligence, volume 38, 2024.
+Borisov, V ., Leemann, T., Seßler, K., Haug, J., Pawelczyk,
+M., and Kasneci, G. Deep neural networks and tabular
+data: A survey.IEEE transactions on neural networks
+and learning systems, 35(6):7499–7519, 2022.
+Breiman, L. Random forests.Machine Learning, 45(1):
+5–32, 2001.
+Carrasco, L., Urrutia, F., and Abeliuk, A. Zero-shot decision
+tree construction via large language models, 2025.
+Chan, J. S., Chowdhury, N., Jaffe, O., Aung, J., Sherburn, D.,
+Mays, E., Starace, G., Liu, K., Maksin, L., Patwardhan,
+T., Weng, L., and M ˛ adry, A. MLE-bench: Evaluating
+machine learning agents on machine learning engineering.
+InInternational Conference on Learning Representations,
+2025.
+Chen, T. and Guestrin, C. XGBoost: A scalable tree boost-
+ing system. InProceedings of the 22nd ACM SIGKDD
+International Conference on Knowledge Discovery and
+Data Mining, pp. 785–794, 2016.
+Erickson, N., Purucker, L., Tschalzev, A., Holzmüller, D.,
+Desai, P. M., Salinas, D., and Hutter, F. TabArena: A
+living benchmark for machine learning on tabular data.
+arXiv preprint arXiv:2506.16791, 2025.
+Feuer, B., Schirrmeister, R. T., Cherepanova, V ., Hegde,
+C., Hutter, F., Goldblum, M., Cohen, N., and White,
+C. TuneTables: Context optimization for scalable prior-
+data fitted networks. InAdvances in Neural Information
+Processing Systems, 2024.
+Garrido-Merchán, E. C. Zero-shot weight-space program-
+ming for prediction and classification of target variables
+in structured datasets.arXiv preprint arXiv:2611.19292,
+2026.
+Grinsztajn, L., Oyallon, E., and Varoquaux, G. Why do
+tree-based models still outperform deep learning on typ-
+ical tabular data? InAdvances in Neural Information
+Processing Systems (Datasets and Benchmarks Track),
+2022.
+Guo, S., Deng, C., Wen, Y ., Chen, H., Chang, Y ., and Wang,
+J. DS-Agent: Automated data science by empowering
+large language models with case-based reasoning. In
+International Conference on Machine Learning, 2024.
+Ha, D., Dai, A., and Le, Q. V . HyperNetworks.arXiv
+preprint arXiv:1609.09106, 2016.
+Han, S., Yoon, J., Arik, S. Ö., and Pfister, T. Large language
+models can automatically engineer features for few-shot
+tabular learning. InInternational Conference on Machine
+Learning, pp. 17454–17479, 2024.
+Hegselmann, S., Buendia, A., Lang, H., Agrawal, M., Jiang,
+X., and Sontag, D. TabLLM: Few-shot classification
+of tabular data with large language models. InInterna-
+tional Conference on Artificial Intelligence and Statistics
+(AISTATS), 2023.
+Hollmann, N., Müller, S., Eggensperger, K., and Hutter, F.
+TabPFN: A transformer that solves small tabular classifi-
+cation problems in a second. InInternational Conference
+on Learning Representations, 2023a.
+Hollmann, N., Müller, S., and Hutter, F. Large language
+models for automated data science: Introducing CAAFE
+for context-aware automated feature engineering. InAd-
+vances in Neural Information Processing Systems, 2023b.
+Hollmann, N., Müller, S., Purucker, L., Krishnakumar, A.,
+Körfer, M., Hoo, S. B., Schirrmeister, R. T., and Hutter,
+F. Accurate predictions on small data with a tabular
+foundation model.Nature, 637:319–326, 2025.
+12
+[PDF page 13]
+Weight-Space Programming for Tabular Prediction
+Holzmüller, D., Grinsztajn, L., and Steinwart, I. Better by
+default: Strong pre-tuned MLPs and boosted trees on tab-
+ular data. InAdvances in Neural Information Processing
+Systems, 2024.
+Hong, S., Lin, Y ., Liu, B., Liu, B., Wu, B., et al. Data inter-
+preter: An LLM agent for data science.arXiv preprint
+arXiv:2402.18679, 2024.
+Hoo, S. B., Bühler, M., Swelam, O., Hutter, F., and Pu-
+rucker, L. Weights & caches: LLMs can program tabular
+foundation models.arXiv preprint arXiv:2611.20174,
+2026.
+Jayawardhana, M., Tu, R., Dooley, S., Cherepanova, V .,
+Wilson, A. G., Hutter, F., White, C., Goldstein, T., and
+Goldblum, M. Transformers boost the performance of
+decision trees on tabular data across sample sizes.arXiv
+preprint arXiv:2502.02672, 2025.
+Jiang, Z., Schmidt, D., Srikanth, D., Xu, D., Kaplan, I.,
+Jacenko, D., and Wu, Y . AIDE: AI-driven exploration
+in the space of code.arXiv preprint arXiv:2502.13138,
+2025.
+Ke, G., Meng, Q., Finley, T., Wang, T., Chen, W., Ma, W.,
+Ye, Q., and Liu, T.-Y . LightGBM: A highly efficient
+gradient boosting decision tree. InAdvances in Neural
+Information Processing Systems, 2017.
+Kim, M. J., Grinsztajn, L., and Varoquaux, G. CARTE: Pre-
+training and transfer for tabular learning. InInternational
+Conference on Machine Learning, volume 235 ofPMLR,
+pp. 23843–23866, 2024.
+Knauer, R. et al. “Oh LLM, I’m asking thee, please
+give me a decision tree”: Zero-shot decision tree in-
+duction and embedding with large language models. In
+ACM SIGKDD Conference on Knowledge Discovery and
+Data Mining, 2025. doi: 10.1145/3711896.3736818.
+arXiv:2409.18594.
+Kumar, A., Cohen, C. A., and Cohen, W. W. Coding LLMs
+can be harnessed to learn interpretable models from data.
+arXiv preprint arXiv:2610.14006, 2026.
+Lehmann, J. Compiling known rules into compact neural
+agents: Weight-space programming on unseen games.
+arXiv preprint arXiv:2611.16981, 2026.
+Li, M., Li, B., Zhao, W., et al. WeightLoop: Weight-space
+programming with experimental feedback.arXiv preprint
+arXiv:2611.07319, 2026.
+Lindholz, M., Ruppel, R., Milnik, A., et al. Weight-space
+programming for medical imaging: Do we still need
+training data?arXiv preprint arXiv:2611.12066, 2026.
+Lindner, D., Kramár, J., Farquhar, S., Rahtz, M., McGrath,
+T., and Mikulik, V . Tracr: Compiled transformers as a
+laboratory for interpretability. InAdvances in Neural
+Information Processing Systems, 2023.
+Liu, Z. and Yang, X. Computation, not weight access:
+Large language models as auditors of clinical prediction
+networks.arXiv preprint arXiv:2611.07847, 2026.
+Ma, J., Thomas, V ., Yu, G., and Caterini, A. In-
+context data distillation with TabPFN.arXiv preprint
+arXiv:2402.06971, 2024.
+Ma, J., Thomas, V ., Hosseinzadeh, R., Labach, A., Kamkari,
+H., Cresswell, J. C., Golestan, K., Yu, G., Caterini, A. L.,
+and V olkovs, M. TabDPT: Scaling tabular foundation
+models on real data. InAdvances in Neural Information
+Processing Systems, 2025. arXiv:2410.18164.
+Marton, S., Lüdtke, S., and Bartelt, C. Explanations for
+neural networks by neural networks.Applied Sciences,
+12(3):980, 2022. doi: 10.3390/app12030980.
+Marton, S., Lüdtke, S., Bartelt, C., and Stuckenschmidt,
+H. GradTree: Learning axis-aligned decision trees with
+gradient descent. InProceedings of the AAAI Conference
+on Artificial Intelligence, volume 38, pp. 14323–14331,
+2024a. doi: 10.1609/aaai.v38i13.29345.
+Marton, S., Lüdtke, S., Bartelt, C., Tschalzev, A., and Stuck-
+enschmidt, H. Explaining neural networks without access
+to training data.Machine Learning, 113(6):3633–3652,
+2024b. doi: 10.1007/s10994-023-06428-4.
+McElfresh, D., Khandagale, S., Valverde, J., Prasad C, V .,
+Ramakrishnan, G., Goldblum, M., and White, C. When
+do neural nets outperform boosted trees on tabular data?
+InAdvances in Neural Information Processing Systems
+(Datasets and Benchmarks Track), 2023.
+Mueller, A., Siems, J., Nori, H., et al. GAMformer: In-
+context learning for generalized additive models.arXiv
+preprint, 2024.
+Mueller, A. C., Curino, C., and Ramakrishnan, R. Mother-
+Net: Fast training and inference via hyper-network trans-
+formers.arXiv preprint, 2023.
+Müller, S., Hollmann, N., Pineda Arango, S., Grabocka, J.,
+and Hutter, F. Transformers can do bayesian inference. In
+International Conference on Learning Representations,
+2022.
+Ng, A. Y . Feature selection, L1 vs. L2 regularization, and
+rotational invariance. InInternational Conference on
+Machine Learning, 2004.
+13
+[PDF page 14]
+Weight-Space Programming for Tabular Prediction
+Nori, H., Jenkins, S., Koch, P., and Caruana, R. InterpretML:
+A unified framework for machine learning interpretability.
+arXiv preprint arXiv:1909.09223, 2019.
+Nusrat, H. and Nusrat, O. Weight-space programming
+for auditing clinical decision networks.arXiv preprint
+arXiv:2611.05341, 2026.
+Prior Labs. TabPFN-3.5: Technical report.arXiv preprint
+arXiv:2609.17895, 2026.
+Prokhorenkova, L., Gusev, G., V orobev, A., Dorogush, A. V .,
+and Gulin, A. CatBoost: unbiased boosting with cat-
+egorical features. InAdvances in Neural Information
+Processing Systems, 2018.
+Qu, J., Holzmüller, D., Varoquaux, G., and Le Morvan,
+M. TabICL: A tabular foundation model for in-context
+learning on large data. InInternational Conference on
+Machine Learning, 2025.
+Rahaman, N., Baratin, A., Arpit, D., Draxler, F., Lin, M.,
+Hamprecht, F. A., Bengio, Y ., and Courville, A. On
+the spectral bias of neural networks. InInternational
+Conference on Machine Learning, pp. 5301–5310, 2019.
+Shwartz-Ziv, R. and Armon, A. Tabular data: Deep learning
+is not all you need.Information Fusion, 81:84–90, 2022.
+Spinaci, M., Polewczyk, M., Schambach, M., and Thelin,
+S. ConTextTab: A semantics-aware tabular in-context
+learner. InAdvances in Neural Information Processing
+Systems, 2025. arXiv:2506.10707.
+Takehi, R., Teoh, J., Zhang, A., and Khattab, O.
+Sparks of weight-space programming: LLMs can
+natively read & write neural network weights. Blog
+post, https://rikiyat.github.io/blog/
+weight-space-programming/, 2026. Accessed
+November 2026.
+Tanna, A., Bouarour, N., Bouadi, M., Sankarapu, V . K.,
+and Seth, P. Pocket foundation models: Distilling TFMs
+into CPU-ready gradient-boosted trees.arXiv preprint
+arXiv:2605.18654, 2026.
+Varam, D., Aminosharieh Najafi, T., and Atienza, D. Mixed
+signals: Weight-space programming for EEG and ECG.
+arXiv preprint arXiv:2611.13758, 2026.
+Weiss, G., Goldberg, Y ., and Yahav, E. Thinking like trans-
+formers. InInternational Conference on Machine Learn-
+ing, 2021.
+Yakushev, G., Shutova, A., Rubachev, I., Bereberdina,
+N., Sergazinov, R., and Babenko, A. Talking trees:
+Reasoning-assisted induction of decision trees for tab-
+ular data.arXiv preprint arXiv:2509.21465, 2025.
+Zhang, X., Ren, G., Yu, H., Yuan, H., Wang, H.,
+et al. LimiX: Unleashing structured-data modeling
+capability for generalist intelligence.arXiv preprint
+arXiv:2509.03505, 2025.
+14

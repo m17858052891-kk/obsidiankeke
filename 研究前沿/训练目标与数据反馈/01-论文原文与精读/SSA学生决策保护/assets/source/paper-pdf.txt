@@ -1,0 +1,1648 @@
+[PDF page 1]
+Student Decisions Also Matter in On-Policy Distillation
+Ziwei Liu 1 2 Zhiyu Pan 2 3 Xiliang Zhang 2 Ai Han† 2
+Abstract
+On-policy distillation (OPD) has emerged as an ef-
+fective approach for large language model (LLM)
+self-improvement. However, we identify a over-
+looked issue: OPD can degrade the student’s exist-
+ing competence. On cases where the student can
+solve correctly, teacher lead the students to make
+errors after OPD, hence degrading capabilities
+the student possessed before distillation. To ad-
+dress this, we proposeSelectiveSelf-Anchoring
+(SSA), a simple yet effective method that pro-
+tects the student’s existing capability. SSA iden-
+tifies trajectories where the student already pro-
+duces correct answers, then localizes tokens at
+which the teacher assigns lower probability than
+the student, which indicates disagreement with
+the student’s choices. At these positions, SSA
+adaptively generates a resistance proportional to
+divergence between teacher and student, reducing
+the teacher’s learning pressure where it conflicts
+with the student’s competence. Extensive exper-
+iments on math reasoning tasks across various
+teacher-student size pairs show that compared to
+baselines, SSA reduces the loss of the student’s
+existing capabilities during distillation while ac-
+quiring more new knowledge, and achieves better
+performance on multiple test benchmarks.
+1. Introduction
+On-policy distillation (OPD) has emerged as a post-training
+paradigm for large language models (Agarwal et al., 2024;
+Li et al., 2026; Song & Zheng, 2026), combining the com-
+plementary strengths of reinforcement learning with verifi-
+able rewards (RLVR) (Shao et al., 2024; Guo et al., 2025;
+Yu et al., 2026b) and traditional knowledge distillation (Gu
+et al., 2024; Yang et al., 2025b). Conventional distillation su-
+pervises the student on teacher-generated trajectories, which
+1Department of Computer Science and Technology, Sichuan
+University, Chengdu, China 2JD Retail, Beijing, China 3School of
+Artificial Intelligence and Automation, Huazhong University of
+Science and Technology, Wuhan, China. Correspondence to: Ai
+Han<hanai5@jd.com>.
+Preprint.
+(Existing capabilities)
+Student (After)
+(Degradation)
+Q2: How many positive
+divisors does 360 have?
+Answer: 24 (correct)
+✓
+Student (Before)
+??
+Q1: Find the remainder
+when 2100 is divided by 7.
+Answer: 4 (incorrect)
+✗
+(Learned)
+Q1: Find the remainder
+when 2100 is divided by 7.
+Answer: 2 (correct)
+✓
+Q2: How many positive
+divisors does 360 have?
+Answer: 20 (incorrect)
+✗
+What can I learn
+from teacher?
+Teacher
+(a)Conceptual illustration of student capability degradation.
+avg@12 modal@12
+0
+2
+4
+6
+8
+10
+12Degradation rate (%)
+6.2
+3.8
+9.8
+6.1
+OPD
+Ours
+(b)Across metrics.
+4B 8B 32B
+T eacher size
+0
+2
+4
+6
+8
+10
+12Degradation rate (%)
+6.2
+7.0
+9.3
+3.8
+4.4
+6.8
+OPD
+Ours (c)Across teacher sizes.
+Figure 1.Student capability degradation ( ↓) in OPD. (a) Concep-
+tual illustration: problems the student can solve before distillation
+become unsolvable afterward. (b) With a 4B-RL teacher, OPD
+degrades the student’s existing correct behaviors across metrics.
+(c) The degradation sustains as teacher size scales with avg@12.
+introduces exposure bias since the student encounters prefix
+distributions that differ from those produced by its own pol-
+icy. RLVR alleviates this by optimizing on the student’s own
+rollouts, but its outcome-level rewards are sparse and pro-
+vide insufficient guidance for intermediate reasoning steps.
+OPD resolves both limitations: it draws trajectories from the
+student’s current policy while supplying dense, token-level
+supervision from a teacher, enabling fine-grained credit as-
+signment without distribution mismatch. As OPD drives the
+student’s policy toward the teacher’s distribution at every to-
+ken position, we propose a assumption: does this alignment
+will erode the student’s own correct behaviors?
+Prior works advance OPD yet primarily focus on the direc-
+tion and efficiency of the distillation signal. Some studies
+refine the distillation objective by introducing reward ex-
+trapolation or reference models to help the student extract
+more from the teacher (Yang et al., 2026b; Ye et al., 2026;
+Hou et al., 2026; Yu et al., 2026a; Fu et al., 2026). Others
+improve distillation efficiency by restricting supervision to
+1
+arXiv:2612.01081v1  [cs.AI]  1 Dec 2026
+[PDF page 2]
+Student Decisions Also Matter in On-Policy Distillation
+response prefixes (Zhang et al., 2026; Wu et al., 2026; Yang
+et al., 2026c).
+Recent works also leverage verifiable outcomes to make
+distillation more selective, such as enforcing reward-sign
+alignment via ReLU gating (Lin et al., 2026), weighting
+forward-KL teacher actions by counterfactual student ad-
+vantages (Sabbaghi et al., 2026), or masking conflicting turn-
+level supervision in multi-turn agents (Zhong et al., 2026).
+However, these methods either rely on hard clipping that
+discards useful teacher signals, or depend on multi-rollout
+forward-KL estimation and discrete agent turns. Preserving
+a student’s own strengths in single-rollout reasoning without
+blocking beneficial teacher guidance remains underexplored.
+On trajectories that student solves correctly, OPD contin-
+ues to push the student aligning with teacher’s distribution,
+regardless of whether the student’s original choice is appro-
+priate. When the teacher assigns lower probability to such a
+choice than the student, distillation suppresses a correct be-
+havior and may erode the student’s existing strengths rather
+than improving them, as illustrated in Figure 1a.
+To motivate this, we conduct a math reasoning study on
+DAPO-Math-17K (Yu et al., 2026b). We train a Qwen3-
+1.7B student under OPD with three reinforcement learning
+enhanced teacher sizes (4B-RL, 8B-RL, 32B-RL) (Yang
+et al., 2025a) and measure degradation in Figure 1b and 1c:
+the fraction of questions the student solves before distil-
+lation but fails to solve afterward. We find that the stu-
+dent’s existing capabilities degrade after distillation, and
+this degradation persists as the teacher scales up, indicating
+that increasing teacher capacity does not alleviate the ero-
+sion. These findings suggest that aligning the student toward
+the teacher’s distribution at every token position is undesir-
+able. On correct trajectories, some tokens reflect appropriate
+choices from the student’s own policy, and shifting them
+toward the teacher yields no benefit while risking erosion. A
+natural idea is to regularize the student toward its initial pol-
+icy via KL divergence (Kirkpatrick et al., 2017). However,
+KL pushes the student back toward its initial distribution,
+which would also revert what the student has already learned
+from the teacher. Rather than pulling backward, we need
+to attenuate the teacher’s pressure on trajectory the student
+handles correctly, so that existing capabilities are preserved
+without impeding further learning.
+To address this, we propose SSA, a simple yet effective
+method that protects the student’s existing capabilities dur-
+ing OPD by selectively reinforcing tokens at risk of erosion.
+We revisit OPD from a credit assignment perspective: on tra-
+jectories the student solves correctly, the distillation reward
+can be decomposed into a beneficial signal where the teacher
+guides the student toward better choices, and a threatening
+signal where the teacher suppresses choices the student han-
+dles well. SSA resolves this by contrasting the teacher’s
+assessment against the student’s current policy to localize
+threatening tokens, then attenuating the teacher’s pressure
+at these positions. We design SSA with two levels of selec-
+tivity: (i)trajectory-level, activating only on responses the
+student already solves correctly, where its current choices
+carry reliable capability signal; and (ii)token-level, where
+it identifies at-risk tokens as those on which the teacher as-
+signs lower probability than the student, and attenuates the
+teacher’s learning pressure at these tokens with an adaptive
+strength. The strength scales with the degree of conflict
+and saturates before reversing the distillation direction. We
+evaluate SSA on seven math reasoning benchmarks. The
+main contributions are as follows:
+• We identify a issue in on-policy distillation: the
+teacher’s guidance can suppress student’s existing pos-
+itive capability, and lead to deterioration of previous
+correct behaviors after distillation.
+• We propose Selective Self-Anchoring (SSA), a method
+identifies trajectories where the student produces cor-
+rect outcomes, then detects token-level teacher–student
+conflicts within these trajectories, and applies adaptive
+anchoring resistance proportional to the conflict mag-
+nitude, reducing the teacher’s distillation intensity to
+prevent students from degradation.
+• Extensive experiments on math reasoning demonstrate
+that SSA mitigates student’s capability degradation
+while still benefiting from teacher’s guidance, and out-
+performs baselines across multiple benchmarks.
+2. Preliminary: On-Policy Distillation
+Let πS (parameterized by θ) and πT denote the student and
+fixed teacher policies, respectively. Given a prompt x∼ D,
+the student generates y= (y 1, . . . , y|y|)∼π S(· |x), with
+context ct = (x, y<t) at step t. Writing ¯πS = sg(π S)
+for the stop-gradient sampling policy, OPD minimizes the
+token-level reverse KL divergence on student rollouts:
+LOPD =E y∼¯πS
+
+
+|y|X
+t=1
+KL
+ 
+πS(· |ct)∥π T (· |ct)
+
+
+ .(1)
+By the score-function identity, its negative gradient yields
+an unbiased policy-gradient update:
+−∇θLOPD =E y∼πS
+
+
+|y|X
+t=1
+rt ∇θ logπ S(yt |c t)
+
+ ,(2)
+where rt = log πT (yt|ct)πS (yt|ct) is the implicit token-level reward,
+reinforcing teacher-favored tokens (rt >0 ) while suppress-
+ing disfavored ones (rt <0).
+2
+[PDF page 3]
+Student Decisions Also Matter in On-Policy Distillation
+①  Rollout & Trajectory Selection
+Student \(\pi_{S}\)
+✓  Correct trajectory
+✗  Incorrect trajectory
+✅
+Activate SSA only on correct trajectories
+②  Token-Level Risk Identification
+Per-token probability
+at-risk
+Teacher
+Student
+At-risk criterion:
+\(\pi_T(y_t) \lt \pi_S(y_t)\)
+rollout
+Teacher \(\pi_{T}\)
+✗  Incorrect trajectory Teacher–Student Divergence:
+\(\delta_t = \log \pi_S(y_t) - \log \pi_T(y_t)\)
+rollout
+rollout
+❌
+❌
+SSA activates anchoring on at-risk tokens
+③ Adaptive Anchoring
+Teacher \(\pi_{T}\)
+Student \(\pi_{S}\)
+Normal token At-risk token Unanchored token Student token probability Teacher token probability Distillation intensity Anchoring resistance
+??
+??
+Figure 2.Overview of Selective Self-Anchoring (SSA). (1) The student generates rollouts and SSA activates only on trajectories with
+verified correct outcomes, preserving standard OPD on incorrect ones. (2) Within each correct trajectory, at-risk tokens are detected
+where the student assigns higher probability than the teacher, indicating teacher-student conflicts that risk eroding the student’s existing
+competence. (3) Conflict severity is quantified by the log-probability divergence and adaptive anchoring attenuates the teacher’s negative
+distillation pressure at these tokens without reversing the learning direction.
+3. Method
+3.1. Overview
+Protecting the student’s existing capabilities during OPD
+presents two challenges: i) the teacher cannot judge where
+its own supervision is threatening, so the reference must
+come from the student; and ii) protection should not block
+learning entirely, but rather adaptively scale the student’s
+uptake of beneficial signals, since reversing the learning
+direction corrupts capabilities the student has already ac-
+quired.
+To address both, SSA adopts a selective perspective, as il-
+lustrated in Figure 2. It contrasts the teacher’s token-level
+supervision against the student’s current policy to localize
+tokens where the teacher suppresses choices the student
+already handles well. At precisely these positions, SSA
+attenuates the teacher’s distillation pressure with an adap-
+tive strength that grows with the degree of conflict and is
+bounded so that the learning signal is reduced but never
+flipped in direction.
+3.2. Trajectory-Level Activation
+Although the reverse-KL objective in Eq. (1) grounds learn-
+ing in the student’s own rollouts, itszero-forcingproperty
+becomes harmful on trajectories where the student already
+produces a correct final answer. Specifically, in Eq. (2),
+the implicit reward rt = log πT (yt|ct)πS (yt|ct) becomes negative—
+and unboundedly so as πT (yt |c t)→0 —whenever
+πT (yt |c t)< πS(yt |c t), meaning the teacher suppresses
+a token the student has chosen well.
+On a correct trajectory, every token contributes to a success-
+ful outcome, and blindly suppressing such tokens risks erod-
+ing the student’s existing competence. To address this, SSA
+introduces a trajectory-level gating criterion. LetR∈ {0,1}
+denote the verifiable reward for responsey, where R= 1 in-
+dicates a correct final answer. We define the trajectory-level
+gating function:
+g(y) =
+(
+1,ifR >0,
+0,otherwise.
+(3)
+When g(y) = 0, the trajectory is incorrect and the standard
+OPD objective (Eq. (1)) is applied without modification.
+When g(y) = 1, SSA further examines each token for con-
+flict between teacher and student, and then applies adaptive
+anchoring to reduce distillation intensity at those positions.
+3.3. Token-Level Conflict Detection
+On trajectories where g(y) = 1, SSA examines each token
+for potential conflicts between teacher and student. We
+define the teacher–student conflict at tokeny t as:
+δt = logπ S(yt |c t)−logπ T (yt |c t),(4)
+where a positive δt indicates that student assigns higher log-
+probability to the sampled token than the teacher, which
+means the student endorses current token choice more
+strongly than teacher. We identify token yt asat-riskwhen:
+δt >0⇐ ⇒π T (yt |c t)< πS(yt |c t),(5)
+meaning the teacher actively suppresses a token the student
+has chosen. The magnitude δt quantifies the severity of the
+conflict: a larger δt implies the student is substantially more
+confident than the teacher, and thus the teacher’s guidance at
+this position poses a greater threat to the student’s existing
+competence. We collect all at-risk tokens within a correct
+trajectory into the conflict set:
+C(y) =
+
+t
+ g(y) = 1∧δ t >0 	,(6)
+which defines the scope where adaptive anchoring will be
+applied in the subsequent step.
+3
+[PDF page 4]
+Student Decisions Also Matter in On-Policy Distillation
+Algorithm 1Selective Self-Anchoring (SSA)
+Require: Student πS, teacher πT , temperature τ, learning
+rateη, prompt distributionD
+1:whilenot convergeddo
+2:Samplex∼ D,y∼π S(· |x); compute rewardR
+3:fort= 1to|y|do
+4:δ t ←logπ S(yt |c t)−logπ T (yt |c t)
+5: if R >0 and δt >0 then βt ← δtδt+τ ; ˜rt ←−(1−β t)δ t
+6:else˜r t ← −δt
+7:end for
+8:θ←θ+η P|y|t=1 sg(˜rt)∇ θ logπ S(yt |c t)
+9:end while
+3.4. Adaptive Anchoring
+On the at-risk tokens in C(y), the implicit reward rt =−δ t
+is negative, meaning the teacher’s gradient suppresses a
+token that student accepts. SSA conducts an adaptive anchor
+that partially offsets the negative reward in proportion to
+conflict magnitude δt. We define the adaptive anchoring
+coefficient:
+βt = δtδt +τ ,(7)
+where τ >0 is a temperature parameter controlling the
+sensitivity of the anchoring response. By construction,
+βt ∈(0,1) for all at-risk tokens: it approaches zero when
+the conflict is negligible, leaving the distillation nearly un-
+changed, and increases as δt grows to provide stronger re-
+sistance against the teacher’s threatening guidance. The
+anchored token-level reward is:
+˜rt =r t +1[t∈ C(y)]·β t δt,(8)
+where the indicator restricts anchoring to at-risk tokens
+within correct trajectories. For tokens not in C(y), ˜rt =r t
+and distillation proceeds unchanged. On at-risk tokens,
+adding the anchor term βtδt to rt =−δ t yields ˜rt =
+−(1−β t)δ t =− τ δtδt+τ . This replaces the unboundedreverse-KL penalty −δt with a smooth, bounded saturation
+curve whose magnitude never exceeds τ: minor conflicts
+(δt ≪τ ) retain most of the original teacher signal, whereas
+severe conflicts (δt ≫τ ) receive strong resistance without
+reversing the distillation direction. Overall, the pseudo-code
+of SSA is summarized in Algorithm 1, and the resulting
+policy-gradient update replacesr t withsg(˜rt)in Eq. (2):
+−∇θLSSA =E x, y∼πS
+
+
+|y|X
+t=1
+sg(˜rt)∇ θ logπ S(yt |c t)
+
+ .
+(9)
+4. Experiments
+4.1. Experimental Setups
+Benchmarks.We evaluate the math reasoning ability of
+all setting on the following benchmarks: AIME 2024 (AI-
+MO, 2024), AIME 2025 (Zhang & Math-AI, 2025), AIME
+2026 (Dekoninck et al., 2026), HMMT 2025 (Dekon-
+inck et al., 2026), MATH-500, AMC 2023 and Olympiad-
+Bench (He et al., 2024). For OlympiadBench, we exclude
+the proof problems. For training datasets, we leverage
+DAPO-Math-17K (Yu et al., 2026b) and DeepMath (He
+et al., 2026). DAPO-Math-17K comprises 17000 math prob-
+lems with verifiable final answers collected from diverse
+olympiads and contests. DeepMath consists of challenging
+mathematics problems stratified by difficulty, from which
+we use the highest-difficulty Level-6 split.
+Baselines and Evaluation Metrics.We compare
+our method against four on-policy distillation baselines:
+OPD (Li et al., 2026), ExOPD (Yang et al., 2026b), Uni-
+OPD (Hou et al., 2026), and OPDVR (Lin et al., 2026). In
+addition, the concurrent work SPOD (Zhong et al., 2026)
+shares related motivation of protecting successful student
+choices (formulated with turn-level forward-KL for multi-
+turn agents), we adapt its mechanism to our token-level
+reverse-KL framework and include it in the ablation study
+for a controlled comparison. For evaluation, we sample
+n= 12 responses per problem at temperature 1.0 with
+top-p= 1.0 . We report two metrics:avg@12, the av-
+erage per-sample accuracy; andmodal@12, the accuracy
+of the most frequent answer per problem. To quantify ca-
+pability changes, let s(0)i , si ∈[0,1] denote the score of
+problem i before and after distillation. Given the initially
+solved subset S+ ={i|s (0)i >0} and unsolved subset
+S− ={i|s (0)i = 0}, we define the degradation rate and
+acquisition rate as:
+Deg = 1|S+| Xi∈S+max 0, s(0)i −s i,
+Acq = 1|S−| Xi∈S−max 0, si −s (0)i . (10)
+Training Details.All models are from the Qwen3-Instruct
+series (Yang et al., 2025a). Before distillation, each teacher
+model is first reinforced via GRPO (Shao et al., 2024; Guo
+et al., 2025) on chosen training dataset for 3 epochs. For all
+distillation runs, we train the student for 3 epochs, selecting
+DAPO-Math-17K or DeepMath as the training set depend-
+ing on experimental setting. The temperature parameter τ
+is set to 1 as default. All models’ training and inference are
+conducted with think mode turned off. The specific training
+parameters are provided in Appendix A.
+4
+[PDF page 5]
+Student Decisions Also Matter in On-Policy Distillation
+Table 1.Setting 1: Student fixed asQwen3-1.7B, scaling the teacher from 4B to 32B. Each cell reportsavg@12 / modal@12.Bold
+indicates the best result per column within each teacher block.
+Method Teacher AIME24 AIME25 AIME26 AMC23 HMMT25 MATH500 Olympiad Avg.
+Student — 10.2/20.0 5.4/13.3 4.9/13.3 38.2/47.5 4.4/6.7 68.0/76.8 36.1/52.4 23.9/32.9
+Teacher
+4B-RL
+27.8/43.3 21.7/30.0 18.9/30.0 68.8/82.5 11.4/16.7 85.0/91.6 60.1/68.8 41.9/51.8
+OPD 10.6/30.0 7.5/16.7 9.7/16.744.2/65.04.7/10.0 72.0/84.844.4/59.3 27.6/40.4
+ExOPD 15.2/26.7 12.3/20.0 11.7/16.7 52.1/65.0 9.2/13.374.1/84.449.3/59.7 32.0/40.8
+Uni-OPD 15.6/20.0 10.8/13.3 10.8/16.749.4/57.5 6.9/10.0 74.8/80.6 47.8/54.6 30.9/36.1
+OPDVR 14.7/20.0 12.2/20.011.1/13.3 49.2/62.5 8.1/10.076.2/84.6 47.9/58.0 31.3/38.3
+SSA (ours) 19.7/40.0 16.4/20.0 14.4/16.7 49.6/60.0 7.2/10.0 75.8/83.4 48.9/61.1 33.1/41.6
+Teacher
+8B-RL
+31.1/50.0 22.2/30.0 19.7/23.3 68.5/85.0 10.0/16.7 85.4/92.0 62.2/70.1 42.7/52.4
+OPD 11.7/16.7 9.2/13.3 7.5/10.0 44.6/55.0 4.2/6.7 72.0/80.8 43.0/52.5 27.5/33.6
+ExOPD 18.1/30.012.1/16.7 8.2/13.3 50.0/62.56.1/6.7 72.0/81.2 46.9/58.1 30.5/38.4
+Uni-OPD 17.5/26.7 12.2/16.7 9.4/10.050.0/57.5 5.0/6.7 74.7/80.8 47.3/54.5 30.9/36.1
+OPDVR 15.3/20.0 10.3/13.3 8.6/16.748.5/62.56.4/10.075.2/84.4 47.2/57.0 30.2/37.7
+SSA (ours) 15.8/30.0 13.3/20.0 12.8/16.7 48.3/60.0 6.9/10.0 75.6/84.6 48.3/59.3 31.6/40.1
+Teacher
+32B-RL
+28.3/36.7 20.0/26.7 16.9/26.7 70.0/82.5 10.8/16.7 85.0/92.4 61.5/70.9 41.8/50.4
+OPD 12.9/20.0 10.9/16.79.6/13.3 44.7/57.5 4.4/6.7 71.6/78.2 43.0/51.8 28.2/34.9
+ExOPD 11.7/20.0 5.6/13.3 7.8/13.3 50.6/65.05.3/6.7 72.7/83.843.0/54.6 28.1/36.7
+Uni-OPD 15.0/26.710.0/16.7 10.6/13.344.6/57.5 4.4/6.7 71.8/80.8 43.8/55.8 28.6/36.8
+OPDVR 12.5/23.3 10.6/16.79.4/13.343.8/52.5 5.6/10.073.1/83.0 44.1/55.8 28.4/36.4
+SSA (ours) 15.0/23.3 12.8/16.7 9.7/13.3 48.3/62.5 5.8/10.0 73.2/81.8 44.3/56.4 29.9/37.7
+4.2. Main Results
+Distillation Performance.We conduct experiments using
+DAPO-Math-17K as training dataset under two settings:
+• Fixed student, scaling teacher: the student is fixed at
+Qwen3-1.7B while the teacher is scaled from Qwen3-4B-
+RL, Qwen3-8B-RL and Qwen3-32B-RL, progressively
+widening the capability gap.
+• Scaling student, fixed teacher: the teacher is fixed at
+Qwen3-8B-RL while student is scaled from Qwen3-4B to
+Qwen3-8B, narrowing the gap from the student side.
+Across all settings, SSA achieves the highest average ac-
+curacy among baselines with avg@12 and modal@12, and
+obtains the largest performance gains on the majority of
+benchmarks, demonstrating that selectively reducing in-
+significant distillation pressure not only preserves existing
+capabilities but also allows the student to more effectively
+absorb beneficial knowledge from teacher.
+When fixing the student as Qwen3-1.7B and scaling the
+teacher from 4B to 32B, we observe a counterintuitive
+trend: larger teachers yield diminishing returns, the 32B-RL
+teacher attains lower benchmark accuracy than 8B-RL, so
+its performance reflects both teacher quality and the larger
+model-size gap. However, the same decline already ap-
+pears when moving from 4B-RL to 8B-RL, where 8B-RL is
+stronger on both datasets and persists across original teach-
+ers of increasing scale (Appendix E). We attribute this to
+the widening distribution gap between teacher and student:
+a larger teacher tends to assign lower probabilities to tokens
+the student has already mastered, producing more at-risk
+tokens and thus more harmful supervision. Without protec-
+tion, these conflicts erode the student’s existing competence.
+SSA mitigates this effect by attenuating distillation pres-
+sure at these conflicting positions, allowing the student to
+better absorb beneficial signals across teacher scales while
+avoiding capability degradation.
+When fixing the teacher as Qwen3-8B-RL and using Qwen3-
+8B as the student (same-architecture), SSA achieves sub-
+stantially larger gains than in cross-architecture settings:
+while all baselines saturate near the teacher’s performance,
+SSA surpasses the teacher itself. We attribute this to the syn-
+ergy between architectural alignment and SSA. Because the
+student and teacher share an identical representation space
+with minimal baseline conflict, SSA selectively shields the
+student’s extended derivation and self-verification steps on
+correct trajectories from the concise teacher’s reverse-KL
+suppression, enabling spontaneous reasoning expansion at
+inference time. We provide a detailed analysis of response
+length, ablations, and reasoning quality in Appendix D.
+Ablation study.We compare SSA against four variants
+in Table 3. w/o adaptive replaces the adaptive anchor-
+ing strength βt =δ t/(δt +τ) with a fixed coefficient 1,
+which means once a teacher-student conflict is detected, the
+teacher’s guidance at that token is fully blocked. w/o gating
+removes the trajectory-level activation criterion, applying
+anchoring on all trajectories regardless of correctness. KL-
+to-orig retains the same trajectory gating and token-level
+conflict detection for a fair comparison, but pulls the stu-
+dent back toward its original distribution without accounting
+5
+[PDF page 6]
+Student Decisions Also Matter in On-Policy Distillation
+Table 2.Setting 2: Teacher fixed asQwen3-8B-RL, scaling the student from 4B to 8B. Each cell reportsavg@12 / modal@12.Bold
+indicates the best result per column within the block.
+Method Student AIME24 AIME25 AIME26 AMC23 HMMT25 MATH500 Olympiad Avg.
+Teacher — 31.1/50.0 22.2/30.0 19.7/23.3 68.5/85.0 10.0/16.7 85.4/92.0 62.2/70.1 42.7/52.4
+Student
+4B
+19.8/36.7 17.3/23.3 16.4/23.3 60.1/67.5 10.3/13.3 80.5/87.6 54.4/63.8 37.0/45.1
+OPD 20.8/36.7 16.1/13.3 13.8/16.7 66.8/85.0 8.6/13.3 82.1/88.8 55.5/63.2 37.7/45.3
+ExOPD 23.9/40.0 20.6/30.015.6/23.3 66.0/80.0 10.6/13.3 83.6/90.4 57.9/67.8 39.7/49.3
+Uni-OPD 23.9/33.3 18.6/23.3 13.3/16.7 69.0/80.0 8.3/13.3 83.8/90.4 57.4/66.2 39.2/46.2
+OPDVR 23.6/36.7 18.1/23.3 15.0/20.0 67.7/80.013.6/20.083.4/90.8 57.6/67.0 39.9/48.3
+SSA (ours) 25.6/40.0 20.3/30.0 19.4/26.7 71.0/87.5 13.3/20.0 84.9/91.8 58.4/68.2 41.8/52.0
+Student
+8B
+28.1/40.0 18.9/26.7 16.1/16.7 68.8/82.5 8.9/13.3 84.1/89.8 58.9/66.8 40.5/48.0
+OPD 27.2/40.0 19.7/26.7 19.2/20.0 71.9/90.0 12.8/16.7 85.7/91.6 61.6/69.3 42.6/50.6
+ExOPD 30.8/46.7 23.1/40.0 16.7/13.3 71.2/85.0 10.8/13.3 86.8/92.0 61.8/70.7 43.0/51.6
+Uni-OPD 31.1/40.0 21.9/30.0 17.8/20.0 68.1/87.5 11.4/13.3 86.1/92.2 61.3/69.9 42.5/50.4
+OPDVR 29.4/43.3 20.8/30.0 20.8/26.7 67.9/87.5 13.9/13.3 86.0/91.6 61.8/70.5 42.9/51.8
+SSA (ours) 52.8/63.3 37.5/46.7 40.0/50.0 87.9/95.0 24.7/30.0 92.3/95.6 73.3/79.4 58.4/65.7
+Table 3.Ablation study on SSA components. Each cell reportsavg@12 / modal@12.Boldindicates the best result per column within
+each setting block. Full SSA corresponds to the main experiment results for reference.
+Method Setting AIME24 AIME25 AIME26 AMC23 HMMT25 MATH500 Olympiad Avg.
+Full SSA
+4B-RL
+↓
+1.7B
+19.7/40.0 16.4/20.0 14.4/16.7 49.6/60.0 7.2/10.0 75.8/83.4 48.9/61.1 33.1/41.6
+w/o adaptive 15.5/26.7 14.0/20.0 12.1/20.051.5/62.5 6.7/10.073.8/84.4 47.7/59.1 31.7/40.4
+w/o gating 14.2/26.7 11.2/23.310.1/13.3 48.7/65.0 5.9/3.3 73.5/83.6 46.2/55.7 30.0/38.7
+KL-to-orig 17.5/26.7 13.9/16.7 12.8/16.7 50.6/67.55.8/10.0 76.5/84.6 49.5/59.3 32.4/40.2
+SPOD 18.1/26.7 13.8/20.0 10.3/13.351.9/67.56.7/6.7 75.7/86.6 49.7/59.7 32.3/40.1
+Full SSA
+8B-RL
+↓
+1.7B
+15.8/30.0 13.3/20.0 12.8/16.7 48.3/60.0 6.9/10.0 75.6/84.6 48.3/59.3 31.6/40.1
+w/o adaptive 15.5/33.3 13.8/16.7 9.7/13.3 47.0/62.55.2/6.7 73.8/83.6 45.9/55.2 30.1/38.8
+w/o gating 12.7/26.713.8/23.37.2/13.3 47.6/62.55.8/6.7 72.7/82.6 46.0/58.3 29.4/39.1
+KL-to-orig 14.7/23.3 12.8/16.7 11.1/16.7 50.4/60.06.9/10.0 75.7/83.6 48.1/57.4 31.4/38.2
+SPOD 14.7/26.7 13.3/23.310.6/13.3 50.0/60.06.9/10.075.5/83.8 48.2/55.7 31.3/39.0
+Full SSA
+8B-RL
+↓
+8B
+52.8/63.3 37.5/46.7 40.0/50.0 87.9/95.0 24.7/30.0 92.3/95.6 73.3/79.4 58.4/65.7
+w/o adaptive 47.8/56.737.8/50.036.9/53.386.9/92.5 22.5/33.3 91.9/95.672.4/79.0 56.6/65.8
+w/o gating 31.4/46.7 22.8/23.3 21.7/33.3 72.9/87.5 10.8/20.0 86.8/92.4 63.4/72.7 44.3/53.7
+KL-to-orig 50.3/66.735.0/46.740.6/53.386.5/95.020.3/23.3 91.8/95.2 72.3/78.2 56.7/65.5
+SPOD 50.3/56.7 35.6/46.7 40.0/50.088.5/95.020.3/36.791.1/95.672.4/78.6 56.9/65.6
+for capability changes that distillation brings. Rather than
+smoothly attenuating the teacher’s pressure, SPOD (Zhong
+et al., 2026) fully blocks the teacher on conflicting tokens
+and actively boosts the student’s probability whenever it
+falls below 0.5. All variants share the same training con-
+figuration as the main experiments: DAPO-Math-17K as
+the training dataset, 3 training epochs, and evaluations on 7
+benchmarks at temperature 1.0.
+We find that removing gating causes the most significant
+decline among all variants. Without gating, anchoring is
+applied on all trajectories including incorrect ones, where
+the student’s behavior warrants correction rather than pro-
+tection, thus resisting the teacher’s guidance on the student.
+Furthermore, replacing the conflict-proportional strength
+with a fixed coefficient also causes degradation, as fully
+blocking the teacher at every conflicting token discards ben-
+eficial refinement signals even when the conflict is mild. In
+addition, even under the same selective gating on correct
+trajectories, KL-to-orig still underperforms SSA: because it
+anchors to the original model rather than the current student
+policy, it fails to account for capabilities newly acquired dur-
+ing distillation. Finally, SPOD’s hard masking drops mild
+refinements, while its probability floor reverses updates on
+low-probability tokens.
+4.3. Discussion
+Degradation and acquisition rate analysis.We analyze
+the student capacity on the DAPO-Math-17K training set in
+terms of degradation and acquisition rate. These two metrics
+quantify the erosion of existing competence and the gains
+of new knowledge after distillation. We fix the student with
+1.7B and scale the teacher size, results are shown in Fig-
+ure 3. We can find that SSA achieves the lowest degradation
+rate and the highest acquisition rate across all teacher sizes,
+confirming that adaptive anchoring preserves the student’s
+6
+[PDF page 7]
+Student Decisions Also Matter in On-Policy Distillation
+4B-RL 8B-RL 32B-RL
+T eacher model
+0
+4
+8
+12
+16Degradation rate (%)
+Uni-OPD
+ExOPD
+OPDVR
+OPD
+SSA (ours)
+(a)Avg@12.
+4B-RL 8B-RL 32B-RL
+T eacher model
+14
+20
+26
+32
+38Acquisition rate (%)
+Uni-OPD
+ExOPD
+OPDVR
+OPD
+SSA (ours) (b)Avg@12.
+4B-RL 8B-RL 32B-RL
+T eacher model
+0
+4
+8
+12
+16
+20Degradation rate (%)
+Uni-OPD
+ExOPD
+OPDVR
+OPD
+SSA (ours) (c)Modal@12.
+4B-RL 8B-RL 32B-RL
+T eacher model
+8
+12
+16
+20
+24
+28Acquisition rate (%)
+Uni-OPD
+ExOPD
+OPDVR
+OPD
+SSA (ours) (d)Modal@12.
+Figure 3.Degradation rate (↓) and acquisition rate (↑) under two metrics with fixed 1.7B student across teacher sizes.
+Table 4.Degradation and acquisition rates on the unseen 7-
+benchmark test set (Qwen3-1.7B student).
+Degradation (↓) Acquisition (↑)
+Teacher OPD SSA OPD SSA
+Qwen3-4B-RL 6.46.19.29.7
+Qwen3-8B-RL 9.56.96.78.8
+Qwen3-32B-RL 12.010.85.76.2
+Table 5.Results trained onDeepMath, averaged over 7 bench-
+marks.Boldindicates the best result per setting.
+Method Setting Avg@12 Modal@12
+Vanilla OPD
+8B-RL
+↓
+1.7B
+30.1 35.3
+OPDVR 31.4 39.7
+ExOPD 33.0 41.1
+Uni-OPD 31.7 41.5
+SSA (ours) 34.4 44.0
+Vanilla OPD
+8B-RL
+↓
+8B
+44.9 51.5
+OPDVR 44.7 55.0
+ExOPD 45.2 51.7
+Uni-OPD 43.5 52.6
+SSA (ours) 70.2 78.0
+existing competence while facilitating knowledge gain. We
+further evaluate these two metrics on unseen test bench-
+marks in Table 4, we define the initially mastered subset
+as problems solved in at least 10/12 rollouts in terms of
+avg@12, then measure the fraction of problems in that fall
+below this threshold after distillation (degradation) and the
+fraction in that reach it (acquisition), and we find the exact
+same trend holds on unseen benchmarks. The observed re-
+sults reflect genuine capability changes rather than random
+sampling fluctuations.
+Generalization across training data.To verify that SSA
+is not specific to a particular training dataset, we replace
+DAPO-Math-17K with DeepMath and repeat the distillation
+experiments. The teacher is 8B, which is first reinforced
+with GRPO on DeepMath, and then used to distill into two
+students: 1.7B (cross-arch) and 8B (same-arch). As shown
+in Table 5, SSA outperforms baselines under both settings.
+We again observe that same-architecture distillation yields
+larger gains than cross-architecture distillation , matching
+with trend in main experiments. We provide further explo-
+ration in the Appendix B and C.
+Training dynamic analysis.We track the degradation and
+acquisition rates throughout training for two settings under
+the avg@12 metric, the results are shown in Figure 4. First,
+SSA’s degradation rate starts at a similar level to OPD but
+drops at a faster pace, with the gap widening as training
+progresses. This means that the protective effect of adap-
+tive anchoring is not a early-stage benefit but accumulates
+over time. Second, on the acquisition rate, SSA closely
+tracks OPD in the early steps but pulls ahead in the later
+stages, indicating that preserving existing competence does
+not impede new knowledge absorption; on the contrary, by
+preventing capability erosion, the student remains better
+positioned to absorb beneficial teacher’s guidance as train-
+ing proceeds. Finally, in the larger-scale setting (8B-RL
+to 4B), both methods exhibit greater fluctuation, yet SSA’s
+degradation curve descends more smoothly, suggesting that
+adaptive anchoring also contributes to training stability by
+moderating harmful gradient signals at conflicting tokens.
+Sensitivity study.We examine the sensitivity of SSA
+to the anchor coefficient τ across two settings. In cross-
+architecture distillation (8B-RL to 1.7B), SSA is insensitive
+to τ, it is presented that performance remains stable across
+a wide range of values, indicating that the adaptive mecha-
+nism does not require careful tuning. However, when τ is
+set excessively large, we observe a noticeable performance
+drop when teacher–student gap is relatively tiny (8B-RL
+to 8B). This is because a large τ drives βt =δ t/(δt +τ)
+toward zero, effectively disabling the anchoring mechanism
+and reducing SSA to standard OPD, causing the capability
+degradation that SSA is designed to prevent to resurface.
+Visualization.To illustrate where SSA provides protec-
+tion, we visualize the per-token teacher-student conflict
+on a correct student trajectory in Figure 6. The conflict
+magnitude measures how much less the teacher favors a
+token than the student, with darker red indicating larger
+conflict. We observe that strong conflicts arise both at crit-
+ical reasoning decision points, such as tokens introducing
+variable assignments (“Let”), invoking conjugate-root ar-
+guments (“conjug”), or identifying polynomial properties
+(“monic”,“sum”), and at student-specific phrasing and
+7
+[PDF page 8]
+Student Decisions Also Matter in On-Policy Distillation
+20 60 100 140
+Training step
+4
+6
+8
+10
+12Degradation rate (%)
+OPD SSA (ours)
+(a)4B-RL to 1.7B.
+20 60 100 140
+Training step
+21
+24
+27
+30
+33Acquisition rate (%)
+OPD SSA (ours) (b)4B-RL to 1.7B.
+20 60 100 140
+Training step
+3.0
+3.5
+4.0
+4.5
+5.0Degradation rate (%)
+OPD SSA (ours) (c)8B-RL to 4B.
+20 60 100 140
+Training step
+50
+52
+54
+56
+58Acquisition rate (%)
+OPD SSA (ours) (d)8B-RL to 4B.
+Figure 4.Training dynamic of two distillation settings in terms of Avg@12.
+0.1 0.5 1.0 2.0 5.00
+20
+40
+60
+80
+100Avg. (\%)
+38.5 38.4 40.1 38.7 40.6
+Avg@12 Modal@12
+30.9 31.3 31.6 31.0 31.4
+(a)8B-RL to 1.7B setting.
+0.1 0.5 1.0 2.0 5.00
+20
+40
+60
+80
+100Avg. (\%)
+65.2 64.1 65.7
+57.9 59.7
+Avg@12 Modal@12
+57.0 55.1 58.4
+49.3 52.2 (b)8B-RL to 8B setting.
+Figure 5.Sensitivity analysis of τ on two settings. Bars show avg.
+results of avg@12 and modal@12 across 7 benchmarks.
+structural cues. At these positions, indiscriminate alignment
+pushes the teacher to suppress choices the student already
+handles reliably, risking disruption of an otherwise coher-
+ent solution path. By localizing high-conflict tokens and
+applying proportional anchoring resistance, SSA protects
+the student’s key reasoning steps and native expression flow
+while retaining beneficial refinement signals elsewhere.
+Figure 7 compares reasoning trajectories on a problem the
+student model solves correctly before distillation. After
+distillation, OPD diverges at a critical step and arrives at a
+wrong answer, whereas SSA retains the key reasoning steps
+similar to student model and reaches the correct result. Both
+the student model and SSA follow a sound optimization-
+based reasoning path; OPD instead diverges to an uncon-
+strained search that ignores a critical problem constraint,
+yielding invalid intermediate results. This divergence shows
+that OPD’s indiscriminate token-level alignment can over-
+write otherwise correct reasoning, while SSA preserves the
+student’s existing strategy. More visualization results are
+provided in Appendix F.
+5. Related Works
+Knowledge Distillation for LLM.Knowledge distillation
+for LLM mainly follows two directions. Offline distillation
+trains the student on a fixed dataset generated by the teacher,
+where distribution mismatch between teacher’s and student’s
+own reasoning can limit effectiveness (Gu et al., 2024; Yang
+et al., 2025b; Shridhar et al., 2023; Hsieh et al., 2023; Ho
+et al., 2023). OPD addresses this by sampling trajectories
+from the student and supervising with the teacher’s per-
+token distribution, ensuring that learning is grounded in
+Given the cubic equation \(x^3 + bx + c = 0\) with rational coefficients \(b, c\), 
+where \(5-\sqrt{2}\) is a root and the equation has an integer root. 
+Find the integer root.
+We are given the cubic polynomial: \(x^3 + bx + c = 0\) 
+where \(b\) and \(c\) are rational numbers,
+and it has two roots: - \(5 - \sqrt{2}\), and - an integer root. 
+Step 1: Let the integer root be \(r\)  So, one root is \(r\) ,
+and the other two roots are \(5 - \sqrt{2}\) and \(5 + \sqrt{2}\),
+since the conjugate of \(5 - \sqrt{2}\) is \(5 + \sqrt{2}\).
+Step 2: Use the fact that the polynomial has rational coefficients 
+If a cubic polynomial has rational coefficients and one of its roots is \(5 - \sqrt{2}\),
+then its conjugate \(5 + \sqrt{2}\) must also be a root.
+That ensures that the coefficients (e.g., \(b\) and \(c\)) are rational. 
+So, the roots are: - \(r\) - \(5 - \sqrt{2}\) - \(5 + \sqrt{2}\)
+Step 3: Use Vieta's formulas Let the polynomial be: \(x^3 + bx + c = 0\) 
+We know the sum of the roots is equal to the coefficient of \(x^2\),
+which is zero (since the polynomial is monic and has no \(x^2\) term): 
+\(r + (5 - \sqrt{2}) + (5 + \sqrt{2}) = 0\) 
+Simplify: \(r + 10 = 0 \Rightarrow r = -10\) 
+Final Answer: -10
+high
+low
+Figure 6.Token-level teacher student conflict on a correct student
+trajectory. The problem is shown at top; the student’s reasoning
+trace is displayed below. Highlighted tokens where the teacher as-
+signs lower probability than the student with deeper red indicating
+larger conflict magnitude.
+the student’s own reasoning process. A shared assumption
+is that teacher’s distribution is uniformly beneficial. This
+is violated when the student produces correct behavior, as
+enforcing alignment with the teacher may suppress what
+the student does well rather than improve it. Existing OPD
+variants refine the distillation signal but do not explicitly
+preserve the student’s existing strengths (Agarwal et al.,
+2024; Hou et al., 2026; Lin et al., 2026; Yang et al., 2026b).
+On-Policy Distillation.OPD supervises the student on its
+own rollouts with a fixed teacher (Song & Zheng, 2026;
+Agarwal et al., 2024; Yang et al., 2025a), establishing itself
+as a key post-training paradigm. Beyond strong-to-weak dis-
+tillation, it has been extended to merge multi-domain experts
+into a single model and adapted to multimodal settings (Ma
+et al., 2026; Chen et al., 2026; Xu et al., 2026).
+Follow-up work has primarily focused on optimization
+against the student-teacher capability gap (Xing et al., 2026;
+Ko et al., 2026; Yang et al., 2026a; Jin et al., 2026), which
+still pushes full alignment toward the teacher without pro-
+8
+[PDF page 9]
+Student Decisions Also Matter in On-Policy Distillation
+Problem. Points \((a,b,c)\) and \((d,e,f)\) with \(ad+be+cf=-2023\). Find the least positive integer distance.
+Base ✓  
+Step 1: Setup
+\(\vec{u}=(a,b,c),\;\vec{v}=(d,e,f)\)
+\(\vec{u}\cdot\vec{v}=-2023\) Minimize \(D=\|\vec{u}-\vec{v}\|\)
+Step 2: Expand distance
+\(\|\vec{u}-\vec{v}\|^2=\|\vec{u}\|^2+\|\vec{v}\|^2+4046\)
+Let \(\|\vec{u}\|=x,\;\|\vec{v}\|=y\): minimize \(x^2+y^2\)
+Step 3: Inequality Optimization ✓
+\(|\vec{u}\cdot\vec{v}|\leq\|\vec{u}\|\|\vec{v}\|\)
+\(\Rightarrow\|\vec{u}\|\|\vec{v}\|\geq 2023\)
+\(\|\vec{u}\|^2+\|\vec{v}\|^2\geq 2\sqrt{2023^2}=4046\)
+\(\Rightarrow D^2\geq 4046+4046=8092\)
+Step 4: Solve
+\(D^2\geq 8092,\;D\approx 89.95\)
+\(\Rightarrow\lceil 89.95\rceil=90\)
+Answer: 90 ✓
+OPD ✗  
+Step 1: Setup
+\(\vec{u}=(a,b,c),\;\vec{v}=(d,e,f)\)
+\(\vec{u}\cdot\vec{v}=-2023\) Minimize \(D=\|\vec{u}-\vec{v}\|\)
+Step 2: Expand distance
+\(\|\vec{u}-\vec{v}\|^2=\|\vec{u}\|^2+\|\vec{v}\|^2+4046\)
+Let \(\|\vec{u}\|=x,\;\|\vec{v}\|=y\): minimize \(x^2+y^2\)
+Step 3: Minimize \(\sqrt{x^2+y^2+4046}\)
+Find least positive integer \(N\) s.t.
+\(x^2+y^2+4046=N^2\)
+Step 4: Number-Theory Search ✗
+Find min \(N\): \(N^2-4046\) is a sum of two
+squares
+\(N=64:\;64^2-4046=50=7^2+1^2\)
+\(\Rightarrow x=7,\;y=1\) Ignores \(xy\geq 2023\)
+Step 5: Solve ✗
+\(D=\sqrt{x^2+y^2+4046}=\sqrt{4096}=64\)
+But \(7\times 1=7\ll 2023\)
+Answer: 64 ✗
+SSA ✓  
+Step 1: Setup
+\(\vec{v}=(a,b,c),\;\vec{w}=(d,e,f)\)
+\(\vec{v}\cdot\vec{w}=-2023\) Minimize \(D=\|\vec{v}-\vec{w}\|\)
+Step 2: Expand distance
+\(D^2=\|\vec{v}\|^2+\|\vec{w}\|^2+4046\)
+Minimize \(\|\vec{v}\|^2+\|\vec{w}\|^2\)
+Step 3: Lagrange Multipliers (detour)
+\(\nabla g=\lambda\nabla f\) \(\Rightarrow\) system of eqs.
+Unit-vector assumption fails
+\(\Rightarrow\) returns to \(xy\geq 2023\)
+Step 4: Recover Inequality Optimization ✓
+\(x=y,\;xy=2023\)
+\(\Rightarrow x^2+y^2\geq 2\cdot 2023=4046\)
+\(\Rightarrow D^2\geq 4046+4046=8092\)
+Same key step as Base
+Step 5: Solve
+\(D\approx 89.96\;\Rightarrow\;\lceil 89.96\rceil=90\)
+Answer: 90 ✓
+Figure 7.Case study. OPD causes the student to diverge from a correct reasoning path at a critical step, while SSA preserves the key step
+and reaches the correct answer.
+tecting existing competence. More closely related, recent
+verifier-guided methods modulate supervision using task
+outcomes: OPDVR (Lin et al., 2026) enforces symmetric
+sign alignment via hard ReLU clipping on both correct
+and incorrect trajectories, AOPD (Sabbaghi et al., 2026)
+weights forward-KL teacher actions by multi-rollout coun-
+terfactual advantages, and SPOD (Zhong et al., 2026) com-
+bines turn-level hard masking with a probability floor to
+preserve overshoot in multi-turn agents. Our work takes a
+distinct approach for single-rollout reverse-KL reasoning:
+keeping dense teacher supervision intact on failed trajecto-
+ries while applying non-reversing self-anchoring strictly to
+teacher-disfavored tokens on correct rollouts.
+Forgetting in Model Training.The forgetting of previously
+acquired capabilities when learning new objectives is stud-
+ied in model continual learning and self-improvement (Shi
+et al., 2025; Feng et al., 2025; Liu et al., 2026; Pan et al.,
+2026). In OPD, forgetting does not arise from new task
+objectives but from the teacher’s distillation signal itself,
+which overrides the student’s correct behavior on its own
+generated trajectories. This makes general continual learn-
+ing solutions inapplicable.
+6. Conclusion
+We introduce SSA, a method that protects the student’s ex-
+isting competence during OPD. SSA activates on correct
+trajectories and detects token-level conflicts, where teacher
+suppresses tokens the student has chosen well, and applies
+adaptive anchoring resistance proportional to the conflict
+magnitude to attenuate distillation pressure. Experiments
+across multiple configurations and benchmarks show that
+SSA outperforms baselines. Our work suggests that effec-
+tive distillation requires accounting for the student’s own
+competence, not only the guidance from the teacher, as
+teacher may erode already mastered capability of student.
+References
+Agarwal, R., Vieillard, N., Zhou, Y ., Stanczyk, P.,
+Ramos Garea, S., Geist, M., and Bachem, O. On-
+policy distillation of language models: Learning from
+self-generated mistakes. InInternational Conference
+on Learning Representations, volume 2024, pp. 21246–
+21263, 2024.
+AI-MO. AIMO validation AIME, 2024. URL
+https://huggingface.co/datasets/
+AI-MO/aimo-validation-aime . 90 prob-
+lems from AIME 2022–2024, extracted from the AoPS
+wiki.
+Chen, T., Ou, J., Liu, Z., Tang, R., Liang, J., and Li, H.
+Counteraction-aware multi-teacher on-policy distillation
+for general capability recovery with domain preservation.
+arXiv preprint arXiv:2605.27115, 2026.
+Dekoninck, J., Jovanovi ´c, N., Gehrunger, T., R ¨ognvalds-
+son, K., Petrov, I., Sun, C., and Vechev, M. Beyond
+benchmarks: Matharena as an evaluation platform for
+mathematics with llms. 2026.
+Feng, T., Li, W., Zhu, D., Yuan, H., Zheng, W., Zhang,
+D., and Tang, J. Zeroflow: Overcoming catastrophic
+9
+[PDF page 10]
+Student Decisions Also Matter in On-Policy Distillation
+forgetting is easier than you think.arXiv preprint
+arXiv:2501.01045, 2025.
+Fu, Y ., Huang, H., Jiang, K., Liu, J., Jiang, Z., Zhu, Y .,
+and Zhao, D. Revisiting on-policy distillation: Em-
+pirical failure modes and simple fixes.arXiv preprint
+arXiv:2603.25562, 2026.
+Gu, Y ., Dong, L., Wei, F., and Huang, M. Minillm: Knowl-
+edge distillation of large language models. InInterna-
+tional Conference on Learning Representations, volume
+2024, pp. 32694–32717, 2024.
+Guo, D., Yang, D., Zhang, H., Song, J., Wang, P., Zhu, Q.,
+Xu, R., Zhang, R., Ma, S., Bi, X., et al. Deepseek-r1: In-
+centivizing reasoning capability in llms via reinforcement
+learning.arXiv preprint arXiv:2501.12948, 2025.
+He, C., Luo, R., Bai, Y ., Hu, S., Thai, Z., Shen, J., Hu, J.,
+Han, X., Huang, Y ., Zhang, Y ., et al. Olympiadbench: A
+challenging benchmark for promoting agi with olympiad-
+level bilingual multimodal scientific problems. InPro-
+ceedings of the 62nd Annual Meeting of the Association
+for Computational Linguistics (V olume 1: Long Papers),
+pp. 3828–3850, 2024.
+He, Z., Liang, T., Xu, J., Liu, Q., Chen, X., Wang, Y .,
+Song, L., Yu, D., Liang, Z., Wang, W., et al. Deepmath-
+103k: A large-scale, challenging, decontaminated, and
+verifiable mathematical dataset for advancing reasoning.
+InInternational Conference on Learning Representations,
+volume 2026, pp. 138306–138322, 2026.
+Ho, N., Schmid, L., and Yun, S.-Y . Large language models
+are reasoning teachers. InProceedings of the 61st annual
+meeting of the association for computational linguistics
+(volume 1: long papers), pp. 14852–14882, 2023.
+Hou, W., Peng, S., Wang, W., Ruan, Z., Zhang, Y ., Zhou,
+Z., Gao, M., Chen, Y ., Wang, K., Yang, H., Zhang, C.,
+Tian, Z., Hu, H., Yang, Y ., Wu, F., and Fan, H. Uni-opd:
+Unifying on-policy distillation with a dual-perspective
+recipe.arXiv preprint arXiv:2605.03677, 2026.
+Hsieh, C.-Y ., Li, C.-L., Yeh, C.-K., Nakhost, H., Fujii, Y .,
+Ratner, A., Krishna, R., Lee, C.-Y ., and Pfister, T. Distill-
+ing step-by-step! outperforming larger language models
+with less training data and smaller model sizes. InFind-
+ings of the association for computational linguistics: ACL
+2023, pp. 8003–8017, 2023.
+Jin, W., Min, T., Yang, Y ., Wei, D., Zhou, Y ., Kadhe,
+S. R., Baracaldo, N., and Lee, K. Entropy-aware on-
+policy distillation of language models.arXiv preprint
+arXiv:2603.07079, 2026.
+Kirkpatrick, J., Pascanu, R., Rabinowitz, N., Veness, J., Des-
+jardins, G., Rusu, A. A., Milan, K., Quan, J., Ramalho, T.,
+Grabska-Barwinska, A., et al. Overcoming catastrophic
+forgetting in neural networks.Proceedings of the national
+academy of sciences, 114(13):3521–3526, 2017.
+Ko, J., Abdali, S., Kim, Y . J., Chen, T., and Cameron, P.
+Scaling reasoning efficiently via relaxed on-policy distil-
+lation.arXiv preprint arXiv:2603.11137, 2026.
+Li, Y ., Zuo, Y ., He, B., Zhang, J., Xiao, C., Qian, C., Yu, T.,
+Gao, H.-a., Yang, W., Liu, Z., et al. Rethinking on-policy
+distillation of large language models: Phenomenology,
+mechanism, and recipe.arXiv preprint arXiv:2604.13016,
+2026.
+Lin, W., Zhao, J., Jiang, X., Rao, S., Li, Y ., Wang, S., He,
+B., and Huang, G. On-policy distillation with verifiable
+reward.arXiv preprint arXiv:2608.24696, 2026.
+Liu, Z., Kang, B., Yuan, H., Zhao, Z., Li, W., Zhu, Y .,
+and Feng, T. Continual gui agents.arXiv preprint
+arXiv:2601.20732, 2026.
+Ma, W., Wei, J., Zhao, L., Zhang, H., Xiao, B., Li, L.,
+Yang, Q., Gao, B., Wang, Y ., Li, R., et al. Mopd: Multi-
+teacher on-policy distillation for capability integration
+in llm post-training.arXiv preprint arXiv:2606.30406,
+2026.
+Pan, Z., Wu, Y ., Hua, J., Feng, J., Yan, S., Deng, B., Cao, Z.,
+and Ye, J. Through the lens of contrast: Self-improving
+visual reasoning in vlms. InThe F ourteenth International
+Conference on Learning Representations, 2026.
+Sabbaghi, M., Pappas, G., Hassani, H., and Javanmard, A.
+When to follow the teacher: Advantage-based on-policy
+distillation.arXiv preprint arXiv:2610.31563, 2026.
+Shao, Z., Wang, P., Zhu, Q., Xu, R., Song, J., Bi, X., Zhang,
+H., Zhang, M., Li, Y ., Wu, Y ., et al. Deepseekmath: Push-
+ing the limits of mathematical reasoning in open language
+models.arXiv preprint arXiv:2402.03300, 2024.
+Shi, H., Xu, Z., Wang, H., Qin, W., Wang, W., Wang, Y .,
+Wang, Z., Ebrahimi, S., and Wang, H. Continual learning
+of large language models: A comprehensive survey.ACM
+Computing Surveys, 58(5):1–42, 2025.
+Shridhar, K., Stolfo, A., and Sachan, M. Distilling reasoning
+capabilities into smaller language models. InFindings
+of the Association for Computational Linguistics: ACL
+2023, pp. 7059–7073, 2023.
+Song, M. and Zheng, M. A survey of on-policy dis-
+tillation for large language models.arXiv preprint
+arXiv:2604.00626, 2026.
+10
+[PDF page 11]
+Student Decisions Also Matter in On-Policy Distillation
+Wu, Y ., Han, S., and Cai, H. Lightning opd: Efficient post-
+training for large reasoning models with offline on-policy
+distillation.arXiv preprint arXiv:2604.13010, 2026.
+Xing, X., Wang, H., Gao, B., Li, Z., and Tang, Y .
+Trust region on-policy distillation.arXiv preprint
+arXiv:2606.01249, 2026.
+Xu, A., Lin, B., Xue, B., Wang, B., Xu, B., Wu, B., Zhang,
+B., Lin, C., Dong, C., Ling, C., et al. Deepseek-v4: To-
+wards highly efficient million-token context intelligence.
+arXiv preprint arXiv:2606.19348, 2026.
+Yang, A., Li, A., Yang, B., Zhang, B., Hui, B., Zheng,
+B., Yu, B., et al. Qwen3 technical report, 2025a. URL
+https://arxiv.org/abs/2505.09388.
+Yang, C., Zhu, Y ., Lu, W., Wang, Y ., Chen, Q., Gao, C.,
+Yan, B., and Chen, Y . Survey on knowledge distillation
+for large language models: methods, evaluation, and ap-
+plication.ACM Transactions on Intelligent Systems and
+Technology, 16(6):1–27, 2025b.
+Yang, S., Zhu, G., Song, B., Wang, H., Xia, M., Zheng,
+X., Ma, Y ., Chen, Z., Wang, W., Zhao, J., et al. Oprd:
+On-policy representation distillation.arXiv preprint
+arXiv:2606.06021, 2026a.
+Yang, W., Liu, W., Xie, R., Yang, K., Yang, S., and Lin,
+Y . Learning beyond teacher: Generalized on-policy
+distillation with reward extrapolation.arXiv preprint
+arXiv:2602.12125, 2026b.
+Yang, Z., Guo, Z., Song, Y ., Xu, M., Wang, Y ., Wang, Y .,
+Liang, X., and Tang, J. Prune-opd: Efficient and reliable
+on-policy distillation for long-horizon reasoning.arXiv
+preprint arXiv:2605.07804, 2026c.
+Ye, T., Dong, L., Wu, X., Huang, S., and Wei, F. On-policy
+context distillation for language models.arXiv preprint
+arXiv:2602.12275, 2026.
+Yu, F., Xu, W., Xu, M., Zhou, T., and Lin, Z. Weak-to-strong
+on-policy distillation.arXiv preprint arXiv:2607.26246,
+2026a.
+Yu, Q., Zhang, Z., Zhu, R., Yuan, Y ., Zuo, X., Yue, Y ., Dai,
+W., Fan, T., Liu, G., Liu, L., et al. Dapo: An open-source
+llm reinforcement learning system at scale.Advances
+in Neural Information Processing Systems, 38:113222–
+113244, 2026b.
+Zhang, D., Yang, Z., Janghorbani, S., Han, J., Ressler II, A.,
+Qian, Q., Lyng, G. D., Batra, S. S., and Tillman, R. E.
+Fast and effective on-policy distillation from reasoning
+prefixes. InFindings of the Association for Computa-
+tional Linguistics: ACL 2026, pp. 25553–25569, 2026.
+Zhang, Y . and Math-AI, T. American invitational mathemat-
+ics examination (aime) 2025, 2025.
+Zhong, J., Li, M., Lai, Y ., Xiao, X., Zhang, S., Chaudhry,
+R., Chen, T., Xie, J., Mai, Z., Lo, S.-Y ., et al. Beyond
+the teacher: Understanding and preserving distillation
+overshoot in agentic on-policy distillation.arXiv preprint
+arXiv:2610.25034, 2026.
+11
+[PDF page 12]
+Student Decisions Also Matter in On-Policy Distillation
+Supplementary Material: Student Decisions Also Matter
+in On-Policy Distillation
+Abstract
+We provide seven additional results in the supplementary material:
+(I) Training and evaluation configurations for teacher GRPO and student distillation.
+(II) Full benchmark results on the DeepMath training dataset across all settings.
+(III) Degradation and acquisition rate analysis on DeepMath under two evaluation metrics.
+(IV) Same-architecture distillation results and analysis.
+(V) Comparison between RL-reinforced and original teacher models in SSA distillation.
+(VI) Additional case studies and token-level conflict visualization.
+(VII) Limitation of this paper.
+A. Training and Evaluation Details
+Table 6 summarizes the configurations for teacher GRPO, student distillation, and evaluation. All methods share identical
+settings within each stage. The teacher is first reinforced via GRPO with rule-based reward, then serves as the reward signal
+for student distillation. Evaluation uses a longer generation length than training to allow sufficient reasoning space.
+Table 6.Training and evaluation configurations.
+Parameter Teacher GRPO Student Distillation
+Learning rate1×10 −6
+Optimizer AdamW (β=(0.9,0.999), wd0.01, clip1.0)
+Precision bf16
+GPU 4×H200
+Think mode Disabled
+Rolloutn8 1
+Mini-batch 256 prompts 256 prompts
+Epochs 3 3
+Max prompt / response 2048 / 8192 1024 / 8192
+Reward Rule-based Teacher model
+Evaluation
+Samples per problem 12
+Temperature / Top-p1.0 / 1.0
+Max generation length 32768
+Metrics avg@12, modal@12
+B. Results on DeepMath
+To verify that SSA is not specific to a single training dataset, we repeat all experiments on DeepMath. Tables 7 and 8
+report the full results under the same two settings as the main experiments. The trends on DeepMath closely mirror those
+observed on DAPO-Math-17K. SSA consistently achieves the best average performance across nearly all teacher-student
+configurations, confirming that the advantage of SSA generalizes across training data. In the cross-architecture setting,
+SSA obtains improvements over the baselines. In the same-architecture setting, the improvement is substantially larger,
+replicating the pattern seen on DAPO-Math-17K.
+1
+[PDF page 13]
+Student Decisions Also Matter in On-Policy Distillation
+Table 7.Results trained onDeepMath, Setting 1: Student fixed asQwen3-1.7B, scaling the teacher. Each cell reportsavg@12 /
+modal@12.Boldindicates the best result per column within each teacher block.
+Method Teacher AIME24 AIME25 AIME26 AMC23 HMMT25 MATH500 Olympiad Avg.
+Student — 10.2/20.0 5.4/13.3 4.9/13.3 38.2/47.5 4.4/6.7 68.0/76.8 36.1/52.4 23.9/32.9
+Teacher
+4B-RL
+28.1/36.7 22.8/30.0 20.6/26.7 74.8/92.5 13.3/16.7 86.6/91.8 62.1/70.3 44.0/52.1
+Vanilla OPD 19.4/33.3 13.9/20.0 12.2/16.7 52.3/77.56.7/10.0 77.5/87.4 50.2/60.1 33.2/43.6
+ExOPD 22.6/36.7 15.9/26.710.4/16.758.4/77.5 9.8/10.0 78.5/88.4 53.3/63.5 35.6/45.6
+Uni-OPD 17.5/26.7 14.2/20.0 11.7/16.7 49.8/60.0 8.9/13.3 76.4/85.8 49.4/61.0 32.5/40.5
+OPDVR 17.2/33.3 13.9/23.3 12.2/16.7 49.2/60.0 8.6/13.375.9/84.6 48.9/59.5 32.3/41.5
+SSA (ours) 22.2/36.7 15.0/20.0 15.6/23.3 58.3/75.0 8.9/13.3 79.1/87.6 52.1/63.7 35.9/45.7
+Teacher
+8B-RL
+31.4/53.3 24.4/26.7 19.7/30.0 75.0/87.5 11.9/16.7 87.4/93.4 64.1/73.1 44.8/54.4
+Vanilla OPD 14.1/16.7 9.3/16.715.7/10.0 47.7/57.5 6.3/10.0 72.3/81.8 45.5/54.4 30.1/35.3
+ExOPD 19.8/33.311.7/13.3 10.9/13.356.8/70.0 5.3/10.0 76.3/86.8 50.3/61.133.0/41.1
+Uni-OPD 15.4/30.0 14.3/16.7 11.5/20.050.3/70.0 7.3/10.0 75.9/84.6 47.3/59.5 31.7/41.5
+OPDVR 17.5/26.7 13.1/16.7 10.8/16.7 48.5/62.5 6.1/10.0 75.7/86.0 48.0/59.3 31.4/39.7
+SSA (ours) 19.4/33.3 15.6/23.3 12.2/16.7 55.6/72.5 9.2/13.3 77.9/87.8 50.6/60.7 34.4/44.0
+Teacher
+32B-RL
+29.2/43.3 20.0/26.7 15.8/16.7 68.1/85.0 8.9/16.7 85.2/93.0 63.2/72.7 41.5/50.6
+Vanilla OPD 15.0/26.7 10.8/16.710.6/13.351.0/70.05.3/6.7 74.1/85.6 45.4/56.8 30.3/39.4
+ExOPD 17.8/26.7 13.3/23.310.0/16.7 52.1/62.5 5.3/6.7 74.1/82.2 46.6/57.631.3/39.4
+Uni-OPD 12.2/20.0 10.8/20.0 7.8/13.3 46.0/57.5 3.1/6.7 71.3/81.6 42.9/52.9 27.7/36.0
+OPDVR 15.0/30.09.7/13.3 9.7/10.0 49.2/57.5 5.0/6.7 74.0/84.0 46.0/57.4 29.8/37.0
+SSA (ours) 13.8/26.7 13.8/23.3 10.4/16.7 50.2/62.5 7.1/13.3 76.4/87.0 47.3/60.0 31.3/41.4
+Table 8.Results trained onDeepMath, Setting 2: Teacher fixed asQwen3-8B-RL, scaling the student. Each cell reportsavg@12 /
+modal@12.Boldindicates the best result per column within each student block.
+Method Student AIME24 AIME25 AIME26 AMC23 HMMT25 MATH500 Olympiad Avg.
+Teacher — 31.4/53.3 24.4/26.7 19.7/30.0 75.0/87.5 11.9/16.7 87.4/93.4 64.1/73.1 44.8/54.4
+Student
+4B
+19.8/36.7 17.3/23.3 16.4/23.3 60.1/67.5 10.3/13.3 80.5/87.6 54.4/63.8 37.0/45.1
+Vanilla OPD 29.2/36.7 18.3/20.0 21.7/33.3 70.8/82.5 12.5/16.7 85.4/91.8 59.6/68.4 42.5/49.9
+ExOPD 30.8/46.725.8/36.7 19.2/30.0 71.7/85.014.2/16.7 85.4/92.0 60.3/69.6 43.9/53.8
+Uni-OPD 22.5/30.0 20.8/30.0 15.8/16.7 66.7/75.0 11.4/16.7 83.9/91.0 57.2/67.2 39.8/46.7
+OPDVR 28.1/40.0 20.0/26.7 17.5/30.0 70.4/82.5 11.7/13.3 85.1/91.6 60.0/69.0 41.8/50.4
+SSA (ours) 45.8/63.3 36.4/53.3 39.2/56.7 85.0/95.0 27.2/33.3 90.9/95.4 71.3/79.0 56.5/68.0
+Student
+8B
+28.1/40.0 18.9/26.7 16.1/16.7 68.8/82.5 8.9/13.3 84.1/89.8 58.9/66.8 40.5/48.0
+Vanilla OPD 33.3/43.3 21.9/26.7 23.3/26.7 74.4/85.0 11.1/13.3 87.1/93.4 63.5/72.3 44.9/51.5
+ExOPD 33.6/46.7 23.3/26.7 20.6/23.3 74.6/87.5 12.8/13.3 87.0/92.6 64.6/71.9 45.2/51.7
+Uni-OPD 29.7/46.7 21.4/30.0 19.2/23.3 74.0/92.5 12.2/13.3 86.1/91.0 62.1/71.1 43.5/52.6
+OPDVR 33.1/50.0 22.2/33.3 21.4/33.3 73.5/85.0 12.2/16.7 86.9/92.8 63.7/73.7 44.7/55.0
+SSA (ours) 66.7/83.3 58.1/73.3 58.9/63.3 94.0/97.5 36.1/46.7 95.7/97.2 81.9/84.9 70.2/78.0
+C. Degradation and Acquisition on DeepMath
+We report the degradation and acquisition rates on DeepMath under both evaluation metrics, as shown in Figure 8. We
+mainly evaluate on vanilla OPD and SSA, and the findings is similar with those on DAPO-Math-17K: SSA outperforms
+vanilla OPD in both reducing the degradation rate and improving the acquisition rate, confirming that SSA preserves existing
+competence and facilitates new knowledge acquisition across training datasets. Similarly, when the teacher substantially
+exceeds the student in scale (e.g., a 32B teacher distilling to a 1.7B student), the degradation rate is markedly higher and
+the acquisition rate lower compared with more moderate gaps, indicating that an excessive teacher-student gap inherently
+limits distillation effectiveness: the teacher’s distribution is too distant for the student to absorb productively, making it more
+susceptible to overwriting established reasoning patterns while struggling to acquire new capabilities.
+D. Same-Architecture Distillation Analysis
+Table 9 presents same-architecture distillation results under two settings (8B-RL→8B and 4B-RL→4B) on both DAPO-
+Math-17K and DeepMath, reporting the 7-benchmark average under avg@12 and modal@12. SSA substantially outperforms
+2
+[PDF page 14]
+Student Decisions Also Matter in On-Policy Distillation
+4B-RL 8B-RL 32B-RL
+T eacher model
+2
+3
+4
+5
+6Degradation rate (%)
+OPD SSA (ours)
+(a)Avg@12.
+4B-RL 8B-RL 32B-RL
+T eacher model
+40
+45
+50
+55Acquisition rate (%)
+OPD SSA (ours) (b)Avg@12.
+4B-RL 8B-RL 32B-RL
+T eacher model
+6
+7
+8
+9
+10Degradation rate (%)
+OPD SSA (ours) (c)Modal@12.
+4B-RL 8B-RL 32B-RL
+T eacher model
+25
+30
+35
+40Acquisition rate (%)
+OPD SSA (ours) (d)Modal@12.
+Figure 8.Degradation rate (↓) and acquisition rate (↑) under two metrics with fixed 1.7B student across teacher sizes.
+Table 9.Same-architecture distillation results on math reasoning benchmarks.Bold
+indicates the best result per block.
+DAPO-Math-17K DeepMath
+Method Setting Avg@12 Modal@12 Avg@12 Modal@12
+Student
+8B-RL
+↓
+8B
+40.5 48.0 40.5 48.0
+Vanilla OPD 42.6 50.6 44.9 51.5
+ExOPD 43.0 51.6 45.2 51.7
+Uni-OPD 42.5 50.4 43.5 52.6
+OPDVR 42.9 51.8 44.7 55.0
+SSA (ours) 58.4 65.7 70.2 78.0
+Student
+4B-RL
+↓
+4B
+37.0 45.1 37.0 45.1
+Vanilla OPD 39.3 46.2 41.5 48.4
+ExOPD 42.0 47.1 44.6 53.7
+Uni-OPD 42.5 48.2 43.1 51.2
+OPDVR 41.3 50.0 42.4 51.1
+SSA (ours) 53.1 60.3 65.2 71.9
+4B-RL
+4B
+8B-RL
+4B
+32B-RL
+4B
+T eacher  Student
+0
+15
+30
+45
+60
+75
+90At-risk token ratio (%)
+Same arch.
+Cross arch.
+16.81%
+42.99%
+73.87% Figure 9.At-risk token ratio across same-
+architecture and cross-architecture OPD.
+all baselines in both same-architecture configurations and surpasses the teacher. Notably, this improvement is unique to
+SSA, whereas all existing baselines saturate near the teacher’s performance.
+To investigate why same-architecture distillation benefits more from SSA, we first analyze the at-risk token ratio (the
+proportion of tokens on student-correct trajectories where the teacher assigns lower probability than the student) across
+one same-architecture setting (4B-RL→4B) and two cross-architecture settings (8B-RL→4B and 32B-RL→4B), as shown
+in Figure 9. The same-architecture setting exhibits a substantially lower at-risk token ratio than both cross-architecture
+settings, and the ratio increases as the teacher-student size gap widens. Because the student and teacher share an identical
+representation space, routine reasoning steps are already closely aligned. Consequently, conflicts concentrate on divergences
+in reasoning depth, particularly when the student attempts longer derivations or verification steps beyond the concise
+teacher’s preferred stopping point.
+Figure 10 further validates this mechanism from three perspectives. First, comparing response length and accuracy across
+settings (Figure 10a) reveals two distinct regimes: small cross-architecture students improve accuracy with nearly unchanged
+response lengths through pure degradation protection, whereas same-architecture and high-capacity students break out of
+the teacher’s brevity regime to achieve larger gains. Second, ablation results (Figure 10b) confirm that this expansion is
+causally driven by SSA: removing trajectory gating collapses response length, self-verification frequency, and accuracy
+back to the teacher and OPD level. Third, auditing the generated outputs shows that longer responses reflect substantially
+more self-verification and backtracking rather than degenerate repetition or template leakage, as opening <think> tags
+are completely absent across all models under the shared non-thinking template. Under stronger training pressure, SSA
+additionally develops a spontaneous multi-pass behavior on harder problems, emitting a solitary closing </think> token
+after an initial solution to initiate a second derivation pass (Figure 10c), while responses without this token already exhibit
+expanded reasoning and higher accuracy.
+E. Impact of Teacher Quality
+We investigate the role of teacher quality by replacing the RL-reinforced teacher with its original counterpart and comparing
+SSA distillation performance under both configurations. Table 10 reports the 7-benchmark average results across five
+3
+[PDF page 15]
+Student Decisions Also Matter in On-Policy Distillation
+1 2 3 4 5 6 7 8 9
+Mean Response Length (k tokens)
+30
+40
+50
+60
+707-Benchmark Avg@12 (%)
+Max Teacher (44.8%)
+DAPO 8B 1.7B
+DeepMath 8B 1.7B
+DAPO 8B 4B
+DeepMath 8B 4B
+DAPO 4B 4B
+DAPO 8B 8B
+ DeepMath 4B 4B
+DeepMath 8B 8B
+(a)
+Vanilla OPD
+SSA (Cross-arch)
+SSA (Same-arch)
+T eacher OPD OPDVR w/o
+gating
+w/o
+adapt.
+Full
+SSA
+0
+1
+2
+3
+4
+5Mean Response Length (k tokens)
+1.0×
+refl.
+1.0×
+refl.
+1.0×
+refl.
+1.2×
+refl.
+5.8×
+refl.
+8.9×
+refl.
+(b)
+Mean T okens (k)
+Avg@12 (%)
+OPD
+(100%)
+SSA w/o </think>
+(62.7%)
+SSA w/ </think>
+(37.3%)
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+17.5Mean Response Length (k tokens)
+1,825 tok
+4,264 tok
+(92.6% acc*)
+14,658 tok
+(73.4% acc*)
+Open <think> tag:
+0.0% (0 / 14,028)
+(c)
+25
+30
+35
+40
+45
+50
+55
+60
+65
+Avg@12 (%)
+42.7 42.6 42.9
+44.3
+56.6
+58.4
+Figure 10.Analysis of same-architecture. (a) Response length versus 7-benchmark avg@12 from Vanilla OPD to SSA across cross-
+and same-architecture settings. (b) Ablation on DAPO 8B-RL→8B comparing mean response length, self-verification cue frequency
+(annotated inside bars), and avg@12. (c) Breakdown of </think> occurrences on DeepMath 8B-RL→8B, where ∗denotes sample-level
+micro-averaged accuracy across all evaluation responses.
+settings on both DAPO-Math-17K and DeepMath. The RL-reinforced teacher almost consistently outperforms the original
+teacher, confirming that effective distillation requires a sufficiently capable teacher.
+However, scaling up the teacher does not always translate to better distillation. With the student fixed at 1.7B, increasing the
+teacher size whether RL-reinforced or original eventually leads to diminished distillation performance, as larger teachers
+introduce a wider capability gap that hinders productive learning. These findings reveal a trade-off in teacher selection: the
+teacher must be strong enough to provide informative guidance, yet not so distant from the student that the distillation signal
+becomes counterproductive.
+F. Additional Case Studies
+We provide two types of case studies in the supplementary material. First, we visualize token-level teacher-student conflicts
+on correctly solved trajectories, illustrating where the teacher suppresses tokens the student already handles well. Second,
+we present cases where the student originally solves the problem correctly but OPD introduces errors at critical reasoning
+steps, leading to incorrect final answers. SSA preserves the student’s original reasoning at these key steps and arrives at the
+correct solution.
+Convert the binary number \(10101001110_2\) to base 8 (octal).
+We are given a binary number: \(10101001110_2\) 
+We need to convert it to base 8 (octal).
+Step 1: Understand the relationship between binary and octal In binary,
+each group of 3 bits corresponds to one digit in octal (base 8). 
+This is because: \(2^3 = 8\) 
+So, we can break the binary number into groups of 3 bits starting from the right.
+If the number of bits is not a multiple of 3,
+we pad the left side with zeros. 
+Step 2: Group the binary number into sets of 3 bits Given: \(10101001110_2\) 
+Lets count the number of bits: - There are 11 bits. 
+We want groups of 3 bits.
+So, group from the right, adding leading zeros if needed: 
+- Add 1 leading zero to make it 12 bits (which is divisible by 3): \(010101001110_2\) 
+Now group into sets of 3: - 010 101 001 110 
+So, the binary number is grouped as: \(010\ 101\ 001\ 110\) 
+Step 3: Convert each group of 3 bits to octal 
+Now convert each 3-bit group to its decimal (base 10) value, 
+which is the same as the base 8 digit. 
+- 010_2 = 2 - 101_2 = 5 - 001_2 = 1 - 110_2 = 6 
+So the octal number is: \(2\ 5\ 1\ 6\)
+Final Answer: 2516
+high
+low
+A regular pentagon is rotated counterclockwise about its center. 
+Find the minimum number of degrees 
+it must be rotated to coincide with its original position.
+We are given a regular pentagon and
+asked to find the minimum number of degrees
+it must be rotated counterclockwise about its center
+so that it coincides with its original position.
+Step 1: Understand the structure of a regular pentagon 
+A regular pentagon has 5 equal sides and 5 equal angles.
+Its center of symmetry is the point equidistant from all its vertices. 
+When you rotate a regular polygon (like a pentagon) around its center, 
+it will look the same again when the rotation is a multiple of 360 
+divided by the number of sides.
+Step 2: Calculate the rotation angle for a full cycle
+A regular pentagon has 5 sides, 
+so the angle of rotation that maps the pentagon onto itself
+(i.e., returns it to its original position) is: \(\frac{360^\circ}{5} = 72^\circ\) 
+So, every 72 rotation will bring the pentagon back to its original orientation. 
+Step 3: Determine the minimum angle of rotation 
+We are asked for the minimum number of degrees
+the pentagon must be rotated to coincide with its original position. 
+That is the smallest positive angle for which the pentagon looks the same again
+which is: 72
+Final Answer: 72
+high
+low
+Figure 11.Conflict case study.
+4
+[PDF page 16]
+Student Decisions Also Matter in On-Policy Distillation
+Table 10.SSA with RL-teacher vs. Original-teacher on DAPO-Math-17K (top) and DeepMath (bottom). Each cell reportsavg@12 /
+modal@12.Boldindicates the better result per benchmark within each setting.
+Setting Teacher AIME24 AIME25 AIME26 AMC23 HMMT25 MATH500 Olympiad Avg.
+DAPO-Math-17K
+4B→1.7B RL 19.7/40.0 16.4/20.0 14.4/16.7 49.6/60.07.2/10.0 75.8/83.4 48.9/61.1 33.1/41.6Original 16.9/26.7 13.6/20.010.3/13.3 48.5/62.56.4/10.074.6/82.4 46.6/57.8 31.0/39.0
+8B→1.7B RL 15.8/30.0 13.3/20.0 12.8/16.748.3/60.06.9/10.0 75.6/84.6 48.3/59.3 31.6/40.1Original 16.7/23.3 11.7/20.010.6/13.350.4/62.56.7/10.073.7/82.8 46.6/57.0 30.9/38.4
+32B→1.7B RL 15.0/23.312.8/16.7 9.7/13.3 48.3/62.5 5.8/10.0 73.2/81.8 44.3/56.429.9/37.7Original 17.2/26.78.3/16.79.4/13.346.9/62.53.9/10.073.1/83.8 44.5/56.629.1/38.5
+8B→4B RL 25.6/40.0 20.3/30.0 19.4/26.7 71.0/87.5 13.3/20.0 84.9/91.8 58.4/68.2 41.8/52.0Original 20.0/26.7 16.1/20.0 13.6/16.7 63.5/75.0 8.9/13.3 81.6/88.4 53.7/63.1 36.8/43.3
+8B→8B RL 52.8/63.3 37.5/46.7 40.0/50.0 87.9/95.0 24.7/30.0 92.3/95.6 73.3/79.4 58.4/65.7Original 25.8/40.0 20.8/30.0 15.6/16.7 66.3/77.5 9.7/13.3 84.1/90.8 58.7/67.0 40.1/47.9
+DeepMath
+4B→1.7B RL 22.2/36.7 15.0/20.0 15.6/23.3 58.3/75.0 8.9/13.3 79.1/87.6 52.1/63.7 35.9/45.7Original 15.3/23.3 11.7/16.7 10.6/16.7 49.2/65.0 6.1/6.7 75.4/82.4 47.9/57.2 30.9/38.3
+8B→1.7B RL 19.4/33.3 15.6/23.3 12.2/16.7 55.6/72.5 9.2/13.3 77.9/87.8 50.6/60.7 34.4/44.0Original 15.6/23.3 11.7/23.310.8/16.7 52.5/67.5 6.4/13.375.0/84.6 48.0/59.1 31.4/41.1
+32B→1.7B RL 13.8/26.7 13.8/23.3 10.4/16.7 50.2/62.5 7.1/13.3 76.4/87.0 47.3/60.0 31.3/41.4Original 11.7/26.7 11.9/20.0 10.0/13.3 45.4/57.5 4.7/6.7 73.2/82.8 45.2/55.4 28.9/37.5
+8B→4B RL 45.8/63.3 36.4/53.3 39.2/56.7 85.0/95.0 27.2/33.3 90.9/95.4 71.3/79.0 56.5/68.0Original 20.6/30.0 16.4/26.7 14.7/23.3 64.8/77.5 9.2/13.3 81.9/89.8 54.6/65.0 37.5/46.5
+8B→8B RL 66.7/83.3 58.1/73.3 58.9/63.3 94.0/97.5 36.1/46.7 95.7/97.2 81.9/84.9 70.2/78.0Original 26.4/36.7 20.3/26.7 19.2/33.3 69.0/77.5 11.1/16.7 83.6/90.0 59.4/68.2 41.3/49.9
+G. Limitations
+We identify two primary limitations of our work. First, SSA relies on a verifiable outcome reward R to gate trajectory-level
+activation, ensuring that anchoring is applied only to reliably correct rollouts. While this design naturally applies to verifiable
+reasoning domains such as mathematics and code generation, it cannot be directly transferred to open-ended tasks lacking
+deterministic verifiers (e.g., creative writing or general dialogue). Extending SSA to such domains would require substituting
+rule-based verifiers with learned reward models or LLM-as-a-judge signals, which we leave for future work. Second, our
+empirical evaluation focuses on multiple model scales within the Qwen3-Instruct family under standard (non-thinking)
+generation settings. Although this provides a controlled testbed for isolating teacher-student capability gaps, validating
+SSA across diverse model families and extended long-horizon thinking modes remains an important direction for further
+investigation.
+Problem. Paths of length 16 from lower-left to upper-right on an \(8\times 8\) grid. Find the number of such paths that change
+direction exactly four times.
+Base ✓  
+Step 1: Setup
+8 R moves + 8 U moves = 16 total
+Step 2: Segment count
+4 direction changes \(\Rightarrow\) 5 alternating
+segments
+RURUR or URURU
+Step 3: Count RURUR ✓
+3 R-segments, 2 U-segments
+\(\binom{7}{2}\times\binom{7}{1}=21\times 7=147\)
+Step 4: Count URURU
+2 R-segments, 3 U-segments
+\(\binom{7}{1}\times\binom{7}{2}=7\times 21=147\)
+Step 5: Total
+\(147+147=294\)
+Answer: 294 ✓
+OPD ✗  
+Step 1: Setup
+Same: 8 R + 8 U, 16 total
+Step 2: Segment count
+4 changes \(\Rightarrow\) 5 segments
+Step 3: Miscounts segments ✗
+Treats each case as 5 R-seg AND 5 U-seg
+\(\binom{7}{4}\times\binom{7}{4}=35\times 35\)
+Step 4: Both symmetric ✗
+\(35\times 35=1225\)
+Step 5: Total ✗
+\(1225+1225=2450\)
+Answer: 2450 ✗
+SSA ✓  
+Step 1: Setup
+Same: 8 R + 8 U, 16 total
+Step 2: Segment count
+4 changes \(\Rightarrow\) 5 alternating segments
+Step 3: Correctly counts ✓
+RURUR: 3 R-seg, 2 U-seg
+\(\binom{7}{2}\times\binom{7}{1}=147\)
+Same key step as Base
+Step 4: Count URURU
+\(\binom{7}{1}\times\binom{7}{2}=147\)
+Step 5: Total
+\(147+147=294\)
+Answer: 294 ✓
+Problem. Two stalactites (lengths 16, 36) and two stalagmites (heights 25, 49). If their tips form a square, compute the
+height of the cave.
+Base ✓  
+Step 1: Setup
+Floor \(y=0\), ceiling \(y=h\)
+Tips: \(h-16,\; h-36,\; 25,\; 49\)
+Step 2: Cross-pair diagonals ✓
+\((h-16)\leftrightarrow 25\): \(|h-41|\)
+\((h-36)\leftrightarrow 49\): \(|h-85|\)
+Step 3: Set equal
+\(|h-41|=|h-85|\)
+Step 4: Solve
+\(h-41=-(h-85)\)
+\(2h=126 \Rightarrow h=63\)
+Step 5: Verify
+\(|47-25|=22,\;|49-27|=22\) ✓
+Answer: 63 ✓
+OPD ✗  
+Step 1: Setup
+Same. Tips: \(h-16,\; h-36,\; 25,\; 49\)
+Step 2: Wrong pairing ✗
+Uses same stalactite \((h-16)\) with both:
+\((h-16)\leftrightarrow 49\): \(|65-h|\)
+Step 3: Set equal ✗
+\(|h-41|=|65-h|\)
+Step 4: Solve ✗
+\(h=53\)
+Step 5: Verify fails ✗
+\(|37-25|=12,\;|49-17|=32\) ✗
+Answer: 53 ✗
+SSA ✓  
+Step 1: Setup
+Same. Tips: \(h-16,\; h-36,\; 25,\; 49\)
+Step 2: Correct cross-pairing ✓
+\((h-16)\leftrightarrow 25\): \(|h-41|\)
+\((h-36)\leftrightarrow 49\): \(|h-85|\)
+Same key step as Base
+Step 3: Set equal
+\(|h-41|=|h-85|\)
+Step 4: Solve
+\(2h=126 \Rightarrow h=63\)
+Step 5: Verify
+\(|47-25|=22,\;|49-27|=22\) ✓
+Answer: 63 ✓
+Figure 12.Case study. OPD causes the student to diverge from a correct reasoning path at a critical step, while SSA preserves the key step
+and reaches the correct answer.
+5

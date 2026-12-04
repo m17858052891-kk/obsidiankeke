@@ -114,6 +114,79 @@ created: "2026-11-04"
 - [[研究前沿/面向决策的履约建模/03-实验假设与结果/SelectiveEscalation-首个验证|SelectiveEscalation｜首个验证]]
 - [[研究前沿/面向决策的履约建模/03-实验假设与结果/MCO-Repositioning-首个验证|MCO-Repositioning｜首个验证]]
 - [[研究前沿/面向决策的履约建模/03-实验假设与结果/FLVM-首个验证|FLVM｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LSOA-首个验证|LSOA｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/MTL-MHOL-首个验证|MTL-MHOL｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/HME-PFD-首个验证|HME-PFD｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LazUnirec-首个验证|LazUnirec｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/DriverSurgeMaps-首个验证|DriverSurgeMaps｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/IntervalFusionFallback-首个验证|IntervalFusionFallback｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/STEP-D-首个验证|STEP-D｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/B-SLIM-首个验证|B-SLIM｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CalibrationNoiseFloor-首个验证|CalibrationNoiseFloor｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/MultistageDFL-首个验证|MultistageDFL｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CompetingRisksCalibration-首个验证|CompetingRisksCalibration｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/DuoFormer-首个验证|DuoFormer｜首个验证]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/TaskSpecificNorm-首个验证|TaskSpecificNorm｜首个验证]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/DCP-首个验证|DCP｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LabelShiftSupport-首个验证|LabelShiftSupport｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CensoringOPE-首个验证|CensoringOPE｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/PostTail-首个验证|PostTail｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/MonotoneLogitMaps-首个验证|MonotoneLogitMaps｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/KernelCounterfactualNN-首个验证|KernelCounterfactualNN｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LightHeads-首个验证|LightHeads｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/TAST-首个验证|TAST｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CORD-首个验证|CORD｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/SST-首个验证|SST｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/BABR-首个验证|BABR｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CAPUnderPriorShift-首个验证|CAPUnderPriorShift｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CLUE-首个验证|CLUE｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/ConstraintGatedRecommendation-首个验证|ConstraintGatedRecommendation｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/ConstraintGradientBlindSpot-首个验证|ConstraintGradientBlindSpot｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LocalCalibrationAudit-首个验证|LocalCalibrationAudit｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/PCPBench-首个验证|PCPBench｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/RADA-首个验证|RADA｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/RemainingAUC-首个验证|RemainingAUC｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/ScarceLabelSensitivity-首个验证|ScarceLabelSensitivity｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/TextPredOpt-首个验证|TextPredOpt｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/DeepEnsemblesFrequentist-首个验证|DeepEnsemblesFrequentist｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/DistNN-首个验证|DistNN｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/PreferenceSkillScores-首个验证|PreferenceSkillScores｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/PCSS-首个验证|PCSS｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/PreExecutionPlanSelection-首个验证|PreExecutionPlanSelection｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/TypedDecisionAudit-首个验证|TypedDecisionAudit｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/TubularLaplace-首个验证|TubularLaplace｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/TriageConfidenceAudit-首个验证|TriageConfidenceAudit｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LongTermRiskAllocation-首个验证|LongTermRiskAllocation｜未运行的首验]]
 <!-- 自动索引结束 -->
 
 [[研究前沿/_运行记录/README|历史批次与核验记录]]

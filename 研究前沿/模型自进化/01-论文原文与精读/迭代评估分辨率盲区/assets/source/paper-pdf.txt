@@ -1,0 +1,785 @@
+[PDF page 1]
+The Resolution Blind Spot: How Proxy Metrics and
+LLM-as-a-Judge Mask Forgetting and Reject
+Pareto-Superior Models in Low-Resource 7B Fine-Tuning
+Yuyang Zhang Baosong Fan
+Chengdu University of Technology
+Code & Audit Suite: sft-audit
+Abstract
+Practitioners adapting 7B-scale open-weight language
+models on consumer hardware (8GB VRAM) routinely
+iterate through synthetic data generation, 4-bit QLoRA
+fine-tuning, and pairwise LLM-as-a-Judge evaluation.
+Through a forensic audit of an end-to-end 10-checkpoint
+domain-adaptation pipeline for Chinese computer science
+education (Qwen2.5-7B-Instruct) and an accompany-
+ing retrieval upgrade (bge-smalltobge-large), we un-
+cover a compoundResolution Blind Spotthat causes
+both false optimism and false rejection: (1) Standard
+open-ended proxies (validation loss, character F1, and
+single-pass judge scores) reward textbook style mimicry
+while masking statistically significant catastrophic for-
+getting on 1,359 uncontaminated, zero-noise objective
+CS/AI questions from C-Eval and CMMLU: all six
+chained incrementalr=8, effective-batch-1 adapters lose
+−2.43to −3.75percentage points (pp) relative to the
+base model (70.86%→ 67.11%–68.43%, exact McNemar
+p≤ 0.039, with up to−12.3pp loss on Computer Net-
+works) and suffer up to−14.9pp format-compliance drift.
+(2) When structural fixes—fresh-start retraining, dou-
+bled LoRA rank (r=16), larger effective batch size (8),
+and a grounded LLM-verified data gate (2,794 verified
+pairs)—completely eliminate this forgetting (70.79%vs.
+base70 .86%, p=1.000;+2 .87pp over the deployed model,
+p=0.0084) and cut representational prediction flips by
+57%(230 → 99), a 144-item position-swapped LLM judge
+returns an exact61:61(p=1.000) tie, leading the engineer
+todiscard the Pareto-superior model. (3) Exact bino-
+mial power analysis explains why: as candidates converge,
+judge position-flip rates climb from11.8%to21 .5%, push-
+ing the 80%-power Minimum Detectable Effect (MDE)
+of a 144-item benchmark to13.1–13.7pp (leaving< 18%
+power for realistic+5pp gains, which instead require
+N≈ 983prompts). (4) A parallel retrieval audit re-
+veals a similar trap: naive self-prefix testing falsely ranks
+bge-large− 9.7pp below bge-small, while a 934-query
+natural benchmark shows a statistically null gap (88.76%
+vs.87.90%, McNemarp=0.5195) at14.7×–15.9×compute
+overhead. We releasesft-audit, a lightweight CPU-only
+four-gate auditing toolkit to prevent these failure modes
+in resource-constrained workflows.
+1 Introduction
+Low-resource domain adaptation of 7B–8B instruction-
+tuned models via 4-bit QLoRA [1, 3] has become the
+default recipe for academic labs, startups, and vertical-
+domain engineering teams operating on single consumer
+GPUs. Because domain experts rarely have budget
+to annotate thousands of gold open-ended responses, a
+widespread iterative loop has emerged: synthesize domain
+QApairswithafrontierLLM,fine-tunealocal7Badapter,
+evaluate candidates with surface overlap (ROUGE/char-
+F1) or pairwise LLM-as-a-Judge [12], diagnose failure
+cases, synthesize targeted patches, and repeat.
+In practice, this loop frequently stalls after one or two
+iterations. When subsequent rounds yield non-significant
+pairwise Arena results, practitioners face a fundamental
+ambiguity:did training genuinely hit a model-capacity or
+synthetic-data ceiling, or did the evaluation instrument
+lose resolution?
+We answer this question through a comprehen-
+sive empirical autopsy of a real, multi-round Chi-
+nese computer science adaptation project built on
+Qwen2.5-7B-Instruct [8] on an 8GB RTX 5060 Lap-
+top GPU. Across 10 preserved checkpoints spanning six
+chained incremental runs and two fresh-start structural
+redesigns, plus 7 pairwise position-swapped Arena evalu-
+ations and a 934-query RAG embedding migration, we
+pair the original open-ended logs with a newly executed,
+strictly uncontaminated 1,359-question objective ground-
+truth anchor drawn from C-Eval [4] and CMMLU [5].
+Our audit exposes four actionable findings:
+1. Proxy and Retrieval Inversions.Validation loss
+diverges from generation quality after epoch 1; focused
+weak-point SFT achieves the highest character F1
+(0.5435) while inflicting the worst objective knowledge
+loss (−3.75pp, p=0.0012); and self-prefix embedding
+tests invert the ranking ofbge-large vs. bge-small
+by−9.7pp.
+2. Asymmetric Dilution and Leakage.Targeted
+improvements (22:9, p=0.029) vanish under full-
+1
+arXiv:2611.37140v1  [cs.AI]  27 Nov 2026
+[PDF page 2]
+benchmark averaging (69:71, p=0.933), while generat-
+ing error-correction data from evaluation misses injects
+22%item overlap (12pairs at Jaccard≥ 0.50,3verba-
+tim matches), inflating apparent win rates by+6pp
+relative to a strictly decontaminated out-of-domain
+test set.
+3. Hidden Forgetting and Rejection of a Pareto-
+Superior Checkpoint.Chained r=8, effective-
+batch-1 adapters silently erode objective CS accu-
+racy (70.86% → 67.92%for the deployed check-
+point, p=0.010) and MCQ format probability mass
+(100.0%→ 85.1%–90.8%). Retraining from scratch
+with r=16, effective batch8, and a grounded veri-
+fication gate (verified) completely eliminates for-
+getting (70.79%, p=1.000vs. base;+2 .87pp over de-
+ployed corr, p=0.0084) and restores format compli-
+ance (99.6%)—yet wasrejectedas a61 :61tie by the
+144-item pairwise LLM judge.
+4. Formalizing the Judge Resolution Ceiling.We
+derive exact binomial Minimum Detectable Effects
+(MDE) under position-swapped judging with indecisive
+rate η = ρ +τ (position flips plus ties). Becauseρ
+rises from11.8%to21 .5%near model parity,N=144
+prompts only resolve≥ 13.1pp win-rate gaps at80%
+power, turning fine-grained LLM-judge hill-climbing
+into a random walk.
+2 Experimental Setup and Itera-
+tive Trajectory
+Hardware and Base Model.All fine-tuning and in-
+ference experiments run on a single workstation with
+an Intel Core i7-14650HX CPU, 14GB RAM, and an
+NVIDIA RTX 5060 Laptop GPU (8GB VRAM). The
+base model is Qwen2.5-7B-Instruct loaded in 4-bit
+NF4 double quantization withbfloat16 compute. Fit-
+ting 7B QLoRA training inside 8GB VRAM required
+disabling transformers 5.x caching allocator warmup
+(which pre-reserves3.16GiB), keeping only LayerNorm
+weights in fp32 rather than upcasting the 152k-token
+embedding and LM head (+2.03GiB), switching from
+paged_adamw_8bit to Adafactor, and segmented check-
+point restarts to bound slow allocator growth.
+Ten-Checkpoint Adaptation Lineage.Table 1 sum-
+marizes the 10 evaluated models spanning the full itera-
+tive lifecycle: (i) the unadaptedbase model; (ii) seven
+chained incrementalr=8,α= 16runs initialized sequen-
+tially from an initial 1-epoch adapter (init) with effec-
+tive batch size1: 3-epoch textbook/curriculum contin-
+uation (continue, 3,436 pairs), focused pure-weakness
+SFT (weak_focus,71 × 3steps), 1:1 mixed weakness
+SFT (weak_1to1), error-driven correction SFT (corr,
+deployed as production), contrastive concept-pair SFT
+(concept_v2), and decontaminated out-of-domain sup-
+plementation (fresh); (iii) twofresh-startr=16,α= 32
+runs trained from the base model after stabilizing gradient
+accumulation to effective batch size8(reducing gradient
+norm from3–10to1 .1–2.4): r16 (2,810 mixed pairs) and
+verified (5,025 pairs, of which 2,794 were generated
+from 1,500 real course-corpus chunks and passed an LLM
+factuality verification gate with64.3%acceptance and
+97.7%5/5 grounding).
+Evaluation Suites.We cross-reference three evalu-
+ation layers: (1)Open-ended proxieson holdout QA
+sets (N=176and N=120weak probes) using char-F1,
+ROUGE-L, and 1–5 LLM rubric accuracy; (2)Position-
+swapped pairwise Arena( deepseek-flash) across 7 com-
+parisons (N∈ {40, 144, 176}), where each pair(A,B )
+is judged in both orders and order-inconsistent items
+are logged as position-sensitive flips (ρ); (3)Objective
+Zero-Noise Anchor (New): 1,359 4-way Chinese CS/AI
+multiple-choice questions comprising 5 C-Eval test sets
+(Computer Architecture 193, Operating Systems 179,
+Computer Networks 171, Discrete Math 153, Probability
+& Statistics 166; subtotal 862) and 3 CMMLU test sets
+(Computer Science 204, Computer Security 171, Machine
+Learning 122; subtotal 497). A character 4-gram Jaccard
+audit against all 9,991 unique training instructions con-
+firms strict non-contamination (max Jaccard0.3636; zero
+items≥ 0.50, only1item ≥ 0.35). Each model is scored
+in a single forward pass (logits_to_keep=1) over option
+tokens {A,B,C,D}, yielding exact accuracy, 95% Wilson
+CIs [10], paired exact McNemarp-values [7], 4-way neg-
+ative log-likelihood (NLL), 10-bin Expected Calibration
+Error (ECE) [2], and raw vocabulary probability mass on
+{A,B,C,D}(OptMass) to measure format-following drift.
+3 Proxy Metric and Retrieval Il-
+lusions
+Before introducing the objective ground-truth audit, three
+internal evaluation inversions already emerged inside the
+project’s own logs:
+1. Validation Loss vs. Generation Inversion.Dur-
+ing 3-epoch continuation ( continue), validation loss
+reached its minimum at epoch 1 (1.5587) and worsened
+monotonically through epoch 2 (1.5652) and epoch 3
+(1.6216), signaling token-level overfitting. Yet generation
+char-F1 improved monotonically over the same trajectory
+(0.4320→ 0.4425→ 0.4539, vs.0.292for base). Selecting
+checkpoints purely by validation loss would have stopped
+at epoch 1, whereas selecting purely by char-F1 invites
+verbosity overfitting, as seen next.
+2. Verbosity/Template Overfitting Under Sur-
+face Metrics.On 120 held-out weak-point probes,
+weak_focus (pure targeted SFT,71×3steps) achieved
+the highest char-F1 (0.5435vs.0 .4579baseline) and
+2
+[PDF page 3]
+Model Regime (Rank / Eff. BS) Acc (%) C-Eval CMMLU NLL↓ECE↓OptMasspvs Basepvs Prod
+baseUnadaptedQwen2.5-7B70.86 64.0482.70 2.0309 0.2424100.0%—0.0100
+initChained (r=8, bs= 1, 1ep) 68.65 61.02 81.890.8600 0.104390.0% 0.0535 0.3909
+continueChained (r=8, bs= 1, 3ep) 68.43 61.48 80.48 1.0022 0.1538 86.5%0.0391↓0.4188
+weak_focusChained (r=8, bs= 1,71×3)67.1159.98 79.48 1.0240 0.1690 85.1%0.0012↓0.1524
+weak_1to1Chained (r=8, bs= 1, 1:1 mix) 67.99 60.90 80.28 1.0205 0.1605 87.7%0.0126↓1.0000
+corr(Prod) Chained (r=8, bs= 1, corr mix)67.9260.67 80.48 0.9908 0.1552 90.8%0.0100↓—
+concept_v2Chained (r=8, bs= 1, contrast) 67.48 60.44 79.68 1.0209 0.1643 88.8%0.0032↓0.3269
+freshChained (r=8, bs= 1, clean OOD) 67.77 60.44 80.48 1.0050 0.1568 86.9%0.0083↓0.8450
+r16Fresh (r=16, bs= 8, 2.8k) 69.98 62.1883.501.4251 0.220799.9%0.2354 0.0672
+verifiedFresh (r=16, bs= 8, 5k gated)70.79 63.46 83.501.2441 0.200399.6% 1.0000 0.0084↑
+Table 1: Objective Zero-Noise CS/AI Benchmark Results (N=1,359; 862 C-Eval + 497 CMMLU).All six post-init
+chained r=8, bs= 1models suffer statistically significant catastrophic forgetting (p≤ 0.039) and format-compliance drift
+(OptMass drops to85.1%–90.8%). Fresh-startr=16, bs= 8with grounded verification gating (verified) completely eliminates
+forgetting (70.79%vs. base70 .86%, p=1.0) and significantly outperforms the judge-selected production modelcorr (+2.87pp,
+exact McNemarp=0.0084).
+highest probe judge score (2.68vs.2 .35). However, on
+the 60-item general holdout set, its char-F1 ticked up
+(0.4459→ 0.4598) while its rubric judge accuracydropped
+(3.70→ 3.48) and average response length swelled by
++19.2characters (123.8→ 143.0). Our objective audit
+in Section 5 confirms that this exact checkpoint suffered
+the worst factual degradation of all 10 models (−3.75pp,
+p=0.0012).
+3. Retrieval Proxy Reversal and Zero-
+Gain Compute Overhead.Migrating a 24,170-
+chunk PostgreSQL/ pgvector knowledge base from
+bge-small-zh-v1.5 (512-dim) to bge-large-zh-v1.5
+(1024-dim) [11] exposed a striking benchmark-design
+trap (Figure 1). An initial self-retrieval proxy—querying
+each chunk using its own first 60 characters across 1,915
+chunks (N=300)—ranked bge-large 9.7 pp worsethan
+bge-small (79.0%vs.88 .7%Top-1) because lexical self-
+overlap favors smaller token-matching representations.
+Replacing this proxy with 934 LLM-simulated natural
+student queries against 40 distractors eliminated the inver-
+sion, butrevealedthatthetwoencodersarestatisticallyin-
+distinguishable: bge-large achieves88.76%Top-1 (95%
+CI[86 .57%, 90.63%], MRR0.9313) versus bge-small’s
+87.90%(95% CI[85 .65%, 89.84%], MRR0.9273), with
+exact McNemarp=0.5195(63 vs. 55 discordant queries).
+Confirming this+0.86pp difference at80%power would
+require N=21,853queries, yet bge-large incurs a14.7×
+benchmark runtime cost(567.4s vs.38.7s) and15.9×
+single-query CPU latency(52 .4ms vs.3 .3ms) for
+double the vector storage.
+4 Contamination Inflation vs.
+Global Dilution
+Error-driven synthetic augmentation introduces two op-
+posing distortions simultaneously:
+Global Average Dilution.After diagnosing 39 low-
+scoring questions (22%) in the 176-item validation set and
+training corr on 231 targeted correction samples mixed
+with general data, evaluating on all 176 items produced
+an apparent stalemate (69:71, sign-testp=0.9327). Dis-
+aggregating the 39 targeted failure items revealed a22:9
+improvement (p=0.029) that had been washed out by the
+137 already-passing items.
+Quantifying Data-to-Eval Contamination.Audit-
+ing qa_shard_correction.jsonl (234 entries) against
+qa_eval_holdout_v2.jsonl (176 entries) using our 4-
+gram Jaccard auditor (sft-audit) exposed the flip side:
+generating corrections directly from validation failures
+leaked20items at Jaccard ≥ 0.35,12items at ≥ 0.50,
+and3verbatim copies ( Jaccard = 1.0, covering DPO
+loss code, linearizability vs. sequential consistency, and
+PyTorch variational regression). Constructing a strictly
+decontaminated 144-item benchmark across six previously
+unseen CS subfields (4-gram Jaccard< 0.35against all
+23,991 corpus items) reduced the decisive win rate of
+prod over init from75 .0%(24 :8, p=0.007) on the con-
+taminated weak probe to69.0%(87 :39, p <0.0001) on
+the clean out-of-domain benchmark—cleanly separating
++6.0pp of contamination inflation from genuine open-
+ended generalization.
+5 Objective Ground-Truth Audit:
+Hidden Forgetting and the Re-
+jected Champion
+Running all 10 checkpoints on the 1,359-question un-
+contaminated C-Eval + CMMLU suite resolves the cen-
+tral ambiguity of the project’s five failed optimization
+rounds—and reverses its deployment decision (Table 1
+and Figure 2).
+3
+[PDF page 4]
+Self-Prefix Proxy
+(N=300, Broken)
+Natural Query
+(N=120)
+Natural Query
+(N=934, Final)
+70
+75
+80
+85
+90
+95
+100Retrieval T op-1 Accuracy (%)
+88.7%
+92.5%
+87.9%
+79.0%
+89.2%
+88.8%
+False -9.7pp
+inversion!
+McNemar p = 0.5195
+(statistically null;
+needs N=21,853)
+(a) Proxy Reversal vs. Natural-Query Significance
+bge-small-zh-v1.5 (512-dim)
+bge-large-zh-v1.5 (1024-dim)
+934-Query Bench
+Runtime (sec)
+Single-Query CPU
+Latency (ms)
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+17.5Relative Compute Cost (Multiple of bge-small)
+1.0x
+(38.7s)
+14.7x
+(567.4s)
+1.0x
+(3.3ms)
+15.9x
+(52.4ms)
+(b) 15x Compute Cost for Null Gain (+0.86pp, p=0.52)
+bge-small (1.0x baseline)
+bge-large (cost multiplier)
+Figure 1: Retrieval Proxy Inversion and Efficiency Cost.(a) Self-prefix querying falsely penalizesbge-large by−9.7pp;
+scaling to 934 natural student queries yields a statistically null gap (McNemarp=0.5195). (b) Doubling dimensionality incurs
+14.7×–15.9×compute overhead without significant retrieval gain.
+Base Init
+(1ep)
+Cont.
+(3ep)
+Weak
+Focus
+Weak
+1:1
+Corr
+(Prod)
+Concept
+v2
+Fresh
+OOD
+R16
+(bs=8)
+Verified
+(Gate)
+62
+64
+66
+68
+70
+72
+74Objective CS/AI Accuracy (%)  [N = 1,359]Worst forgetting
+67.11% (p=0.0012)
+Deployed (Prod)
+67.92% (p=0.010)
+Rejected by Judge
+70.79% (+2.87pp,
+p=0.0084 vs Prod)
+Chained Incremental SFT (r=8, eff_bs=1) Fresh SFT
+(r=16, bs=8)
+(a) Objective Knowledge Accuracy & Forgetting Recovery
+Base Init
+(1ep)
+Cont.
+(3ep)
+Weak
+Focus
+Weak
+1:1
+Corr
+(Prod)
+Concept
+v2
+Fresh
+OOD
+R16
+(bs=8)
+Verified
+(Gate)
+85
+90
+95
+100Option Probability Mass (%)
+Format drift
+(85.1%)
+Restored
+(99.6%)
+(b) Format-Following Drift & RLHF Calibration Paradox
+Option Prob. Mass (OptMass %, left)
+Calibration Error ECE (%, right)
+10
+15
+20
+25
+Expected Calibration Error ECE (%)
+Figure 2: Ten-Checkpoint Objective Audit.(a) Chainedr=8, effective-batch-1 fine-tuning causes statistically significant
+forgetting (70.86%→ 67.11%–68.43%), whereas fresh-startr=16, effective-batch-8 retraining with grounded verification gating
+(verified) completely recovers base accuracy (70.79%) and beats the deployed modelcorr by+2.87pp (p=0.0084). (b) Chained
+runs erode MCQ format compliance (OptMass drops to85.1%), which fresh-start training restores (99.6%–99.9%), while mild
+SFT initially softens RLHF overconfidence (ECE24.2%→10.4%) before multi-round overfitting rebounds.
+5.1 Chained Incremental SFT Causes Sta-
+tistically Significant Forgetting
+While open-ended char-F1 rose from0.292( base) to0.506
+(corr) and pairwise judging awardedprod a69%win rate
+over init, objective domain accuracy tells the opposite
+story:
+• Every chained run beyond 1 epoch loses between
+−2.43pp and−3.75pp relative to base (70.86%), all
+statistically significant under exact two-sided McNemar
+tests (p∈[0.0012,0.0391]).
+• The deployed production model corr drops to
+67.92%(−2.94pp, p=0.0100), and the char-F1 leader
+weak_focusdrops to67.11%(−3.75pp,p=0.0012).
+• Format-Following Drift.Total softmax probability
+mass on valid answer letters{A,B,C,D} drops from
+100.0%( base) to85.1%–90.8%across chained runs,
+indicating that repeated batch-1 fine-tuning on 120-
+character textbook prose steadily overwrites concise
+instruction-following priors.
+5.2 Subject-Level Mechanism and Repre-
+sentational Drift
+Figure 3 disaggregates accuracy deltas across all eight
+subjects. Forgetting is highly non-uniform and hits both
+auxiliary andcore in-domainsubjects:
+• Computer Networks (171 items):collapses by
+−10.5pp in corr (76.6%→ 66.1%) and−12.3pp in
+weak_focus (64.3%), directly explaining why the open-
+ended clean audit flagged Networks as a weak subfield.
+• Computer Security (171 items):drops−5.3pp to
+4
+[PDF page 5]
+−6.4pp (90.1%→83.6%–84.8%).
+• Machine Learning (122 items):despite being the
+largest single subject in the training set (644+ QA
+pairs), chained SFTdegradesML accuracy by−4.1pp
+in corr (71.3%→ 67.2%) and−5.7pp in concept_v2
+(65.6%).
+5.3 Fresh-Start r=16, Batch-8 + Verifica-
+tion Gating Eliminates Forgetting—
+Yet Was Rejected
+Switching from chainedr=8, bs= 1updates to fresh-start
+r=16, effective-batch-8 training triggers a sharp V-shaped
+recovery (Table 1, bottom two rows):
+• Zero Catastrophic Forgetting:verified achieves
+70.79%overall accuracy (p=1.000vs. base 70.86%),
+restores OptMass to99 .6%, and surpasses base on
+CMMLU (83.50%vs.82 .70%) and Machine Learning
+(73.0%vs.71.3%).
+• Significant Superiority Over Deployed Produc-
+tion:On the 1,359 paired questions, verified beats
+the deployed corr model on124items vs.85losses
+(+2.87pp, exact McNemarp=0.0084).
+• 57%ReductioninRepresentationalDrift:Count-
+ingtotaldiscordantpredictionsagainst base, corrflips
+230/1,359answers (16.9%drift: 135 base-only vs. 95
+corr-only), whereasverified flips only99/1,359(7.3%
+drift: 50 vs. 49)—less than half the boundary pertur-
+bation while achieving the same open-ended textbook
+style (61:61vs.corr).
+• The RLHF Calibration Paradox: base ex-
+hibits severe RLHF overconfidence ( ECE=0.2424,
+NLL=2.0309). One epoch of SFT (init) halves cali-
+bration error (ECE=0.1043, NLL=0.8600) by soften-
+ing peaked logits, but multi-round chained overfitting
+pushes ECE back up (0.1690). Crucially, verified
+retains base accuracy while still slashing NLL by39%
+(2.0309→1.2441).
+Because verified matches corr on open-ended text-
+book QA (61:61), strictly dominatescorr on objective CS
+accuracy (+2.87pp, p=0.0084), and restores instruction-
+following compliance (99.6%vs.90 .8%), verified is
+strictly Pareto-superior. Yet during the original en-
+gineering workflow, the pairwise LLM judge reported
+an exact61 :61( p=1.0) tie, leading the team to discard
+verified and keep the degradedcorr adapter in produc-
+tion.
+ComparisonN N eff A:Bρ ηMDE Pow(5)
+origvsprod(weak) 40 32 8:24 12.5% 20.0% 26.5% 4.1%
+origvsprod(clean) 144 126 39:87 11.8% 12.5% 12.7% 17.7%
+prodvscorr(all) 176 140 69:71 17.0% 20.5% 12.4% 17.6%
+prodvsv2(weak) 40 31 15:16 17.5% 22.5% 25.7% 5.5%
+prodvsfresh(clean) 144 111 56:55 14.6% 22.9% 13.7% 15.0%
+prodvsver(clean) 144 122 61:61 15.3% 15.3% 13.1% 16.4%
+prodvsr16(clean) 144 112 62:5021.5%22.2% 13.2% 17.7%
+Table 2: Empirical Resolution Audit of All 7 Position-
+Swapped Arena Runs.ρ: position-flip rate; η: total in-
+decisive rate (ρ + tie); MDE: exact 80%-power Minimum
+Detectable decisive advantage (α=0.05); Pow(5): statistical
+power to detect a true+5pp gain.
+6 The Judge Resolution Ceiling:
+Statistical Theory and Lookup
+Table
+Why did a carefully designed, position-swapped LLM
+judge fail to distinguishverified and r16 from corr?
+Auditing all 7 Arena logs (Table 2 and Figure 4) reveals
+a structural statistical barrier.
+Position-Flip Inflation Near Parity.When candi-
+date quality differs strongly (orig vs. prod, win-share
+69%–75%), judge position-flip rates stay moderate (ρ =
+11.8%–12.5%). OnceiterativeSFTbringscandidatesclose
+in open-ended style (win-share50%–55%), ρ climbs to
+14.6%–21.5%(Pearson r =−0.599between gap|ˆp−0.5|
+and ρ), and combined indecisive ratesη = ρ +τ reach
+15.3%–22.9%. This behavior follows directly from any
+latent-margin judge model with position biasγ [9]: when
+the true quality margindi approaches0, the probabil-
+ity thatdi−γ +ϵ1 and di +γ +ϵ2 disagree attains its
+maximum.
+Exact Minimum Detectable Effect (MDE).Under
+position-swapped judging onN prompts, dropping ties
+and order flips leavesNeff = (1−η )N decisive pairs. For
+a two-sided exact binomial sign test ofH0 :p=0.5against
+H1 :p=0.5 + ∆at level α and power1−β , the required
+total prompt budget scales as:
+N ∗(∆,η)≈ 11−ρ−τ
+(
+0.5zα/2 +zβ
+√
+0.25−∆ 2
+∆
+)2
+.
+(1)
+As candidates converge, iterative SFT suffers adouble
+penalty:∆shrinks quadratically in the denominator while
+ρ increases, inflatingN ∗ further. Evaluating exact bino-
+mial inversion (Table 3 and Figure 4b) shows that:
+• AtN=144and η∈ [15%, 23%], the 80%-power MDE
+is13 .1–13.7pp(requiring a63%+vs.37%decisive
+landslide). Power for a realistic+5pp gain is only
+15.0%–17.7%.
+• Reliably detecting a+5pp decisive improvement at
+η=20%requires N=983prompts(1 ,966swapped
+5
+[PDF page 6]
+Init
+(1ep)
+Cont.
+(3ep)
+Weak
+Focus
+Weak
+1:1
+Corr
+(Prod)
+Concept
+v2
+Fresh
+OOD
+R16
+(bs=8)
+Verified
+(Gate)
+Computer Networks (171) [76.6%]
+Computer Security (171) [90.1%]
+Machine Learning (122) [71.3%]
+Operating Systems (179) [74.3%]
+Discrete Math (153) [53.6%]
+Prob. & Statistics (166) [44.6%]
+Computer Arch. (193) [68.4%]
+General CS (204) [83.3%]
+-7.6 -9.9 -12.3 -10.5 -10.5 -11.1 -10.5 -3.5 -2.3
+-0.6 -5.3 -6.4 -5.3 -5.3 -5.9 -4.7 +0.0 -0.6
++0.8 -3.3 -4.9 -4.1 -4.1 -5.7 -4.1 +3.3 +1.6
+-5.6 -2.8 -3.9 -4.5 -3.9 -3.9 -2.8 -2.8 -1.1
+-0.7 -2.0 -4.6 -3.3 -2.0 -3.9 -3.9 +0.0 +0.0
++0.0 +0.6 +0.0 +0.0 -0.6 +0.0 +0.0 -3.0 -0.6
+-1.0 +1.0 +0.0 +2.1 +0.0 +0.5 -1.0 +0.0 +1.0
+-2.0 +1.0 +0.5 +1.0 +1.5 +1.0 +1.0 +0.0 +1.5
+Chained Incremental SFT (r=8, eff_bs=1) Fresh SFT (r=16, bs=8)
+Per-Subject Accuracy Delta vs. Base Qwen2.5-7B-Instruct (Percentage Points)
+−10
+−5
+0
+5
+10
+Accuracy Change vs. Base (pp)
+Figure 3: Per-Subject Accuracy Delta vs. Base (Qwen2.5-7B-Instruct).Chained r=8, bs= 1adapters suffer severe
+forgetting in Computer Networks (up to−12.3pp), Security (−6.4pp), and Machine Learning (−5.7pp). Fresh-start r=16,
+bs= 8retraining ( r16, verified) sharply reverses these losses and surpasses the base model on Machine Learning (+1.6to
++3.3pp) and General CS (+1.5pp).
+True Gain∆η=0%η=10%η=15%η=20%η=30%
++15pp (50→65%) 90 100 106 113 129
++10pp (50→60%) 199 222 235 249 285
++8pp (50→58%) 312 347 368 390 446
++5pp (50→55%) 786 874 9259831,123
++3pp (50→53%) 2,189 2,433 2,5762,7373,128
++2pp (50→52%) 4,927 5,475 5,797 6,159 7,039
+Table 3: Practitioner Sample-Size Lookup Table.Min-
+imum prompts N ∗ (each requiring2swapped judge calls)
+needed for80%power ( α=0.05) under exact binomial sign
+testing at indecisive rateη=ρ+τ.
+judge calls); detecting+3pp requires N=2,737
+prompts(5,474judge calls).
+7 The sft-audit Four-Gate Proto-
+col
+To make these diagnostics immediately reusable by low-
+resource teams, we package our methodology into a stan-
+dalone CPU-only CLI (sft-audit) enforcing four sequen-
+tial gates before any model or retriever promotion:
+1. Gate 1 — Contamination Guard
+(decontaminate):Character 4-gram Jaccard
+inverted-index scan across all training shards vs.
+held-out evaluation sets; blocks promotion or flags
+inflation whenever any item exceeds0.35.
+2. Gate 2 — Judge Power Check (mde):Computes
+the exact MDE of a pairwise judge run givenN and
+observedη; explicitly distinguishesevidence of absence
+fromunderpowered noise.
+3. Gate 3 — Objective Ground-Truth Anchor
+(mcnemar):Evaluates candidates on ≥ 1,000zero-
+noise domain MCQs via single-forward option log-
+its (∼ 3min per 7B adapter on an 8GB GPU), re-
+porting exact McNemarp-values and discordant-pair
+drift against bothbase and the incumbent production
+checkpoint.
+4. Gate 4 — Format & Cost Hygiene:Tracks
+OptMass (flagging format drift< 95%), NLL/ECE
+calibration, and compute-adjusted significance for re-
+triever upgrades (avoiding15× latency penalties for
+McNemar-null gains).
+Practical Takeaway for 8GB QLoRA Practitioners.
+Our 10-checkpoint autopsy yields a concrete training rule:
+avoid chaining multiple sequential batch=1 syn-
+thetic SFT patches on top of an already-adapted
+LoRA. When new verified data is collected,retrain
+fresh from the base modelwith gradient accumulation
+(eff_bs≥ 8) and higher rank (r≥ 16), and gate de-
+ployment jointly on an objective anchor plus open-ended
+checks.
+8 Related Work
+LLM-as-a-Judge Biases.Prior work established po-
+sition bias, verbosity preference, and self-enhancement
+in LLM evaluators [9, 12]. Our contribution connects
+position-flip inflation near model parity directly to exact
+binomial statistical power, showing empirically how a
+6
+[PDF page 7]
+0 5 10 15 20 25
+Observed Decisive Win-Rate Gap  | ̂p − 0.5|  (pp)
+10
+12
+14
+16
+18
+20
+22
+24
+Judge Position-Flip Rate  ρ  (%)
+orig vs prod
+(clean, N=144)
+prod vs corr
+(N=176)
+prod vs fresh
+(N=144)
+prod vs r16
+(N=144)
+prod vs v2
+(weak, N=40)
+prod vs verified
+(N=144)
+orig vs prod
+(weak, N=40)
+Near-Parity Regime
+(High Flip Rate: 14.6%–21.5%)
+(a) Position-Flip Rate Spikes as Models Converge
+Significant gap (p < 0.01)
+Null / Near-parity (p > 0.29)
+2.5 5.0 7.5 10.0 12.5 15.0 17.5 20.0
+True Decisive Win-Rate Advantage  Δ = p − 0.5  (pp)
+102
+103
+104
+Required Prompts  N *   (80% Power, α = 0.05, log scale)
+Clean Bench N = 144
+(MDE ≈ 13.1 pp)
+Weak Probe N = 40 (MDE ≈ 26 pp)
++5pp gain needs
+N = 983 prompts
+(1,966 judge calls)
+(b) Resolution Ceiling: Sample Size Needed vs. True Gain
+Ideal judge (η = 0%)
+Moderate noise (η = 15%)
+Observed near-parity (η = 20%)
+High noise (η = 30%)
+Figure 4: The Judge Resolution Ceiling.(a) Empirical Arena runs show position-flip rates climbing from11.8%–12.5%
+(large gap) to14.6%–21.5%near parity. (b) Exact binomial power curves reveal that typicalN=40–144LLM-judge benchmarks
+sit deep inside a statistical blind zone for incremental gains (+2to+8pp).
+15.3%–21.5%flip floor causes real-world rejection of a
+statistically superior model.
+Catastrophic Forgetting and Calibration in SFT.
+Continual fine-tuning of LLMs is known to induce align-
+ment tax and general-capability forgetting [6], while
+RLHF models exhibit post-alignment miscalibration [2].
+We complement large-scale studies by isolating the ex-
+act interaction between chainedbatch=1 QLoRA, syn-
+thetic error-correction leakage, format-compliance decay
+(OptMass), and fresh-start recovery under strict 8GB
+consumer hardware constraints.
+9 Limitations
+Our study examines a single base model family
+(Qwen2.5-7B-Instruct) and one domain (Chinese com-
+puter science education), with pairwise judging performed
+by a single judge model (deepseek-flash). While multi-
+judge ensembles can reduceρ, Equation(1) applies iden-
+tically to any position-swapped judge once its empirical
+indecisive rateη is measured. Finally, our objective an-
+chor measures closed-form factual knowledge and format
+compliance via MCQ logits; it complements—rather than
+replaces—human evaluation of open-ended pedagogical
+clarity.
+10 Conclusion
+Iterative low-resource fine-tuning fails silently at both
+ends of the evaluation pipeline: naive proxies reward style
+overfitting while hiding significant knowledge forgetting,
+and underpowered pairwise LLM judges discard genuine
+structural fixes once models converge into the judge’s
+position-flip noise floor. By combining a zero-noise ob-
+jective anchor (N=1,359) with exact power auditing, we
+uncovered a+2.87pp (p=0.0084) Pareto-superior check-
+point that standard LLM judging had misclassified as a
+61:61tie, and demonstrated that fresh-start, stabilized-
+batch, verification-gated QLoRA completely eliminates
+catastrophic forgetting on an 8GB GPU.
+References
+[1] Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and
+LukeZettlemoyer. Qlora: Efficientfinetuningofquantized
+llms.Advances in Neural Information Processing Systems,
+36, 2023.
+[2] Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q Wein-
+berger. On calibration of modern neural networks. In
+International Conference on Machine Learning, 2017.
+[3] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu
+Chen. Lora: Low-rank adaptation of large language
+models. InInternational Conference on Learning Repre-
+sentations, 2022.
+[4] Yuzhen Huang, Yuzhuo Bai, Zhihao Zhu, Junlei Zhang,
+Jinghan Zhang, Tangjun Su, Junteng Liu, Chuancheng
+Lv, Yikai Zhang, Jiayi Lei, et al. C-eval: A multi-level
+multi-discipline chinese evaluation suite for foundation
+models. InAdvances in Neural Information Processing
+Systems, 2023.
+[5] Haonan Li, Yixuan Zhang, Fajri Koto, Yifei Yang, Hai
+Zhao, Yeyun Gong, Nan Duan, and Timothy Baldwin.
+Cmmlu: Measuring massive multitask language under-
+standing in chinese. InFindings of the Association for
+Computational Linguistics, 2024.
+[6] Yun Luo, Zhen Yang, Fandong Meng, Yafu Li, Jie Zhou,
+and Yue Zhang. An empirical study of catastrophic
+forgetting in large language models during continual fine-
+tuning.IEEE Transactions on Pattern Analysis and
+7
+[PDF page 8]
+Machine Intelligence, 2025.
+[7] Quinn McNemar. Note on the sampling error of the
+difference between correlated proportions or percentages.
+Psychometrika, 12(2):153–157, 1947.
+[8] Qwen Team. Qwen2.5 technical report.arXiv preprint
+arXiv:2412.15115, 2024.
+[9] Peiyi Wang, Lei Li, Liang Chen, Zefan Cai, Dawei Zhu,
+BinghuaiLin, YunboCao, LingpengKong, QiLiu, Tianyu
+Liu, and Zhifang Sui. Large language models are not fair
+evaluators. InProceedings of the Annual Meeting of the
+Association for Computational Linguistics, 2024.
+[10] Edwin B Wilson. Probable inference, the law of succes-
+sion, and statistical inference.Journal of the American
+Statistical Association, 22(158):209–212, 1927.
+[11] Shitao Xiao, Zheng Liu, Peitian Zhang, Niklas Muen-
+nighoff, Defu Lian, and Jian-Yun Nie. C-pack: Packed
+resources for general chinese embeddings. 2024.
+[12] Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan
+Zhuang, Zhanghao Wu, Yonghao Zhuang, Zi Lin, Zhuo-
+han Li, Dacheng Li, Eric Xing, et al. Judging LLM-as-a-
+judge with MT-Bench and Chatbot Arena.Advances in
+Neural Information Processing Systems, 36, 2023.
+8

@@ -1,0 +1,3027 @@
+Let Confidence Change, Not the Prediction: Prediction-Preserving Repair for Post-hoc Calibration
+Skip to main content
+Report GitHub Issue
+×
+Title:
+Content selection saved. Describe the issue below:
+Description:
+Submit without GitHub
+Submit in GitHub
+Why HTML?
+Report Issue
+Back to Abstract
+Download PDF
+Contents
+Reading mode
+Colour theme
+Abstract
+Introduction
+Related Work
+CORD: Post-Fit Prediction Preservation
+Problem Setup and Design Requirements
+A One-Dimensional Repair Family
+Coordinating Repairs on the Calibration Split
+A Shared-Scalar Repair Rule
+Experiments
+Experimental Setup
+Prediction Preservation after Fitting
+Beyond Minimal Repair
+Robustness and Practicality
+Comparison with Prediction-Preserving Methods
+Conclusion
+References
+A Derivations and Numerical Details for CORD
+Boundary Outputs and Fixed Numerical Conventions
+KL Characterization of the Repair Family
+Shared-Scalar Characterization
+Closed-Form Response and Numerical Solver
+Proof of the Structural Guarantees
+B Sensitivity to Local-Reference Weighting
+C Python Implementation
+D Complete Classifier–Calibrator Results
+CIFAR-10
+CIFAR-100
+ImageNet-1K
+E Mean-Target Ablation on CIFAR-10 and ImageNet-1K
+F Robustness to CIFAR-C Corruptions
+G Calibration-Size Sensitivity on CIFAR-10/100
+H Additional Comparisons with Prediction-Preserving Methods
+NLL and Brier Results
+Complete CIFAR-10 Comparisons across Base Calibrators
+License: CC BY-NC-SA 4.0
+arXiv:2609.01072v3 [cs.LG] 30 Nov 2026
+Let Confidence Change, Not the Prediction: Prediction-Preserving Repair for Post-hoc Calibration
+Daehwan Kim
+Ikbeom Jang
+Abstract
+Post-hoc calibration corrects reported confidence, yet a multiclass calibrator can also change the associated top-1 prediction. Accuracy captures only the net effect of these changes on correctness, not how often predictions change; the Top-1 Prediction Change Rate (TPCR) instead measures this frequency. We propose Calibrator-Output Repair for Top-1 Decision Preservation (CORD), the first post-fit adapter to impose exact prediction preservation by repairing the full calibrated probability vector. From the original and calibrated outputs alone, CORD determines the mass assigned to the original top-1. The calibrated conditional distribution allocates the remaining mass over the other classes, yielding a repaired vector whose own argmax recovers the original prediction. On the calibration split, CORD coordinates the repaired masses to retain the calibrated outputs’ mean mass on original predictions whenever attainable. The adapter alters neither the fitted calibrator nor its direct output, fits no additional supervised map, and requires no user- or validation-tuned hyperparameter. Across CIFAR-10/100 and ImageNet-1K, CORD attains zero TPCR by construction and lowers mean ECE, NLL, and Brier relative to the corresponding direct outputs in every dataset; paired gains persist under distribution shift and across calibration-set sizes. CORD thus removes the preservation constraint from calibrator fitting and assigns exact recovery of the original decision to subsequent output repair. Our code is available at https://github.com/labhai/CORD.
+1Hanyang University, Seoul, Republic of Korea
+2Hankuk University of Foreign Studies, Yongin, Republic of Korea
+officialhwan@hanyang.ac.kr, ijang@hufs.ac.kr
+††footnotetext: Corresponding author.
+Introduction
+Figure 1: Accuracy hides the extent of top-1 prediction changes. For Vector Scaling on ImageNet-1K with ResNet-50, accuracy change reflects the net balance of accuracy-improving ( $\mathcal{C}^{+}$ ) and accuracy-degrading ( $\mathcal{C}^{-}$ ) revisions, whereas TPCR in Equation (10) counts all revisions, including accuracy-neutral changes between incorrect classes ( $\mathcal{C}^{0}$ ).
+Post-hoc calibration leaves the parameters of a trained classifier fixed and fits a separate map to its outputs. Its goal is confidence calibration, whereby predictions reported with confidence  $p$  are correct with frequency  $p$  (Guo et al. 2017). In standard multiclass prediction, a single probability vector both selects the predicted class through its argmax and encodes the corresponding confidence in the value at that coordinate. A post-hoc map that modifies this vector can therefore change not only the reported confidence but also the final top-1 prediction. Some calibration maps retain the original classifier’s top-1 (Guo et al. 2017; Zhang et al. 2020; Rahimi et al. 2020; Tomani et al. 2022), whereas others may change it (Guo et al. 2017; Kull et al. 2019). A calibrated vector used as the final predictive distribution associates its confidence with the class selected by its own argmax; when the calibrated top-1 changes, that class differs from the original classifier’s choice. The resulting report is coherent for the composed predictor, but the object of calibration has shifted.
+Preventing this shift at fit time requires constraining the calibration map to preserve the original top-1, thereby narrowing the class of admissible probability transformations. Mix-n-Match (Zhang et al. 2020) makes this tension explicit by identifying accuracy preservation and high expressive power as calibration desiderata and illustrating how greater expressive power can come at the cost of classification accuracy. Measured as an accuracy change, the resulting compromise can appear small, yet accuracy records only the net effect on correctness of changes to the original top-1 predictions, not their extent. Applying Vector Scaling (Guo et al. 2017) to a pretrained ResNet-50 on ImageNet-1K reduces accuracy by only  $0.24$  percentage points yet changes the original top-1 prediction for  $5.74\%$  of examples (Figure 1). Only ground-truth labels reveal how each revision affects correctness. Here, revisions with opposing effects nearly offset one another, while those between incorrect classes make no contribution to the accuracy change. The net effect is small; the extent is not.
+We therefore ask a different question—What if the preservation constraint were removed from fitting and imposed afterward? We open this route with Calibrator-Output Repair for Top-1 Decision Preservation (CORD), the first post-fit adapter to impose exact prediction preservation by repairing a fitted calibrator’s full probability vector. Using only the original and calibrated outputs, CORD constructs a repaired probability vector whose argmax matches the original prediction. It leaves both the fitted calibrator and its direct output unchanged, fits no additional supervised map, and introduces no user- or validation-tuned hyperparameter. The calibrator is thus fitted without a preservation constraint; prediction preservation is imposed only afterward in constructing the repaired output and is no longer determined by the choice of calibrator.
+Moving preservation outside fitting requires a principled repair, as the calibrated vector is the output of a fitted calibration map and an unrestricted rewrite would be indistinguishable from an arbitrary override. CORD therefore changes only how probability mass is split between the originally predicted class and all remaining classes, restoring the original top-1 while leaving the calibrated vector’s relative allocation among those classes unchanged. Because independent pointwise repairs can collectively shift the mean mass assigned to the original predictions, CORD coordinates them over the calibration split to retain the calibrated outputs’ mean mass on those predictions whenever attainable. One fitted calibrator thereby yields two normalized reports, with the direct output describing the prediction induced by its own argmax and the repaired output describing the original classifier’s prediction. CORD thus allows the reported confidence to change while keeping the prediction it describes fixed. Overall, we make the following contributions:
+•
+We expose how multiclass calibration can change the top-1 prediction that the reported confidence describes; accuracy records only the net effect of such changes on correctness, whereas the Top-1 Prediction Change Rate (TPCR) captures their total incidence.
+•
+We introduce CORD, the first post-fit adapter to impose exact prediction preservation by repairing a fitted calibrator’s full probability report. It preserves the calibrated conditional distribution over the remaining classes without auxiliary supervised fitting or a user- or validation-tuned hyperparameter.
+•
+We demonstrate across diverse datasets, classifiers, and calibrator families that CORD attains zero TPCR by construction while lowering ECE, NLL, and Brier on average relative to the direct outputs, with gains persisting under distribution shift and across calibration-set sizes.
+Related Work
+Fit-time prediction preservation.
+Fit-time approaches build argmax or order preservation into the fitted calibration mechanism. Temperature Scaling (TS) (Guo et al. 2017) retains the complete class ordering through a single positive temperature; Mix-n-Match (Zhang et al. 2020) introduces multiclass isotonic regression (IRM) with one strictly isotonic map shared across classes; Intra Order-Preserving Functions (Rahimi et al. 2020) learn order-preserving neural calibration maps. Parameterized Temperature Scaling (PTS) (Tomani et al. 2022) uses an input-dependent positive scalar temperature; Sample-Dependent Adaptive Temperature Scaling (AdaTS) (Joy et al. 2023) predicts it from class-conditional latent likelihoods produced by a variational autoencoder over the classifier’s feature space, whereas concurrent Quantile-Adaptive Temperature Scaling (QaTS) (Chakraborty et al. 2026) conditions it on the empirical quantile of the original confidence. Probability Bounding (PB) (Atarashi et al. 2025) fits uniform lower and upper probability bounds for Box-Constrained Softmax (BCSoftmax), retaining input-logit ordering but potentially introducing top-class ties. MCCT-I (Zhang et al. 2025) fits rank-dependent inverse scales and biases to sorted logits under monotonicity constraints; recent work in semantic segmentation (Kirscher et al. 2026) fits class-conditional affine calibrators under argmax- or order-preservation constraints. Outside calibrator fitting, accuracy-preserving Truth Discovery Ensemble (aTDE) (Ma et al. 2021) projects truth-discovery iterates during aggregation onto a simplex region preserving the ensemble’s top-1; CORD imposes exact top-1 preservation only when constructing the repaired output.
+Calibration maps without preservation guarantees.
+Other multiclass calibrators produce normalized vectors that need not retain the original prediction. Vector Scaling (VS) and Matrix Scaling (MS) (Guo et al. 2017) use diagonal and dense logit-affine maps, respectively; Structured Vector Scaling (SVS) and Structured Matrix Scaling (SMS) (Berta et al. 2025) apply hierarchical regularization to the corresponding affine families; Dirichlet Calibration with Off-Diagonal and Intercept Regularization (Dir-ODIR) (Kull et al. 2019) fits a regularized affine map in log-probability space. Beyond these affine families, one-versus-all isotonic regression (IROvA) and IROvA-TS (Zhang et al. 2020) fit classwise monotone maps before normalization, the latter after Temperature Scaling. Meta-Cal (Ma and Blaschko 2021) combines a base calibrator with a ranking model to control miscoverage or coverage accuracy, without guaranteeing pointwise prediction preservation. CORD instead complements each direct output with a repaired probability vector that restores the original top-1 without altering the calibrated conditional distribution over the remaining classes.
+Confidence calibration for fixed predictions.
+Another line fixes the predicted label; top-label calibration (Gupta and Ramdas 2022) requires confidence calibration conditional on that label. Top-versus-All (TvA) (Le Coz et al. 2024) treats the original prediction’s correctness as a binary calibration problem and, with a binary calibrator, acts after class selection; its TS instantiation (TS–TvA) retains class ordering through a shared positive temperature. Reduced confidence calibration (Panchenko et al. 2022) lifts a calibrated top confidence to the simplex. Simplex Temperature Scaling (STS) (Esaki et al. 2024) fits an input-dependent temperature while fixing the Concrete distribution’s location parameter inherited from the pretrained classifier. These methods attach confidence to a preselected class or separate it from class selection during fitting; CORD instead operates on the full probability vector from an already fitted calibrator, returning a normalized vector whose own argmax recovers the original prediction.
+CORD: Post-Fit Prediction Preservation
+Problem Setup and Design Requirements
+Setup.
+Let  $K\geq 2$  and  $\Delta^{K-1}=\{u\in\mathbb{R}_{\geq 0}^{K}:\sum_{j}u_{j}=1\}$ . On a calibration split  $\{x_{i}\}_{i=1}^{n}$ , let  $p_{i}^{0},q_{i}\in\Delta^{K-1}$  denote the original classifier output and the direct output of an already fitted calibration map. All  $\arg\max$  operations use the same fixed deterministic tie rule specified in Appendix, and  $a_{i}=\arg\max_{j}p_{ij}^{0}$  is the originally predicted class. The repaired probability vector must recover this prediction through its own argmax.
+$\arg\max_{j}\widetilde{p}_{ij}=a_{i}.$
+(1)
+The derivation below assumes  $p_{i}^{0},q_{i}\in\operatorname{ri}\Delta^{K-1}$  for all  $i$ . For boundary outputs, the Appendix defines an order-preserving stabilization using a fixed numerical constant; when required, the same symbols below denote the stabilized vectors used by CORD, while the supplied outputs remain unchanged.
+Design requirements.
+Separating repair from calibrator fitting requires CORD to use only the original and calibrated outputs (R1), fit no additional supervised prediction map (R2), and introduce no user- or validation-tuned hyperparameter (R3); making preservation a property of the repaired vector itself requires Equation (1) to hold for every input (R4). CORD returns  $\widetilde{p}$  alongside the direct output, leaving that output and the fitted calibrator unchanged.
+Equation (1) still admits infinitely many repaired vectors; CORD retains the conditional distribution induced by  $q_{i}$  over classes  $j\neq a_{i}$ , leaving each vector repair with one degree of freedom. Within each input, CORD uses  $q_{i}$ , supplemented by  $p_{i}^{0}$  only when the calibrated prediction changes, as a reference for the mass assigned to the original prediction; across the calibration split, it coordinates these masses to retain the mean encoded by  $q$  when attainable. The adapter retains only one scalar computed on that split.
+A One-Dimensional Repair Family
+Preserving the conditional distribution.
+CORD fixes the conditional distribution over classes  $j\neq a_{i}$  by renormalizing the corresponding entries of  $q_{i}$ . Let  $b_{i}=q_{i,a_{i}}$  and define  $\alpha_{i,a_{i}}=0$  and  $\alpha_{ij}=q_{ij}/(1-b_{i})$  for  $j\neq a_{i}$ . Once  $s_{i}$ , the repaired mass assigned to  $a_{i}$ , is chosen, every coordinate of the repaired vector is fixed.
+$\widetilde{p}_{i}(s_{i})=s_{i}e_{a_{i}}+(1-s_{i})\alpha_{i},\qquad s_{i}\in(0,1),$
+(2)
+where  $e_{a_{i}}$  is the corresponding standard basis vector. This reconstruction changes only the mass split between  $a_{i}$  and the remaining classes, preserving  $q_{ij}/q_{ik}$  for all  $j,k\neq a_{i}$ .
+For any candidate  $u_{i}$  assigning mass  $s_{i}$  to  $a_{i}$ , write  $\alpha_{i}^{u}$  for its conditional distribution over classes  $j\neq a_{i}$ . The KL chain rule decomposes  $D_{\mathrm{KL}}(q_{i}\|u_{i})$ —the excess expected log loss relative to the calibrated report  $q_{i}$ —into the required change in mass on  $a_{i}$  and any additional change in this conditional distribution.
+$D_{\mathrm{KL}}(q_{i}\|u_{i})=d_{\mathrm{B}}(b_{i}\|s_{i})+(1-b_{i})D_{\mathrm{KL}}(\alpha_{i}\|\alpha_{i}^{u}),$
+(3)
+where  $d_{\mathrm{B}}(r\|s)=r\log(r/s)+(1-r)\log\{(1-r)/(1-s)\}$ . For fixed  $s_{i}$ , the first term is fixed, whereas the second is nonnegative and vanishes only when  $\alpha_{i}^{u}=\alpha_{i}$ ; hence the reconstruction in Equation (2) uniquely minimizes  $D_{\mathrm{KL}}(q_{i}\|\cdot)$  on this simplex slice. Appendix gives the derivation.
+Prediction-preserving interval.
+Prediction preservation now constrains the sole remaining degree of freedom. With  $\rho_{i}=\max_{j\neq a_{i}}\alpha_{ij}$ , the largest repaired probability among classes  $j\neq a_{i}$  is  $(1-s_{i})\rho_{i}$ ; comparison with  $s_{i}$  yields the top-rank threshold and CORD’s strictly prediction-preserving interval.
+$\displaystyle\widetilde{p}_{i,a_{i}}(s_{i})\geq\max_{j\neq a_{i}}\widetilde{p}_{ij}(s_{i})$
+$\displaystyle\Longleftrightarrow s_{i}\geq\frac{\rho_{i}}{1+\rho_{i}},$
+(4)
+$\displaystyle I_{i}$
+$\displaystyle=\left[\frac{\rho_{i}}{1+\rho_{i}}+\epsilon_{\mathrm{num}},1-\epsilon_{\mathrm{num}}\right].$
+With the numerical offset  $\epsilon_{\mathrm{num}}$  fixed at  $10^{-12}$ ,  $\rho_{i}\leq 1$  ensures that  $I_{i}$  is nonempty, and every  $s_{i}\in I_{i}$  makes  $a_{i}$  uniquely top-ranked. CORD thus reduces prediction-preserving repair to one scalar  $s_{i}\in I_{i}$  per input.
+Coordinating Repairs on the Calibration Split
+Local reference for the original prediction.
+The interval  $I_{i}$  constrains  $s_{i}$  but does not select its value. If  $q_{i}$  keeps  $a_{i}$  top-ranked, CORD retains  $b_{i}$  as its local reference. Otherwise, the unconstrained choice  $s_{i}=b_{i}$  would reproduce  $q_{i}$ , while  $p_{i,a_{i}}^{0}$  supplies the second available output-level probability assigned to  $a_{i}$ . CORD assigns these two probabilities equal weight, rendering the Bernoulli–KL objective symmetric in them. The resulting average divergence to a candidate  $s$  equals  $d_{\mathrm{B}}((b_{i}+p_{i,a_{i}}^{0})/2\|s)$  up to an  $s$ -independent constant, making the arithmetic mean the unique unconstrained minimizer.
+$g_{i}=\begin{cases}b_{i},&\arg\max_{j}q_{ij}=a_{i},\\[2.0pt]
+\dfrac{b_{i}+p_{i,a_{i}}^{0}}{2},&\arg\max_{j}q_{ij}\neq a_{i}.\end{cases}$
+(5)
+Both branches therefore yield the common per-input objective  $d_{\mathrm{B}}(g_{i}\|s_{i})$  used below. Appendix gives the corresponding derivation and local-reference sensitivity analysis.
+Retaining mean mass on the original predictions.
+The quantity  $n^{-1}\sum_{i}b_{i}$  is the mean probability mass that the fitted calibrator assigns to the original predictions. Independent projection,  $s_{i}=\Pi_{I_{i}}(g_{i})$ , satisfies pointwise prediction preservation but can shift this quantity, so CORD projects it onto the attainable mean interval:
+$\mu=\Pi_{\left[\frac{1}{n}\sum_{i}\min I_{i},\frac{1}{n}\sum_{i}\max I_{i}\right]}\left(\frac{1}{n}\sum_{i}b_{i}\right),$
+(6)
+where  $\Pi_{J}$  denotes projection onto a closed interval  $J$ ; thus  $\mu$  retains  $n^{-1}\sum_{i}b_{i}$  when attainable and otherwise selects the nearest attainable mean.
+CORD minimizes total Bernoulli–KL departure from the local references over repairs with mean  $\mu$ .
+$\displaystyle s^{\star}=\arg\min_{s_{1},\ldots,s_{n}}$
+$\displaystyle\sum_{i=1}^{n}d_{\mathrm{B}}(g_{i}\|s_{i})$
+(7)
+$\displaystyle\textnormal{subject to}$
+$\displaystyle s_{i}\in I_{i}\quad\forall i,\qquad\frac{1}{n}\sum_{i=1}^{n}s_{i}=\mu.$
+The equality fixes the aggregate mass; the objective allocates the required adjustment. Equation (6) ensures feasibility; joint strict convexity yields a unique solution.
+A Shared-Scalar Repair Rule
+Although Equation (7) involves  $n$  scalar variables, they are coupled only by the aggregate equality, so a single Lagrange multiplier coordinates all repairs. For a candidate multiplier  $\eta$ , let  $\psi(\eta;g,I)$  denote the interval-constrained response for a local reference  $g$  and feasible interval  $I$ , and write  $\psi_{i}(\eta)=\psi(\eta;g_{i},I_{i})$  on the calibration split. Interval clipping can leave the multiplier nonunique without changing the unique primal repair; CORD selects the valid multiplier closest to zero.
+$\displaystyle\psi(\eta;g,I)$
+$\displaystyle=\arg\min_{s\in I}\left\{d_{\mathrm{B}}(g\|s)-\eta s\right\},$
+(8)
+$\displaystyle\eta^{\star}$
+$\displaystyle=\arg\min_{\eta}\ |\eta|\quad\textnormal{subject to}\quad\frac{1}{n}\sum_{i=1}^{n}\psi_{i}(\eta)=\mu,$
+$\displaystyle s_{i}^{\star}$
+$\displaystyle=\psi_{i}(\eta^{\star}).$
+Stationarity gives  $(s-g)/\{s(1-s)\}=\eta$ , whose unique interior solution is available in closed form; clipping this solution to  $I$  evaluates  $\psi(\eta;g,I)$ . Each response is continuous and nondecreasing in  $\eta$ , and Equation (6) places  $\mu$  in the range of their mean, so the scalar equation can be solved by bisection. The nearest-zero rule leaves the unique calibration-split repair unchanged while defining a unique repair rule for new inputs. Appendix gives the closed-form response, its cancellation-safe evaluation, finite bracketing, and the plateau-aware solver.
+Algorithm 1 summarizes CORD’s construction on the calibration split and its application to a new output pair; Appendix provides a Python implementation, the KKT derivation, and existence arguments.
+Algorithm 1  Construction and application of CORD
+0:
+Calibration-split output pairs
+$\{(p_{i}^{0},q_{i})\}_{i=1}^{n}$  and a new output pair  $(p^{0},q)$
+0:
+A repaired probability vector  $\widetilde{p}$  whose argmax
+recovers the original top-1 while preserving the calibrated
+conditional distribution over the remaining classes
+1:
+Construction: For each  $i$ , compute
+$a_{i}=\arg\max_{j}p_{ij}^{0}$ ,  $b_{i}=q_{i,a_{i}}$ , and  $\alpha_{i}$
+as defined above; form  $I_{i}$  and  $g_{i}$  using
+(4) and (5)
+2:
+Compute the inherited feasible mean  $\mu$
+from (6)
+3:
+Solve (8) for  $\eta^{\star}$
+and retain this scalar
+4:
+Application: With  $\eta^{\star}$  fixed, compute
+$a$ ,  $b$ ,  $\alpha$ ,  $I$ , and  $g$  for  $(p^{0},q)$  as above and set
+$s=\psi(\eta^{\star};g,I)$
+5:
+return
+$\widetilde{p}=se_{a}+(1-s)\alpha$
+Proposition 1 (Structural guarantees).
+Assume that the original and calibrated outputs, after the fixed stabilization when needed, lie in  $\operatorname{ri}\Delta^{K-1}$ , that all  $\arg\max$  operations use the fixed deterministic tie rule, and that  $0<\epsilon_{\mathrm{num}}<1/4$ . The program in Equation (7) has a nonempty feasible set and a unique minimizer recovered by Equation (8); the nearest-zero selection  $\eta^{\star}$  exists and is unique. With this scalar fixed, form the pointwise quantities for any input  $x$  as above, set  $s(x)=\psi(\eta^{\star};g(x),I(x))$ , and reconstruct  $\widetilde{p}(x)$  using Equation (2), where  $a(x)=\arg\max_{j}p_{j}^{0}(x)$ . Then
+1.
+$\widetilde{p}(x)\in\Delta^{K-1}$ ;
+2.
+$\arg\max_{j}\widetilde{p}_{j}(x)=a(x)$ , with  $a(x)$  uniquely top-ranked;
+3.
+for every  $j\neq a(x)$ ,
+$\frac{\widetilde{p}_{j}(x)}{1-\widetilde{p}_{a(x)}(x)}=\frac{q_{j}(x)}{1-q_{a(x)}(x)};$
+(9)
+4.
+$n^{-1}\sum_{i}s_{i}^{\star}=\mu$  on the calibration split.
+Proposition 1 couples pointwise prediction preservation with preservation of the calibrated conditional distribution and retention of the inherited feasible mean on the calibration split. Appendix provides the proof and characterizes when CORD reduces to the identity map.
+CORD construction costs  $O(nK)$  plus  $O(n)$  per bisection step; each repair costs  $O(K)$ , and the adapter stores only  $\eta^{\star}$ . With the tie rule and numerical constants fixed, CORD derives every data-dependent quantity from  $p^{0}$  and  $q$ , fits no additional supervised prediction map, and uses no user- or validation-tuned hyperparameter, thereby satisfying R1–R3; Proposition 1 establishes R4.
+Experiments
+Figure 2: Post-fit prediction preservation. ECE, NLL, and Brier versus TPCR on CIFAR-10/100 and ImageNet-1K. Dashed lines pair each direct output with its CORD repair, and the gray band marks  $\mathrm{TPCR}=0$ . Markers are dataset-wise averages over classifiers and five splits.
+Experimental Setup
+Datasets and classifiers.
+We evaluate CORD on CIFAR-10/100 (Krizhevsky et al. 2009) and ImageNet-1K (Deng et al. 2009) using classifiers spanning convolutional networks, lightweight mobile architectures, and vision transformers: VGG-16-BN (Simonyan and Zisserman 2015), ResNet-56 (He et al. 2016), WRN-26-10 (Zagoruyko and Komodakis 2016), DenseNet-121 (Huang et al. 2017), MobileNetV2-1.4 $\times$  (Sandler et al. 2018), ShuffleNetV2-1.0 $\times$  (Ma et al. 2018), and RepVGG-A1 (Ding et al. 2021) for CIFAR-10/100; ResNet-50 (He et al. 2016), ViT-B/16 (Dosovitskiy et al. 2020), Swin-T (Liu et al. 2021), and ConvNeXt-T (Liu et al. 2022) for ImageNet-1K. We use publicly released pretrained weights and keep all classifier parameters fixed. For each dataset, five distinct random seeds yield equal calibration and evaluation splits:  $5{,}000$  examples per split from each CIFAR test set and  $25{,}000$  per split from the ImageNet validation set. Within each dataset and seed, all classifiers and methods share the same split. For each split, we fit the calibrators and construct CORD on its calibration set, compute all measures on the corresponding evaluation set, and report five-split averages.
+Evaluation measures.
+We report Expected Calibration Error (ECE) (Guo et al. 2017), which compares the mean maximum predicted probability with top-1 accuracy within 15 equal-width confidence bins; negative log-likelihood (NLL); and the multiclass Brier score (Glenn and others 1950). Because CORD returns a full probability vector, we complement ECE with NLL and Brier, two strictly proper scoring rules for the full report; NLL evaluates the observed-class probability, whereas Brier aggregates squared errors across all coordinates relative to the one-hot outcome. These scores capture changes in the full predictive distribution that ECE and accuracy alone can miss (Chidambaram and Ge 2025).
+Dataset
+$\Delta_{\mathrm{R}}$ ECE (pp)
+$\Delta_{\mathrm{R}}$ NLL
+$\Delta_{\mathrm{R}}$ Brier ( $\times 10^{-3}$ )
+CIFAR-10
+[-1pt]
+0.061
+[-1pt]
+[0.017, 0.125]
+0.0014
+[-1pt]
+[0.0009, 0.0019]
+0.361
+[-1pt]
+[0.215, 0.510]
+CIFAR-100
+[-1pt]
+4.642
+[-1pt]
+[2.822, 5.797]
+0.5114
+[-1pt]
+[0.2057, 0.7873]
+33.691
+[-1pt]
+[16.941, 45.355]
+ImageNet-1K
+[-1pt]
+0.847
+[-1pt]
+[0.594, 1.024]
+0.0154
+[-1pt]
+[0.0132, 0.0178]
+2.159
+[-1pt]
+[1.905, 2.470]
+Table 1: Mean paired Base–CORD metric reductions in Figure 2, defined as  $\Delta_{\mathrm{R}}M=M(\mathrm{Base})-M(\mathrm{Base}+\mathrm{CORD})$ ; positive values indicate improvement, and brackets denote Bonferroni-adjusted simultaneous 95% bootstrap CIs.
+Top-1 prediction changes.
+To distinguish the extent of top-1 prediction changes from their net effect on accuracy, let  $d_{0}$  denote the original top-1 rule and  $d_{1}$  the rule induced by the evaluated output on an evaluation set of  $N$  examples. We partition these changes into  $\mathcal{C}^{+}$  (incorrect  $\rightarrow$  correct),  $\mathcal{C}^{-}$  (correct  $\rightarrow$  incorrect), and  $\mathcal{C}^{0}$  (incorrect  $\rightarrow$  a different incorrect class). The net accuracy change is  $\Delta\mathrm{Acc}:=\mathrm{Acc}(d_{1})-\mathrm{Acc}(d_{0})=(|\mathcal{C}^{+}|-|\mathcal{C}^{-}|)/N$ :  $\mathcal{C}^{+}$  and  $\mathcal{C}^{-}$  enter with opposite signs, whereas  $\mathcal{C}^{0}$  leaves accuracy unchanged. A small  $\Delta\mathrm{Acc}$  can therefore coexist with many top-1 prediction changes. We report their total fraction as the Top-1 Prediction Change Rate (TPCR):
+$\mathrm{TPCR}=\frac{1}{N}\sum_{i=1}^{N}\mathbf{1}\!\{d_{1}(x_{i})\neq d_{0}(x_{i})\}=\frac{|\mathcal{C}^{+}|+|\mathcal{C}^{-}|+|\mathcal{C}^{0}|}{N}.$
+(10)
+Calibrators.
+We apply CORD to calibrated outputs from seven maps that span parametric and nonparametric families and do not guarantee prediction preservation, namely VS (Guo et al. 2017), SVS (Berta et al. 2025), MS (Guo et al. 2017), SMS (Berta et al. 2025), Dir-ODIR (Kull et al. 2019), IROvA (Zhang et al. 2020), and IROvA-TS (Zhang et al. 2020). We use Base to denote any fitted calibrator from this set and direct output to denote the probability vector it produces. On ImageNet-1K, we restrict this set to VS, SVS, IROvA, and IROvA-TS, omitting MS, SMS, and Dir-ODIR because each has more than  $10^{6}$  fitted coefficients at  $K=1000$  (Berta et al. 2025). We include TS (Guo et al. 2017), IRM (Zhang et al. 2020), AdaTS (Joy et al. 2023), TS–TvA (Le Coz et al. 2024), and MCCT-I (Zhang et al. 2025) as fit-time prediction-preserving baselines. We run all calibrators with their default settings.
+Dataset
+Repair
+ECE (%)
+NLL
+Brier
+CIFAR-10
+Minimal repair
+1.285∗∗
+0.208∗∗∗
+0.0858∗∗∗
+CORD
+1.240
+0.207
+0.0857
+CIFAR-100
+Minimal repair
+5.144∗∗∗
+1.875∗∗∗
+0.4055∗∗∗
+CORD
+3.912
+1.705
+0.4041
+ImageNet-1K
+Minimal repair
+2.983∗∗∗
+1.079∗∗∗
+0.2714∗∗
+CORD
+2.614
+1.077
+0.2712
+Table 2: CORD versus minimal pointwise repair, averaged over classifier–calibrator pairs and five splits. Both attain zero TPCR and preserve the calibrated conditional distribution. Asterisks mark significant reductions by CORD after Holm adjustment ( ${}^{*}p<0.05$ ,  ${}^{**}p<0.01$ ,  ${}^{***}p<0.001$ ).
+Prediction Preservation after Fitting
+Figure 2 demonstrates across datasets and calibrator families that prediction preservation need not be built into calibrator fitting; the Appendix provides complete classifier–calibrator tables and corresponding reliability diagrams. For every evaluated classifier–calibrator pair, CORD attains zero TPCR, recovering every original top-1 prediction and hence the original accuracy. Averaged over classifiers and five splits, the direct outputs generally attain lower ECE than their uncalibrated counterparts, while TPCR and top-1 accuracy change span  $0.07\%$ – $31.05\%$  and  $-10.06$ – $+0.22$  percentage points, respectively, across dataset–calibrator pairs. Accuracy records only these changes’ net effect on correctness, whereas TPCR records their total incidence; a direct output can therefore improve calibration while changing the top-1 prediction whose correctness its confidence describes.
+CORD also lowers mean ECE, NLL, and Brier relative to the corresponding direct outputs in every dataset; the NLL and Brier reductions show that its gains extend beyond confidence calibration to the full probability report. All corresponding confidence intervals lie above zero (Table 1). The paired trajectories further show that CORD’s gains are largest when direct-output TPCR is high and remain small when few predictions are revised. This pattern is consistent with CORD’s construction, which changes only how probability mass is split between the original prediction and the remaining classes while preserving the calibrated vector’s relative allocation among those classes. The fitted calibrator thus continues to shape the repaired probability report, while the original classifier determines its top-1 prediction.
+Mean target
+ECE (%)
+NLL
+Brier
+$\lvert\bar{s}_{\mathrm{eval}}-\bar{b}_{\mathrm{eval}}\rvert$
+None (independent)
+5.265∗∗∗
+1.844∗∗∗
+0.4056∗∗∗
+2.808∗∗∗
+Local-reference
+4.786∗∗∗
+1.736∗∗
+0.4050∗∗
+2.277∗∗∗
+Pointwise-projected Base
+5.000∗∗∗
+1.841∗∗∗
+0.4052∗∗∗
+2.388∗∗∗
+CORD
+3.912
+1.705
+0.4041
+0.579
+Table 3: Mean-target ablation on CIFAR-100, averaged over classifier–calibrator pairs and five splits. All variants attain zero TPCR; the final column is in pp. Asterisks mark significant reductions by CORD relative to each marked variant after Holm adjustment ( ${}^{*}p<0.05$ ,  ${}^{**}p<0.01$ ,  ${}^{***}p<0.001$ ).
+Figure 3: Base TPCR and paired metric reductions from CORD across corruption severity on CIFAR-10-C and CIFAR-100-C. For  $M\in\{\mathrm{ECE},\mathrm{NLL},\mathrm{Brier}\}$ ,  $\Delta_{\mathrm{R}}M=M(\mathrm{Base})-M(\mathrm{Base}+\mathrm{CORD})$ , with  $\Delta_{\mathrm{R}}M>0$  indicating improvement. Curves average over classifiers, calibrators, and 15 corruptions; shading shows pointwise 95% CIs.
+Beyond Minimal Repair
+Selecting the repaired mass.
+Exact prediction preservation defines a feasible family, not a unique probability report. We compare CORD with a minimal pointwise repair that leaves  $q_{i}$  unchanged when  $\arg\max_{j}q_{ij}=a_{i}$  and otherwise sets  $s_{i}^{\mathrm{min}}=\Pi_{I_{i}}(b_{i})$ , reconstructing the vector with the calibrated conditional distribution  $\alpha_{i}$  over classes  $j\neq a_{i}$ . Both repairs attain zero TPCR and preserve  $\alpha_{i}$ , so the comparison isolates the choice of  $s_{i}$ . CORD yields significantly lower ECE, NLL, and Brier on every dataset (Table 2). Even with the original top-1 prediction and calibrated conditional distribution fixed, the remaining degree of freedom affects both confidence calibration and the quality of the full probability report.
+Inherited feasible mean.
+The aggregate mean constraint and its target both matter (Table 3; corresponding results for CIFAR-10 and ImageNet-1K appear in the Appendix). All variants attain zero TPCR and otherwise share the intervals  $I_{i}$ , local references  $g_{i}$ , Bernoulli–KL objective, and reconstruction, yet the locally optimized independent variant performs worst in every column, whereas CORD yields the lowest value throughout. Prediction preservation fixes the original top-1 predictions and hence accuracy, not the aggregate mass assigned to them. CORD uses  $g_{i}$  for the pointwise objective but derives the aggregate target from a single projection of the Base mean  $\bar{b}=n^{-1}\sum_{i}b_{i}$  onto the attainable mean interval, retaining  $\bar{b}$  when attainable and otherwise making the smallest mean change compatible with prediction preservation. The local-reference and pointwise-projected Base variants instead target  $n^{-1}\sum_{i}g_{i}$  and  $n^{-1}\sum_{i}\Pi_{I_{i}}(b_{i})$ , respectively; because the latter target is itself attainable, it cannot lie closer to  $\bar{b}$  than CORD’s target but can lie strictly farther. On held-out outputs, CORD also yields the smallest average  $\lvert\bar{s}_{\mathrm{eval}}-\bar{b}_{\mathrm{eval}}\rvert$  among the variants, thereby most closely retaining the corresponding Base mean despite enforcing the aggregate equality only on the calibration split.
+Figure 4: Calibration-size sensitivity on ImageNet-1K. Classifier- and calibrator-averaged TPCR, ECE, NLL, and Brier for Base and Base + CORD over 10%–100% calibration-set fractions, with shaded pointwise 95% CIs.
+Robustness and Practicality
+Robustness under distribution shift.
+Under corruption, CORD maintains zero TPCR by construction and yields positive mean paired reductions in ECE, NLL, and Brier at every severity (Figure 3; the Appendix reports corresponding absolute results). We fit each calibrator and construct CORD on clean CIFAR data, holding both fixed for evaluation on CIFAR-10-C and CIFAR-100-C (Hendrycks and Dietterich 2019). Across severities 1–5, mean direct-output TPCR rises from  $1.65\%$  to  $4.58\%$  (CIFAR-10-C) and from  $12.75\%$  to  $18.70\%$  (CIFAR-100-C). Throughout, each repaired output retains its corresponding direct output’s relative allocation among the remaining classes.
+Classifier
+Uncal.
+TS
+IRM
+AdaTS
+TS–TvA
+MCCT-I
+Base†
+Base† + CORD
+VGG-16-BN
+4.79 / 4.76 / 4.36
+1.54 / 2.52 / 1.95
+1.62 / 1.42 / 1.64
+1.47 / 1.39 / 1.66
+1.73 / 2.55 / 2.02
+1.74 / 2.88 / 2.16
+1.46 / 1.36 / 1.63
+1.41  $\blacktriangledown$  / 1.30  $\blacktriangledown$  / 1.61  $\blacktriangledown$
+ResNet-56
+3.75 / 3.72 / 3.54
+0.94 / 1.24 / 1.23
+1.19 / 1.05 / 1.32
+1.59 / 1.43 / 1.66
+1.02 / 1.15 / 1.24
+1.02 / 1.22 / 1.21
+0.94 / 0.88 / 1.20
+0.92  $\blacktriangledown$  / 0.88  $\blacktriangledown$  / 1.13  $\blacktriangledown$
+WRN-26-10
+3.36 / 3.35 / 2.88
+1.15 / 1.77 / 1.40
+1.19 / 0.90 / 1.27
+1.34 / 1.32 / 1.37
+1.16 / 1.78 / 1.45
+1.22 / 1.96 / 1.53
+1.13 / 0.91 / 1.21
+1.02  $\blacktriangledown$  / 0.88  $\blacktriangledown$  / 1.16  $\blacktriangledown$
+DenseNet-121
+4.66 / 4.65 / 3.38
+1.24 / 2.38 / 1.70
+1.25 / 1.10 / 1.31
+2.06 / 2.05 / 2.03
+1.31 / 2.38 / 1.72
+1.68 / 2.94 / 2.03
+1.32 / 1.19 / 1.37
+1.30  $\blacktriangledown$  / 1.14  $\blacktriangledown$  / 1.27  $\blacktriangledown$
+MobileNetV2-1.4 $\times$
+3.73 / 3.68 / 3.58
+1.25 / 1.40 / 1.41
+1.38 / 1.28 / 1.41
+1.55 / 1.54 / 1.63
+1.22 / 1.33 / 1.38
+1.30 / 1.44 / 1.46
+1.20 / 1.23 / 1.36
+1.22  $\blacktriangle$  / 1.18  $\blacktriangledown$  / 1.35  $\blacktriangledown$
+ShuffleNetV2-1.0 $\times$
+4.03 / 3.97 / 3.86
+1.07 / 1.22 / 1.31
+1.46 / 1.38 / 1.48
+1.39 / 1.38 / 1.48
+1.02 / 1.15 / 1.29
+1.00 / 1.09 / 1.29
+1.06 / 1.01 / 1.27
+1.04  $\blacktriangledown$  / 1.05  $\blacktriangle$  / 1.25  $\blacktriangledown$
+RepVGG-A1
+3.49 / 3.44 / 3.31
+1.14 / 1.46 / 1.30
+1.30 / 1.08 / 1.34
+1.34 / 1.42 / 1.49
+1.12 / 1.32 / 1.28
+1.13 / 1.33 / 1.28
+1.13 / 0.98 / 1.27
+1.10  $\blacktriangledown$  / 0.95  $\blacktriangledown$  / 1.23  $\blacktriangledown$
+Table 4: Fit-time versus post-fit prediction preservation on CIFAR-10. Five-split means are reported as ECE /  $\mathrm{ECE}_{\mathrm{EM}}$  / smECE (%). Per classifier and metric, Base† denotes the prediction-non-preserving Base with the lowest direct-output value, Base†+CORD its paired repair, and bold the lowest prediction-preserving value. Fit-time baselines and CORD repairs have zero TPCR;  ${\color[rgb]{0,0.5,0}\blacktriangledown}$  and  ${\color[rgb]{0.75,0,0}\blacktriangle}$  denote paired improvement and degradation from Base†, respectively.
+Dataset
+Construction (s)
+Repair ( $\mu$ s/example)
+CIFAR-10
+0.268 [0.267,0.268]
+0.978 [0.977,0.983]
+CIFAR-100
+0.280 [0.280,0.281]
+1.996 [1.947,2.089]
+ImageNet-1K
+1.384 [1.383,1.385]
+25.64 [25.45,25.84]
+Table 5: Runtime overhead of CORD. Single-threaded CPU wall-clock times for in-memory float64 output pairs  $(p^{0},q)$ , with  $q$  from IROvA-TS. Entries are post-warm-up medians [ $Q_{1}$ ,  $Q_{3}$ ] over 9 construction and 21 vectorized full-split repair runs; repair time is amortized per example.
+Calibration-size sensitivity.
+On ImageNet-1K, CORD’s mean paired reductions in ECE, NLL, and Brier are largest with limited calibration data yet persist across calibration-set fractions of 10%–100% (Figure 4; Appendix provides corresponding CIFAR-10/100 curves). At each fraction, we refit each calibrator and construct CORD on the same nested subset, holding the evaluation split fixed. Mean direct-output TPCR declines with calibration-set size but remains nonzero at 100%, whereas CORD maintains zero TPCR throughout; ECE, NLL, and Brier decrease for both reports. Together, the corruption and calibration-size experiments extend the TPCR-dependent pattern in Figure 2; paired gains widen as direct-output TPCR rises with corruption severity and narrow as it falls with additional calibration data.
+Runtime and memory. CORD makes post-fit prediction preservation a lightweight addition to a fitted calibration pipeline without altering calibrator fitting or requiring an auxiliary model or further classifier or calibrator evaluation. Construction occurs once per fitted Base; amortized repair remains inexpensive even at ImageNet-1K scale (Table 5); at deployment, CORD’s only data-dependent persistent state is the shared scalar  $\eta^{\star}$  (8 bytes).
+Comparison with Prediction-Preserving Methods
+The calibration benefit of fitting without a prediction-preservation constraint persists when prediction preservation is imposed only afterward, even in the low-TPCR setting of CIFAR-10 (Table 4). Its Base direct outputs exhibit the lowest TPCR among the evaluated datasets and hence the smallest observed departure from prediction preservation, yielding the most conservative decision-level comparison with the fit-time baselines. To test whether this finding depends on the fixed-width binning of standard ECE, we additionally report equal-mass  $\mathrm{ECE}_{\mathrm{EM}}$  (Roelofs et al. 2022) and binning-free, kernel-smoothed smECE (Blasiok and Nakkiran 2023). Despite revising fewer than  $1\%$  of the original top-1 predictions in every case, the Base† direct outputs often attain lower values than the fit-time baselines. Applied to those same outputs without altering the fitted calibrators, CORD lowers nearly every paired value while restoring zero TPCR; within this comparison, the repaired outputs remain broadly competitive with the fit-time baselines across all three calibration measures. The Appendix provides the NLL and Brier results and complete comparisons across all Base calibrators.
+Conclusion
+CORD relocates exact top-1 prediction preservation from calibrator fitting to post-fit output repair, opening post-fit preservation as a distinct calibration design space. Preservation remains a deployment choice: the unchanged direct output can be used when prediction changes are acceptable, whereas the repaired output applies when the original top-1 must be retained. Yet whether a change improves or degrades correctness is knowable only retrospectively from the label. As the TPCR analysis and its correctness-based decomposition show, calibrator-induced changes include improvements, degradations, and switches between incorrect classes, while accuracy records only their net balance. This calls into question whether prediction revision should be accepted merely as the price of greater expressiveness. The broader design problem is instead whether preservation is required, when it should be imposed, and how a probability report should be selected once exact preservation defines a feasible family. CORD establishes one lightweight post-fit route through this space without an auxiliary supervised map or a user- or validation-tuned hyperparameter. Richer post-fit objectives, alternative selection principles, and extensions beyond top-1 preservation remain open directions.
+References
+Atarashi et al. (2025)
+K. Atarashi, S. Oyama, H. Arai, and H. Kashima
+Box-constrained softmax function and its application for post-hoc calibration.
+arXiv preprint arXiv:2506.10572.
+Cited by: Related Work.
+Berta et al. (2025)
+E. Berta, D. Holzmüller, M. I. Jordan, and F. Bach
+Structured matrix scaling for multi-class calibration.
+arXiv preprint arXiv:2511.03685.
+Cited by: Related Work,
+Experimental Setup.
+Blasiok and Nakkiran (2023)
+J. Blasiok and P. Nakkiran
+Smooth ece: principled reliability diagrams via kernel smoothing.
+In The Twelfth International Conference on Learning Representations,
+Cited by: Comparison with Prediction-Preserving Methods.
+Chakraborty et al. (2026)
+O. Chakraborty, L. Fillioux, I. B. Ayed, and J. Dolz
+Quantile adaptive temperature scaling for confidence calibration.
+arXiv preprint arXiv:2606.21749.
+Cited by: Related Work.
+Chidambaram and Ge (2025)
+M. Chidambaram and R. Ge
+Reassessing how to compare and improve the calibration of machine learning models.
+In International Conference on Learning Representations,
+Vol. 2025, pp. 61542–61570.
+Cited by: Experimental Setup.
+Deng et al. (2009)
+J. Deng, W. Dong, R. Socher, L. Li, K. Li, and L. Fei-Fei
+Imagenet: a large-scale hierarchical image database.
+In 2009 IEEE conference on computer vision and pattern recognition,
+pp. 248–255.
+Cited by: Experimental Setup.
+Ding et al. (2021)
+X. Ding, X. Zhang, N. Ma, J. Han, G. Ding, and J. Sun
+Repvgg: making vgg-style convnets great again.
+In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition,
+pp. 13733–13742.
+Cited by: Experimental Setup.
+Dosovitskiy et al. (2020)
+A. Dosovitskiy, L. Beyer, A. Kolesnikov, D. Weissenborn, X. Zhai, T. Unterthiner, M. Dehghani, M. Minderer, G. Heigold, S. Gelly, et al.
+An image is worth 16x16 words: transformers for image recognition at scale.
+arXiv preprint arXiv:2010.11929.
+Cited by: Experimental Setup.
+Esaki et al. (2024)
+Y. Esaki, A. Nakamura, K. Kawano, R. Tokuhisa, and T. Kutsuna
+Accuracy-preserving calibration via statistical modeling on probability simplex.
+In International Conference on Artificial Intelligence and Statistics,
+pp. 1666–1674.
+Cited by: Related Work.
+Glenn et al. (1950)
+W. B. Glenn et al.
+Verification of forecasts expressed in terms of probability.
+Monthly weather review 78 (1), pp. 1–3.
+Cited by: Experimental Setup.
+Guo et al. (2017)
+C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger
+On calibration of modern neural networks.
+In International conference on machine learning,
+pp. 1321–1330.
+Cited by: Introduction,
+Introduction,
+Related Work,
+Related Work,
+Experimental Setup,
+Experimental Setup.
+Gupta and Ramdas (2022)
+C. Gupta and A. Ramdas
+Top-label calibration and multiclass-to-binary reductions.
+In International Conference on Learning Representations,
+Cited by: Related Work.
+He et al. (2016)
+K. He, X. Zhang, S. Ren, and J. Sun
+Deep residual learning for image recognition.
+In Proceedings of the IEEE conference on computer vision and pattern recognition,
+pp. 770–778.
+Cited by: Experimental Setup.
+Hendrycks and Dietterich (2019)
+D. Hendrycks and T. Dietterich
+Benchmarking neural network robustness to common corruptions and perturbations.
+arXiv preprint arXiv:1903.12261.
+Cited by: Robustness and Practicality.
+Huang et al. (2017)
+G. Huang, Z. Liu, L. Van Der Maaten, and K. Q. Weinberger
+Densely connected convolutional networks.
+In Proceedings of the IEEE conference on computer vision and pattern recognition,
+pp. 4700–4708.
+Cited by: Experimental Setup.
+Joy et al. (2023)
+T. Joy, F. Pinto, S. Lim, P. H. Torr, and P. K. Dokania
+Sample-dependent adaptive temperature scaling for improved calibration.
+In Proceedings of the AAAI Conference on Artificial Intelligence,
+Vol. 37, pp. 14919–14926.
+Cited by: Related Work,
+Experimental Setup.
+Kirscher et al. (2026)
+T. Kirscher, K. Kahl, B. Kovacs, M. R. Rokuss, K. Maier-Hein, X. Coubez, P. Meyer, and S. Faisan
+Rethinking post-hoc calibration in semantic segmentation.
+arXiv preprint arXiv:2607.01902.
+Cited by: Related Work.
+Krizhevsky et al. (2009)
+A. Krizhevsky G. Hinton et al.
+Learning multiple layers of features from tiny images.
+Cited by: Experimental Setup.
+Kull et al. (2019)
+M. Kull, M. Perello Nieto, M. Kängsepp, T. Silva Filho, H. Song, and P. Flach
+Beyond temperature scaling: obtaining well-calibrated multi-class probabilities with dirichlet calibration.
+Advances in neural information processing systems 32.
+Cited by: Introduction,
+Related Work,
+Experimental Setup.
+Le Coz et al. (2024)
+A. Le Coz, S. Herbin, and F. Adjed
+Confidence calibration of classifiers with many classes.
+Advances in Neural Information Processing Systems 37, pp. 77686–77725.
+Cited by: Related Work,
+Experimental Setup.
+Liu et al. (2021)
+Z. Liu, Y. Lin, Y. Cao, H. Hu, Y. Wei, Z. Zhang, S. Lin, and B. Guo
+Swin transformer: hierarchical vision transformer using shifted windows.
+In Proceedings of the IEEE/CVF international conference on computer vision,
+pp. 10012–10022.
+Cited by: Experimental Setup.
+Liu et al. (2022)
+Z. Liu, H. Mao, C. Wu, C. Feichtenhofer, T. Darrell, and S. Xie
+A convnet for the 2020s.
+In Proceedings of the IEEE/CVF conference on computer vision and pattern recognition,
+pp. 11976–11986.
+Cited by: Experimental Setup.
+Ma et al. (2021)
+C. Ma, Z. Huang, J. Xian, M. Gao, and J. Xu
+Improving uncertainty calibration of deep neural networks via truth discovery and geometric optimization.
+In Uncertainty in Artificial Intelligence,
+pp. 75–85.
+Cited by: Related Work.
+Ma et al. (2018)
+N. Ma, X. Zhang, H. Zheng, and J. Sun
+Shufflenet v2: practical guidelines for efficient cnn architecture design.
+In Proceedings of the European conference on computer vision (ECCV),
+pp. 116–131.
+Cited by: Experimental Setup.
+Ma and Blaschko (2021)
+X. Ma and M. B. Blaschko
+Meta-cal: well-controlled post-hoc calibration by ranking.
+In International Conference on Machine Learning,
+pp. 7235–7245.
+Cited by: Related Work.
+Panchenko et al. (2022)
+M. Panchenko, A. Benmerzoug, and M. de Benito Delgado
+Class-wise and reduced calibration methods.
+In 2022 21st IEEE International Conference on Machine Learning and Applications (ICMLA),
+pp. 1093–1100.
+Cited by: Related Work.
+Rahimi et al. (2020)
+A. Rahimi, A. Shaban, C. Cheng, R. Hartley, and B. Boots
+Intra order-preserving functions for calibration of multi-class neural networks.
+Advances in neural information processing systems 33, pp. 13456–13467.
+Cited by: Introduction,
+Related Work.
+Roelofs et al. (2022)
+R. Roelofs, N. Cain, J. Shlens, and M. C. Mozer
+Mitigating bias in calibration error estimation.
+In International Conference on Artificial Intelligence and Statistics,
+pp. 4036–4054.
+Cited by: Comparison with Prediction-Preserving Methods.
+Sandler et al. (2018)
+M. Sandler, A. Howard, M. Zhu, A. Zhmoginov, and L. Chen
+Mobilenetv2: inverted residuals and linear bottlenecks.
+In Proceedings of the IEEE conference on computer vision and pattern recognition,
+pp. 4510–4520.
+Cited by: Experimental Setup.
+Simonyan and Zisserman (2015)
+K. Simonyan and A. Zisserman
+Very deep convolutional networks for large-scale image recognition.
+In 3rd international conference on learning representations (ICLR 2015),
+Cited by: Experimental Setup.
+Tomani et al. (2022)
+C. Tomani, D. Cremers, and F. Buettner
+Parameterized temperature scaling for boosting the expressive power in post-hoc uncertainty calibration.
+In European conference on computer vision,
+pp. 555–569.
+Cited by: Introduction,
+Related Work.
+Zagoruyko and Komodakis (2016)
+S. Zagoruyko and N. Komodakis
+Wide residual networks.
+arXiv preprint arXiv:1605.07146.
+Cited by: Experimental Setup.
+Zhang et al. (2020)
+J. Zhang, B. Kailkhura, and T. Han
+Mix-n-match: ensemble and compositional methods for uncertainty calibration in deep learning.
+arXiv preprint arXiv:2003.07329.
+Cited by: Introduction,
+Introduction,
+Related Work,
+Related Work,
+Experimental Setup.
+Zhang et al. (2025)
+Y. Zhang, G. Batista, and S. S. Kanhere
+Instance-wise monotonic calibration by constrained transformation.
+arXiv preprint arXiv:2507.06516.
+Cited by: Related Work,
+Experimental Setup.
+Let Confidence Change, Not the Prediction:
+Prediction-Preserving Repair for Post-hoc Calibration
+— Appendix —
+Appendix A Derivations and Numerical Details for CORD
+This appendix supplies the derivations and fixed numerical conventions deferred from Section 3 (CORD: Post-Fit Prediction Preservation) of the main paper.
+Boundary Outputs and Fixed Numerical Conventions
+Tie rule and numerical constants.
+Every exact tie is resolved by selecting the smallest maximizing class index, and the same rule is used for the original, direct, and repaired outputs. We use  $\epsilon_{\mathrm{num}}=10^{-12}$  and  $\delta_{\mathrm{stab}}=10^{-10}$  throughout.
+Order-preserving stabilization.
+For a vector  $u$  on the boundary of  $\Delta^{K-1}$ , CORD forms the internal copy
+$\mathcal{S}_{\delta_{\mathrm{stab}}}(u)=(1-\delta_{\mathrm{stab}})u+\frac{\delta_{\mathrm{stab}}}{K}\mathbf{1}.$
+(11)
+A vector already in  $\operatorname{ri}\Delta^{K-1}$  is left unchanged, and  $p^{0}$  and  $q$  are stabilized independently when needed. Since
+$[\mathcal{S}_{\delta_{\mathrm{stab}}}(u)]_{j}-[\mathcal{S}_{\delta_{\mathrm{stab}}}(u)]_{k}=(1-\delta_{\mathrm{stab}})(u_{j}-u_{k})$ ,
+stabilization preserves every pairwise order relation and the complete maximizer set, while producing a normalized vector with all coordinates in  $(0,1)$ .
+Consequently, the fixed tie rule selects the same original prediction from the supplied and stabilized copies of  $p^{0}$ .
+Stabilization is internal to CORD; the supplied outputs remain unchanged. When needed,  $p^{0}$  and  $q$  in Section 3 of the main paper denote the stabilized internal copies. Preservation of the calibrated conditional distribution over the remaining classes in Proposition 1 of the main paper is therefore exact with respect to the internal copy of  $q$ . This copy equals the supplied direct output when the latter already lies in  $\operatorname{ri}\Delta^{K-1}$ ; otherwise,
+$\|\mathcal{S}_{\delta_{\mathrm{stab}}}(q)-q\|_{1}=\delta_{\mathrm{stab}}\|K^{-1}\mathbf{1}-q\|_{1}\leq 2\delta_{\mathrm{stab}}$ .
+For numerical evaluation, CORD computes the denominator  $1-q_{a}$  in the normalization over classes  $j\neq a$  as the algebraically equivalent sum  $\sum_{j\neq a}q_{j}$ .
+KL Characterization of the Repair Family
+This subsection derives Equation (3) of the main paper. Fix an input and omit its index. Let  $a$  be the originally predicted class,  $b=q_{a}$ , and  $\alpha_{a}=0$ , with  $\alpha_{j}=q_{j}/(1-b)$  for  $j\neq a$ . For a fixed  $s\in(0,1)$ , consider any  $u\in\Delta^{K-1}$  satisfying  $u_{a}=s$ , and define its conditional distribution over the remaining classes by  $\alpha_{a}^{u}=0$  and  $\alpha_{j}^{u}=u_{j}/(1-s)$  for  $j\neq a$ . All KL divergences below use the usual extended-value convention, and  $D_{\mathrm{KL}}(\alpha\|\alpha^{u})$  is taken over  $j\neq a$ . Substituting  $q_{j}=(1-b)\alpha_{j}$  and  $u_{j}=(1-s)\alpha_{j}^{u}$  gives
+$\displaystyle D_{\mathrm{KL}}(q\|u)$
+$\displaystyle=b\log\frac{b}{s}+\sum_{j\neq a}(1-b)\alpha_{j}\log\frac{(1-b)\alpha_{j}}{(1-s)\alpha_{j}^{u}}$
+$\displaystyle=d_{\mathrm{B}}(b\|s)+(1-b)D_{\mathrm{KL}}(\alpha\|\alpha^{u}).$
+(12)
+For fixed  $s$ , the first term is constant, while the second is nonnegative and vanishes only when  $\alpha^{u}=\alpha$ . The reconstruction  $u=se_{a}+(1-s)\alpha$  in Equation (2) of the main paper is therefore the unique minimizer of  $D_{\mathrm{KL}}(q\|\cdot)$  on the simplex slice  $\{u\in\Delta^{K-1}:u_{a}=s\}$ . Once the mass assigned to the original prediction is fixed, the calibrated conditional distribution over the remaining classes is thus inherited rather than re-estimated.
+Shared-Scalar Characterization
+This subsection establishes the characterization in Equation (8) of the main paper. Write  $I_{i}=[s_{i}^{-},s_{i}^{+}]$  and  $f_{i}(s)=d_{\mathrm{B}}(g_{i}\|s)$ . Because  $g_{i},s_{i}^{-},s_{i}^{+}\in(0,1)$ ,
+$f_{i}^{\prime}(s)=\frac{s-g_{i}}{s(1-s)},\qquad f_{i}^{\prime\prime}(s)=\frac{g_{i}}{s^{2}}+\frac{1-g_{i}}{(1-s)^{2}}>0.$
+(13)
+The objective in Equation (7) of the main paper is therefore strictly convex. Moreover,
+$s_{i}^{+}-s_{i}^{-}=(1+\rho_{i})^{-1}-2\epsilon_{\mathrm{num}}\geq 1/2-2\epsilon_{\mathrm{num}}>0$ ,
+and the attainable means are exactly
+$[\bar{s}^{-},\bar{s}^{+}]$ , where
+$\bar{s}^{-}=n^{-1}\sum_{i}s_{i}^{-}$  and
+$\bar{s}^{+}=n^{-1}\sum_{i}s_{i}^{+}$ .
+Because Equation (6) of the main paper places  $\mu$  in this interval, the feasible set is nonempty and compact. The coordinated repair consequently has a unique minimizer.
+Lagrangian and KKT reduction.
+Rewrite the aggregate equality in Equation (7) of the main paper as
+$\sum_{i=1}^{n}s_{i}=n\mu$ . Introduce  $\eta\in\mathbb{R}$  for this
+equality and  $\nu_{i}^{-},\nu_{i}^{+}\geq 0$  for the lower and upper interval
+bounds, respectively. Using the sign convention in
+Equation (8) of the main paper, the Lagrangian is
+$\displaystyle\mathcal{L}(s,\eta,\nu^{-},\nu^{+})={}$
+$\displaystyle\sum_{i=1}^{n}f_{i}(s_{i})-\eta\left(\sum_{i=1}^{n}s_{i}-n\mu\right)$
+(14)
+$\displaystyle+\sum_{i=1}^{n}\nu_{i}^{-}(s_{i}^{-}-s_{i})+\sum_{i=1}^{n}\nu_{i}^{+}(s_{i}-s_{i}^{+}).$
+Because the feasible set is a nonempty polyhedron and the objective
+is convex and differentiable on a neighborhood of that set, the KKT
+conditions below are necessary and sufficient for every
+$\mu\in[\bar{s}^{-},\bar{s}^{+}]$ . In addition to primal and dual
+feasibility, they require
+$\begin{aligned} f_{i}^{\prime}(s_{i})-\eta-\nu_{i}^{-}+\nu_{i}^{+}&=0,\\
+\nu_{i}^{-}(s_{i}-s_{i}^{-})&=0,\qquad\nu_{i}^{+}(s_{i}^{+}-s_{i})=0,\end{aligned}\qquad i=1,\ldots,n.$
+(15)
+Here  $\eta$  is the only multiplier shared across repairs; the bound
+multipliers are local to individual  $s_{i}$  and are eliminated
+by the interval-constrained minimization in Equation (8) of the main
+paper. Let  $h_{g}:(0,1)\to\mathbb{R}$  be given by
+$h_{g}(s)=(s-g)/\{s(1-s)\}$  and write  $H(g,\eta)=h_{g}^{-1}(\eta)$ .
+Equation (13)
+makes  $h_{g}$  continuous and strictly increasing from  $-\infty$  to
+$+\infty$ . Stationarity and complementary slackness give
+$\eta\leq h_{g}(s^{-})$  at the lower endpoint,  $h_{g}(s)=\eta$  in the
+interval interior, and  $\eta\geq h_{g}(s^{+})$  at the upper endpoint.
+Consequently, the unique interval-constrained response is
+$\psi(\eta;g,[s^{-},s^{+}])=\begin{cases}s^{-},&\eta\leq h_{g}(s^{-}),\\
+H(g,\eta),&h_{g}(s^{-})<\eta<h_{g}(s^{+}),\\
+s^{+},&\eta\geq h_{g}(s^{+}).\end{cases}$
+(16)
+Thus  $\psi$  is continuous and nondecreasing in  $\eta$ . Define
+$\bar{\psi}(\eta)=\frac{1}{n}\sum_{i=1}^{n}\psi(\eta;g_{i},I_{i}),\qquad E_{\mu}=\{\eta\in\mathbb{R}:\bar{\psi}(\eta)=\mu\}.$
+(17)
+The mean response is continuous and nondecreasing, equals  $\bar{s}^{-}$  and  $\bar{s}^{+}$  beyond finite lower and upper thresholds, respectively, and hence attains every value in  $[\bar{s}^{-},\bar{s}^{+}]$ . It follows that  $E_{\mu}$  is a nonempty closed interval. It is bounded when  $\mu\in(\bar{s}^{-},\bar{s}^{+})$ , equals
+$(-\infty,\min_{i}h_{g_{i}}(s_{i}^{-})]$  when  $\mu=\bar{s}^{-}$ , and equals
+$[\max_{i}h_{g_{i}}(s_{i}^{+}),\infty)$  when  $\mu=\bar{s}^{+}$ . For every
+$\eta\in E_{\mu}$ , the vector with coordinates
+$s_{i}=\psi(\eta;g_{i},I_{i})$  satisfies the KKT conditions by taking
+$\nu_{i}^{-}=h_{g_{i}}(s_{i}^{-})-\eta$  at a lower endpoint,
+$\nu_{i}^{+}=\eta-h_{g_{i}}(s_{i}^{+})$  at an upper endpoint, and the inactive
+bound multipliers equal to zero. By uniqueness, this vector is the
+calibration-split repair. CORD makes the corresponding rule unique
+for new inputs by selecting
+$\eta^{\star}=\Pi_{E_{\mu}}(0),$
+(18)
+which exists and is unique because  $E_{\mu}$  is a nonempty closed interval.
+Closed-Form Response and Numerical Solver
+Cancellation-safe response.
+The interior stationarity equation  $h_{g}(s)=\eta$  is quadratic.
+A cancellation-safe form is obtained by defining
+$\displaystyle R(g,\eta)$
+$\displaystyle=\sqrt{(\eta+2g-1)^{2}+4g(1-g)}$
+(19)
+$\displaystyle=\operatorname{hypot}\!\left(\eta+2g-1,\,2\sqrt{g(1-g)}\right).$
+The corresponding root in  $(0,1)$  is
+$H(g,\eta)=\begin{cases}\displaystyle\frac{2g}{1-\eta+R(g,\eta)},&\eta\leq 1,\\[8.53581pt]
+\displaystyle\frac{\eta-1+R(g,\eta)}{2\eta},&\eta>1.\end{cases}$
+(20)
+At  $\eta=0$ ,  $H(g,0)=g$ , and projecting  $H(g,\eta)$  onto
+$[s^{-},s^{+}]$  gives the constrained response in
+Equation (16).
+Finite bracket.
+Let
+$\displaystyle\eta_{\mathrm{L}}$
+$\displaystyle=\min_{i}h_{g_{i}}(s_{i}^{-}),$
+$\displaystyle\eta_{\mathrm{U}}$
+$\displaystyle=\max_{i}h_{g_{i}}(s_{i}^{+}),$
+(21)
+$\displaystyle L$
+$\displaystyle=\min\{0,\eta_{\mathrm{L}}\},$
+$\displaystyle U$
+$\displaystyle=\max\{0,\eta_{\mathrm{U}}\}.$
+All responses equal their lower endpoints at  $L$  and their upper endpoints at  $U$ , so
+$\bar{\psi}(L)=\bar{s}^{-}\leq\mu\leq\bar{s}^{+}=\bar{\psi}(U)$ .
+The interval  $[L,U]$  is therefore a finite bracket containing both zero and the nearest-zero multiplier  $\eta^{\star}$ .
+Plateau-aware bisection.
+When  $E_{\mu}$  is non-singleton, an ordinary root finder can return an arbitrary point on the corresponding plateau. The nearest-zero convention is equivalently
+$\eta^{\star}=\begin{cases}0,&\bar{\psi}(0)=\mu,\\[2.0pt]
+\inf\{\eta\in[0,U]:\bar{\psi}(\eta)\geq\mu\},&\bar{\psi}(0)<\mu,\\[2.0pt]
+\sup\{\eta\in[L,0]:\bar{\psi}(\eta)\leq\mu\},&\bar{\psi}(0)>\mu.\end{cases}$
+(22)
+These generalized inverses equal the projection in Equation (18). CORD obtains the applicable value by bisection on the corresponding one-sided bracket, using the upper endpoint in the second case and the lower endpoint in the third as the target-side endpoint; equality at a midpoint updates this endpoint. In binary64 arithmetic, iteration continues until the bracket admits no distinct representable midpoint, and the target-side endpoint is returned.
+Proof of the Structural Guarantees
+Proof of Proposition 1 of the main paper.
+Existence and uniqueness of the calibration-split repair and the nearest-zero scalar follow from the preceding shared-scalar characterization. Fix an arbitrary input and suppress its dependence on  $x$ . Because  $s\in I\subset(0,1)$  and  $\alpha$  is a distribution over classes  $j\neq a$ , Equation (2) of the main paper gives  $\widetilde{p}\in\Delta^{K-1}$ .
+For every  $j\neq a$ ,  $\widetilde{p}_{j}=(1-s)\alpha_{j}\leq(1-s)\rho$ , whereas
+$s-(1-s)\rho=(1+\rho)\left(s-\frac{\rho}{1+\rho}\right)\geq(1+\rho)\epsilon_{\mathrm{num}}>0.$
+(23)
+Thus  $a$  is uniquely top-ranked, establishing prediction preservation independently of the tie rule. Moreover, for every  $j\neq a$ ,
+$\frac{\widetilde{p}_{j}}{1-\widetilde{p}_{a}}=\frac{(1-s)\alpha_{j}}{1-s}=\alpha_{j}=\frac{q_{j}}{1-q_{a}},$
+(24)
+which proves preservation of the calibrated conditional distribution over the remaining classes. Finally,  $n^{-1}\sum_{i}s_{i}^{\star}=\mu$  is the equality constraint in Equation (7) of the main paper.
+∎
+Identity characterization.
+On the calibration split, CORD returns  $q_{i}$  for every  $i$  if and only if  $b_{i}\in I_{i}$  for every  $i$ . Under this condition,  $q_{i}$  already has  $a_{i}$  as its unique top-ranked class, so  $g_{i}=b_{i}$ ; the vector  $(b_{1},\ldots,b_{n})$  is feasible, Equation (6) of the main paper gives  $\mu=n^{-1}\sum_{i}b_{i}$ , and  $\psi(0;b_{i},I_{i})=b_{i}$ . Hence  $0\in E_{\mu}$ , the nearest-zero rule selects  $\eta^{\star}=0$ , and Equation (2) of the main paper recovers  $q_{i}$ . Conversely,  $\widetilde{p}_{i}=q_{i}$  requires  $s_{i}=b_{i}\in I_{i}$ . With the resulting scalar  $\eta^{\star}=0$  fixed, CORD returns  $q$  for a new input if and only if  $b=q_{a}\in I$ . When boundary stabilization is used, identity is exact with respect to the stabilized internal copy of  $q$ , whose distance from the supplied output is bounded above by  $2\delta_{\mathrm{stab}}$ .
+Appendix B Sensitivity to Local-Reference Weighting
+In the changed-prediction branch, the local reference in Equation (5) of the main paper arises from assigning equal weight to the Bernoulli–KL departures from  $b_{i}$  and  $p^{0}_{i,a_{i}}$  to a candidate  $s$ . To examine variations of this weighting without changing any other component of CORD, consider the family indexed by  $\lambda\in[0,1]$ :
+$g_{i}^{(\lambda)}=\begin{cases}b_{i},&\arg\max_{j}q_{ij}=a_{i},\\[2.0pt]
+\lambda b_{i}+(1-\lambda)p^{0}_{i,a_{i}},&\arg\max_{j}q_{ij}\neq a_{i}.\end{cases}$
+(25)
+Here  $\lambda$  weights the probability mass  $b_{i}$  that the direct output assigns to the original prediction; CORD uses the equal-weight setting  $\lambda=1/2$ . When  $\arg\max_{j}q_{ij}\neq a_{i}$ ,
+$\displaystyle\lambda d_{\mathrm{B}}(b_{i}\|s)+(1-\lambda)d_{\mathrm{B}}(p^{0}_{i,a_{i}}\|s)$
+$\displaystyle\quad=d_{\mathrm{B}}(g_{i}^{(\lambda)}\|s)+\lambda d_{\mathrm{B}}(b_{i}\|g_{i}^{(\lambda)})$
+$\displaystyle\qquad+(1-\lambda)d_{\mathrm{B}}(p^{0}_{i,a_{i}}\|g_{i}^{(\lambda)}).$
+(26)
+The final two terms do not depend on  $s$ , so  $g_{i}^{(\lambda)}$  is the unique unconstrained minimizer of this weighted local objective. Within this fixed-weight family,  $\lambda=1/2$  is the only fixed setting for which exchanging  $b_{i}$  and  $p^{0}_{i,a_{i}}$  leaves the local-reference rule unchanged for all admissible pairs, yielding the arithmetic mean in Equation (5) of the main paper.
+The sensitivity study changes only the local references through  $\lambda$ ; the feasible intervals and inherited feasible mean  $\mu$  remain fixed. For each  $\lambda$ , the same coordinated-repair program and shared-scalar solver apply, and the structural guarantees in Proposition 1 of the main paper remain unchanged. We evaluate seven fixed values over the 114 dataset–classifier–calibrator conditions underlying Figure 2 of the main paper, using five calibration/evaluation splits per condition. Each entry in Table 6 is the unweighted mean of the 114 condition-level paired reductions after first averaging over the five splits within each condition.
+$\lambda$
+$\Delta_{\mathrm{R}}$ ECE (pp)
+$\Delta_{\mathrm{R}}$ NLL
+$\Delta_{\mathrm{R}}$ Brier
+( $\times 10^{-3}$ )
+0.0
+1.888
+0.2212
+14.731
+0.1
+1.936
+0.2220
+14.761
+0.3
+2.147
+0.2224
+14.748
+0.5
+2.140
+0.2225
+14.939
+0.7
+2.108
+0.2225
+14.959
+0.9
+2.061
+0.2222
+14.892
+1.0
+2.054
+0.2222
+14.878
+Table 6: Sensitivity to local-reference weighting. The weight  $\lambda$  multiplies  $b_{i}$  in the changed-prediction branch of Equation (25);  $\lambda=0.5$  is the equal-weight setting used by CORD. Following Table 1 of the main paper, paired reductions are defined as  $\Delta_{\mathrm{R}}M=M(\mathrm{Base})-M(\mathrm{Base}+\mathrm{CORD})$ ; positive values indicate improvement.
+All seven fixed weights yield positive mean reductions in ECE, NLL, and Brier. Across  $\lambda\in[0.3,0.9]$ , the largest point estimate occurs at different weights across the three metrics; CORD fixes  $\lambda=1/2$  by the symmetry criterion above.
+Appendix C Python Implementation
+The Python listing below compactly implements Algorithm 1 of the main paper; the preceding sections specify the fixed numerical conventions.
+⬇
+1
+import numpy as np
+2
+3
+4
+EPS_NUM = 1e-12
+5
+DELTA_STAB = 1e-10
+6
+7
+8
+class CORD:
+9
+def fit(self, original: np.ndarray, calibrated: np.ndarray) -> "CORD":
+10
+p0, q = _stabilize(original), _stabilize(calibrated)
+11
+_, b, _, g, lower, upper = _quantities(p0, q)
+12
+target = float(np.clip(b.mean(), lower.mean(), upper.mean()))
+13
+self.eta_ = _solve_eta(g, lower, upper, target)
+14
+return self
+15
+16
+def transform(self, original: np.ndarray, calibrated: np.ndarray) -> np.ndarray:
+17
+p0, q = _stabilize(original), _stabilize(calibrated)
+18
+a, _, tail, g, lower, upper = _quantities(p0, q)
+19
+head = _response(self.eta_, g, lower, upper)
+20
+repaired = (1.0 - head[:, None]) * tail
+21
+repaired[np.arange(a.size), a] = head
+22
+return repaired
+23
+24
+25
+def _stabilize(p: np.ndarray) -> np.ndarray:
+26
+p = np.asarray(p, dtype=np.float64)
+27
+boundary = np.any(p == 0.0, axis=1)
+28
+29
+if not np.any(boundary):
+30
+return p
+31
+32
+stabilized = p.copy()
+33
+stabilized[boundary] = (
+34
+(1.0 - DELTA_STAB) * stabilized[boundary]
+35
++ DELTA_STAB / p.shape[1]
+36
+)
+37
+return stabilized
+38
+39
+40
+def _quantities(p0: np.ndarray, q: np.ndarray):
+41
+rows = np.arange(p0.shape[0])
+42
+a = p0.argmax(axis=1)
+43
+b = q[rows, a]
+44
+tail = q.copy()
+45
+tail[rows, a] = 0.0
+46
+tail /= tail.sum(axis=1, keepdims=True)
+47
+rho = tail.max(axis=1)
+48
+lower = rho / (1.0 + rho) + EPS_NUM
+49
+upper = np.full_like(lower, 1.0 - EPS_NUM)
+50
+g = np.where(q.argmax(axis=1) == a, b, 0.5 * (b + p0[rows, a]))
+51
+return a, b, tail, g, lower, upper
+52
+53
+54
+def _interior(eta: float, g: np.ndarray) -> np.ndarray:
+55
+radius = np.hypot(
+56
+eta + 2.0 * g - 1.0,
+57
+2.0 * np.sqrt(g * (1.0 - g)),
+58
+)
+59
+60
+if eta > 1.0:
+61
+return (eta - 1.0 + radius) / (2.0 * eta)
+62
+63
+return 2.0 * g / (1.0 - eta + radius)
+64
+65
+66
+def _response(
+67
+eta: float,
+68
+g: np.ndarray,
+69
+lower: np.ndarray,
+70
+upper: np.ndarray,
+71
+) -> np.ndarray:
+72
+return np.clip(_interior(eta, g), lower, upper)
+73
+74
+75
+def _stationarity(s: np.ndarray, g: np.ndarray) -> np.ndarray:
+76
+return (s - g) / (s * (1.0 - s))
+77
+78
+79
+def _solve_eta(
+80
+g: np.ndarray,
+81
+lower: np.ndarray,
+82
+upper: np.ndarray,
+83
+target: float,
+84
+) -> float:
+85
+mean_at_zero = float(_response(0.0, g, lower, upper).mean())
+86
+if mean_at_zero == target:
+87
+return 0.0
+88
+89
+if mean_at_zero < target:
+90
+left, right = 0.0, float(_stationarity(upper, g).max())
+91
+while True:
+92
+midpoint = left + 0.5 * (right - left)
+93
+if midpoint == left or midpoint == right:
+94
+return right
+95
+if _response(midpoint, g, lower, upper).mean() < target:
+96
+left = midpoint
+97
+else:
+98
+right = midpoint
+99
+100
+left, right = float(_stationarity(lower, g).min()), 0.0
+101
+while True:
+102
+midpoint = left + 0.5 * (right - left)
+103
+if midpoint == left or midpoint == right:
+104
+return left
+105
+if _response(midpoint, g, lower, upper).mean() <= target:
+106
+left = midpoint
+107
+else:
+108
+right = midpoint
+Appendix D Complete Classifier–Calibrator Results
+The tables below report the classifier–calibrator-level results underlying the dataset-wise averages in Figure 2 of the main paper, with the corresponding reliability diagrams providing a complementary view of confidence calibration. Across all pairs, CORD exactly recovers the original top-1 predictions and hence the original accuracy, while the paired ECE, NLL, and Brier entries show how the effects of repair vary with the revisions induced by each Base direct output.
+CIFAR-10
+Classifier
+Metric
+Uncal.
+VS
+SVS
+MS
+SMS
+Dir-ODIR
+IROvA
+IROvA-TS
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+VGG-16-BN
+Acc. (%)
+94.09
+-0.04
+0.00
+0.00
+0.00
+-0.12
+0.00
+-0.02
+0.00
+-0.08
+0.00
+-0.08
+0.00
+-0.10
+0.00
+TPCR (%)
+0.00
+0.35
+0.00
+0.23
+0.00
+0.86
+0.00
+0.29
+0.00
+0.59
+0.00
+0.42
+0.00
+0.54
+0.00
+ECE (%)
+4.79
+1.46
+0.04  $\blacktriangledown$
+1.56
+-0.05  $\blacktriangle$
+1.52
+0.11  $\blacktriangledown$
+1.54
+-0.01  $\blacktriangle$
+1.80
+0.10  $\blacktriangledown$
+1.70
+0.02  $\blacktriangledown$
+1.59
+0.00
+NLL
+0.3353
+0.2243
+0.0002  $\blacktriangledown$
+0.2253
+0.0000
+0.2275
+0.0019  $\blacktriangledown$
+0.2191
+0.0000
+0.2231
+0.0005  $\blacktriangledown$
+0.2759
+0.0036  $\blacktriangledown$
+0.2688
+0.0028  $\blacktriangledown$
+Brier
+0.1056
+0.0941
+0.0001  $\blacktriangledown$
+0.0944
+0.0000
+0.0956
+0.0010  $\blacktriangledown$
+0.0939
+0.0000
+0.0947
+0.0004  $\blacktriangledown$
+0.0929
+0.0002  $\blacktriangledown$
+0.0924
+0.0002  $\blacktriangledown$
+ResNet-56
+Acc. (%)
+94.38
+-0.10
+0.00
+-0.04
+0.00
+-0.26
+0.00
+-0.11
+0.00
+-0.09
+0.00
+-0.04
+0.00
+-0.06
+0.00
+TPCR (%)
+0.00
+0.48
+0.00
+0.24
+0.00
+1.25
+0.00
+0.58
+0.00
+1.01
+0.00
+0.62
+0.00
+0.76
+0.00
+ECE (%)
+3.75
+1.00
+0.05  $\blacktriangledown$
+0.94
+0.02  $\blacktriangledown$
+1.12
+0.27  $\blacktriangledown$
+1.00
+0.01  $\blacktriangledown$
+1.01
+0.07  $\blacktriangledown$
+1.33
+-0.01  $\blacktriangle$
+1.11
+0.01  $\blacktriangledown$
+NLL
+0.2525
+0.1884
+0.0003  $\blacktriangledown$
+0.1889
+0.0001  $\blacktriangledown$
+0.1884
+0.0017  $\blacktriangledown$
+0.1841
+0.0003  $\blacktriangledown$
+0.1862
+0.0007  $\blacktriangledown$
+0.2302
+0.0033  $\blacktriangledown$
+0.2250
+0.0032  $\blacktriangledown$
+Brier
+0.0939
+0.0866
+0.0002  $\blacktriangledown$
+0.0863
+0.0000
+0.0886
+0.0012  $\blacktriangledown$
+0.0861
+0.0002  $\blacktriangledown$
+0.0872
+0.0005  $\blacktriangledown$
+0.0861
+0.0000
+0.0858
+0.0001  $\blacktriangledown$
+WRN-26-10
+Acc. (%)
+96.03
+0.00
+0.00
++0.02
+0.00
+-0.17
+0.00
+-0.01
+0.00
++0.06
+0.00
++0.04
+0.00
++0.04
+0.00
+TPCR (%)
+0.00
+0.38
+0.00
+0.18
+0.00
+0.94
+0.00
+0.30
+0.00
+0.63
+0.00
+0.92
+0.00
+0.80
+0.00
+ECE (%)
+3.36
+1.14
+0.02  $\blacktriangledown$
+1.17
+0.00
+1.27
+0.20  $\blacktriangledown$
+1.24
+0.04  $\blacktriangledown$
+1.20
+0.05  $\blacktriangledown$
+1.21
+0.13  $\blacktriangledown$
+1.13
+0.11  $\blacktriangledown$
+NLL
+0.2775
+0.1514
+-0.0001  $\blacktriangle$
+0.1539
+-0.0001  $\blacktriangle$
+0.1602
+0.0053  $\blacktriangledown$
+0.1479
+0.0001  $\blacktriangledown$
+0.1492
+0.0007  $\blacktriangledown$
+0.2019
+0.0036  $\blacktriangledown$
+0.1935
+0.0029  $\blacktriangledown$
+Brier
+0.0711
+0.0621
+0.0000
+0.0626
+-0.0001  $\blacktriangle$
+0.0646
+0.0021  $\blacktriangledown$
+0.0621
+0.0001  $\blacktriangledown$
+0.0622
+0.0003  $\blacktriangledown$
+0.0622
+0.0000
+0.0615
+-0.0001  $\blacktriangle$
+DenseNet-121
+Acc. (%)
+94.88
++0.08
+0.00
++0.09
+0.00
+-0.08
+0.00
++0.07
+0.00
++0.02
+0.00
++0.04
+0.00
+-0.01
+0.00
+TPCR (%)
+0.00
+0.48
+0.00
+0.30
+0.00
+0.94
+0.00
+0.41
+0.00
+0.72
+0.00
+0.66
+0.00
+0.82
+0.00
+ECE (%)
+4.66
+1.48
+0.03  $\blacktriangledown$
+1.38
+-0.05  $\blacktriangle$
+1.51
+0.15  $\blacktriangledown$
+1.57
+0.03  $\blacktriangledown$
+1.56
+0.09  $\blacktriangledown$
+1.32
+0.02  $\blacktriangledown$
+1.34
+0.15  $\blacktriangledown$
+NLL
+0.4390
+0.2095
+0.0000
+0.2117
+-0.0001  $\blacktriangle$
+0.2082
+0.0024  $\blacktriangledown$
+0.2021
+0.0001  $\blacktriangledown$
+0.2028
+0.0006  $\blacktriangledown$
+0.2524
+0.0022  $\blacktriangledown$
+0.2446
+0.0024  $\blacktriangledown$
+Brier
+0.0950
+0.0838
+-0.0001  $\blacktriangle$
+0.0844
+-0.0001  $\blacktriangle$
+0.0848
+0.0013  $\blacktriangledown$
+0.0835
+0.0000
+0.0838
+0.0004  $\blacktriangledown$
+0.0825
+0.0000
+0.0820
+0.0002  $\blacktriangledown$
+MobileNetV2-1.4 $\times$
+Acc. (%)
+94.14
+-0.13
+0.00
+-0.06
+0.00
+-0.34
+0.00
+-0.07
+0.00
+-0.21
+0.00
+-0.13
+0.00
+-0.11
+0.00
+TPCR (%)
+0.00
+0.80
+0.00
+0.48
+0.00
+1.52
+0.00
+0.67
+0.00
+1.08
+0.00
+0.93
+0.00
+0.97
+0.00
+ECE (%)
+3.73
+1.22
+0.02  $\blacktriangledown$
+1.31
+0.05  $\blacktriangledown$
+1.50
+0.34  $\blacktriangledown$
+1.20
+-0.02  $\blacktriangle$
+1.42
+0.09  $\blacktriangledown$
+1.45
+-0.03  $\blacktriangle$
+1.34
+0.04  $\blacktriangledown$
+NLL
+0.2509
+0.1972
+0.0006  $\blacktriangledown$
+0.1984
+0.0001  $\blacktriangledown$
+0.1987
+0.0028  $\blacktriangledown$
+0.1939
+0.0004  $\blacktriangledown$
+0.1969
+0.0012  $\blacktriangledown$
+0.2320
+0.0024  $\blacktriangledown$
+0.2284
+0.0020  $\blacktriangledown$
+Brier
+0.0977
+0.0909
+0.0005  $\blacktriangledown$
+0.0906
+0.0001  $\blacktriangledown$
+0.0933
+0.0019  $\blacktriangledown$
+0.0907
+0.0004  $\blacktriangledown$
+0.0920
+0.0010  $\blacktriangledown$
+0.0914
+0.0002  $\blacktriangledown$
+0.0910
+0.0002  $\blacktriangledown$
+ShuffleNetV2-1.0 $\times$
+Acc. (%)
+93.35
+-0.03
+0.00
++0.02
+0.00
+-0.25
+0.00
+-0.03
+0.00
+-0.20
+0.00
+-0.08
+0.00
+-0.08
+0.00
+TPCR (%)
+0.00
+0.65
+0.00
+0.37
+0.00
+1.56
+0.00
+0.78
+0.00
+1.38
+0.00
+1.01
+0.00
+0.92
+0.00
+ECE (%)
+4.03
+1.06
+0.02  $\blacktriangledown$
+1.10
+0.02  $\blacktriangledown$
+1.22
+0.10  $\blacktriangledown$
+1.10
+0.02  $\blacktriangledown$
+1.11
+-0.05  $\blacktriangle$
+1.52
+0.11  $\blacktriangledown$
+1.20
+0.03  $\blacktriangledown$
+NLL
+0.2839
+0.2222
+0.0002  $\blacktriangledown$
+0.2226
+0.0000
+0.2245
+0.0015  $\blacktriangledown$
+0.2194
+0.0001  $\blacktriangledown$
+0.2248
+0.0011  $\blacktriangledown$
+0.2766
+0.0022  $\blacktriangledown$
+0.2738
+0.0018  $\blacktriangledown$
+Brier
+0.1091
+0.1024
+0.0001  $\blacktriangledown$
+0.1023
+0.0000
+0.1048
+0.0011  $\blacktriangledown$
+0.1023
+0.0001  $\blacktriangledown$
+0.1044
+0.0008  $\blacktriangledown$
+0.1033
+0.0003  $\blacktriangledown$
+0.1028
+0.0002  $\blacktriangledown$
+RepVGG-A1
+Acc. (%)
+94.78
+-0.08
+0.00
+-0.04
+0.00
+-0.15
+0.00
+-0.08
+0.00
+-0.18
+0.00
+-0.05
+0.00
+-0.04
+0.00
+TPCR (%)
+0.00
+0.39
+0.00
+0.20
+0.00
+1.20
+0.00
+0.46
+0.00
+1.00
+0.00
+0.62
+0.00
+0.71
+0.00
+ECE (%)
+3.49
+1.18
+0.04  $\blacktriangledown$
+1.15
+0.02  $\blacktriangledown$
+1.32
+0.19  $\blacktriangledown$
+1.13
+0.04  $\blacktriangledown$
+1.25
+0.25  $\blacktriangledown$
+1.49
+0.05  $\blacktriangledown$
+1.28
+0.04  $\blacktriangledown$
+NLL
+0.2319
+0.1807
+0.0004  $\blacktriangledown$
+0.1812
+0.0001  $\blacktriangledown$
+0.1804
+0.0020  $\blacktriangledown$
+0.1768
+0.0003  $\blacktriangledown$
+0.1800
+0.0012  $\blacktriangledown$
+0.2328
+0.0044  $\blacktriangledown$
+0.2269
+0.0038  $\blacktriangledown$
+Brier
+0.0871
+0.0806
+0.0002  $\blacktriangledown$
+0.0806
+0.0001  $\blacktriangledown$
+0.0819
+0.0011  $\blacktriangledown$
+0.0802
+0.0002  $\blacktriangledown$
+0.0813
+0.0008  $\blacktriangledown$
+0.0806
+0.0002  $\blacktriangledown$
+0.0805
+0.0001  $\blacktriangledown$
+Table 7: Complete classifier–calibrator results on CIFAR-10 corresponding to Figure 2 of the main paper. Values are five-split means. Uncal. reports absolute values. Within each Base/+CORD pair, Acc. reports  $\Delta\mathrm{Acc}$  from Uncal. in percentage points, TPCR reports absolute rates in percent, and  $M\in\{\mathrm{ECE},\mathrm{NLL},\mathrm{Brier}\}$  is reported as  $M(\mathrm{Base})/\Delta_{\mathrm{R}}M$ , where  $\Delta_{\mathrm{R}}M:=M(\mathrm{Base})-M(\mathrm{Base}+\mathrm{CORD})$ ; positive values indicate improvement.
+Figure 5: Reliability diagrams on CIFAR-10 corresponding to Table 7. Rows denote classifiers and columns denote Uncal. and Base calibrators; parenthetical values report ECE (%) for Uncal. or Base  $\rightarrow$  Base + CORD. Curves are averaged over five splits; shading shows pointwise 95% CIs.
+CIFAR-100
+Classifier
+Metric
+Uncal.
+VS
+SVS
+MS
+SMS
+Dir-ODIR
+IROvA
+IROvA-TS
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+VGG-16-BN
+Acc. (%)
+71.27
++0.26
+0.00
++0.04
+0.00
+-2.14
+0.00
++0.14
+0.00
++0.20
+0.00
+-0.09
+0.00
+-0.53
+0.00
+TPCR (%)
+0.00
+5.08
+0.00
+1.01
+0.00
+16.55
+0.00
+3.24
+0.00
+6.27
+0.00
+6.24
+0.00
+7.41
+0.00
+ECE (%)
+20.66
+4.43
+0.38  $\blacktriangledown$
+4.09
+0.06  $\blacktriangledown$
+9.77
+6.91  $\blacktriangledown$
+3.91
+-0.02  $\blacktriangle$
+3.45
+0.20  $\blacktriangledown$
+7.22
+0.82  $\blacktriangledown$
+4.23
+1.08  $\blacktriangledown$
+NLL
+1.8368
+1.2272
+0.0006  $\blacktriangledown$
+1.2261
+-0.0002  $\blacktriangle$
+1.7526
+0.0659  $\blacktriangledown$
+1.2167
+-0.0007  $\blacktriangle$
+1.2100
+0.0016  $\blacktriangledown$
+1.7156
+0.0103  $\blacktriangledown$
+1.6109
+0.0083  $\blacktriangledown$
+Brier
+0.4788
+0.4003
+0.0001  $\blacktriangledown$
+0.4034
+0.0000
+0.4487
+0.0229  $\blacktriangledown$
+0.3997
+-0.0002  $\blacktriangle$
+0.4000
+0.0005  $\blacktriangledown$
+0.4099
+0.0023  $\blacktriangledown$
+0.4017
+0.0020  $\blacktriangledown$
+ResNet-56
+Acc. (%)
+67.64
++0.27
+0.00
++0.15
+0.00
+-13.06
+0.00
++0.32
+0.00
++0.15
+0.00
+-0.19
+0.00
+-0.27
+0.00
+TPCR (%)
+0.00
+9.34
+0.00
+2.04
+0.00
+39.96
+0.00
+6.51
+0.00
+11.58
+0.00
+8.30
+0.00
+9.78
+0.00
+ECE (%)
+15.97
+3.30
+0.77  $\blacktriangledown$
+2.60
+0.14  $\blacktriangledown$
+39.18
+37.26  $\blacktriangledown$
+2.62
+0.55  $\blacktriangledown$
+2.30
+0.61  $\blacktriangledown$
+6.46
+1.08  $\blacktriangledown$
+3.46
+0.90  $\blacktriangledown$
+NLL
+1.5343
+1.2323
+0.0006  $\blacktriangledown$
+1.2381
+-0.0003  $\blacktriangle$
+6.9181
+2.4006  $\blacktriangledown$
+1.2254
+-0.0011  $\blacktriangle$
+1.2214
+0.0020  $\blacktriangledown$
+1.7049
+0.0118  $\blacktriangledown$
+1.6676
+0.0070  $\blacktriangledown$
+Brier
+0.4801
+0.4342
+0.0005  $\blacktriangledown$
+0.4367
+-0.0001  $\blacktriangle$
+0.8248
+0.2684  $\blacktriangledown$
+0.4323
+-0.0005  $\blacktriangle$
+0.4338
+0.0010  $\blacktriangledown$
+0.4448
+0.0026  $\blacktriangledown$
+0.4399
+0.0015  $\blacktriangledown$
+WRN-26-10
+Acc. (%)
+79.40
+-0.15
+0.00
++0.04
+0.00
+-9.13
+0.00
+-0.06
+0.00
+-0.20
+0.00
+-0.22
+0.00
+-0.48
+0.00
+TPCR (%)
+0.00
+3.14
+0.00
+0.62
+0.00
+24.02
+0.00
+1.45
+0.00
+5.06
+0.00
+4.27
+0.00
+5.14
+0.00
+ECE (%)
+15.31
+5.02
+0.52  $\blacktriangledown$
+4.68
+0.12  $\blacktriangledown$
+26.99
+25.12  $\blacktriangledown$
+4.41
+0.21  $\blacktriangledown$
+3.74
+0.80  $\blacktriangledown$
+6.42
+0.51  $\blacktriangledown$
+5.22
+0.66  $\blacktriangledown$
+NLL
+1.4049
+0.9629
+0.0048  $\blacktriangledown$
+0.9494
+0.0002  $\blacktriangledown$
+5.7379
+2.4294  $\blacktriangledown$
+0.9478
+0.0010  $\blacktriangledown$
+0.8947
+0.0054  $\blacktriangledown$
+1.3913
+0.0125  $\blacktriangledown$
+1.2901
+0.0126  $\blacktriangledown$
+Brier
+0.3511
+0.3031
+0.0016  $\blacktriangledown$
+0.3026
+0.0000
+0.5617
+0.1824  $\blacktriangledown$
+0.3016
+0.0003  $\blacktriangledown$
+0.3005
+0.0022  $\blacktriangledown$
+0.3075
+0.0019  $\blacktriangledown$
+0.2998
+0.0021  $\blacktriangledown$
+DenseNet-121
+Acc. (%)
+76.12
++0.29
+0.00
++0.04
+0.00
+-9.08
+0.00
++0.20
+0.00
+-0.06
+0.00
+-0.04
+0.00
+-0.15
+0.00
+TPCR (%)
+0.00
+2.93
+0.00
+0.40
+0.00
+25.88
+0.00
+1.47
+0.00
+4.67
+0.00
+4.16
+0.00
+5.56
+0.00
+ECE (%)
+20.29
+5.23
+0.52  $\blacktriangledown$
+4.98
+0.04  $\blacktriangledown$
+30.97
+28.61  $\blacktriangledown$
+4.72
+0.13  $\blacktriangledown$
+4.31
+0.58  $\blacktriangledown$
+8.09
+0.68  $\blacktriangledown$
+6.61
+0.60  $\blacktriangledown$
+NLL
+2.0066
+1.1468
+0.0017  $\blacktriangledown$
+1.1554
+0.0000
+6.8986
+3.0624  $\blacktriangledown$
+1.1422
+0.0001  $\blacktriangledown$
+1.0452
+0.0047  $\blacktriangledown$
+1.5937
+0.0166  $\blacktriangledown$
+1.4711
+0.0127  $\blacktriangledown$
+Brier
+0.4329
+0.3561
+0.0001  $\blacktriangledown$
+0.3624
+0.0000
+0.6318
+0.2044  $\blacktriangledown$
+0.3579
+-0.0001  $\blacktriangle$
+0.3503
+0.0013  $\blacktriangledown$
+0.3636
+0.0021  $\blacktriangledown$
+0.3530
+0.0018  $\blacktriangledown$
+MobileNetV2-1.4 $\times$
+Acc. (%)
+71.26
+-0.02
+0.00
++0.10
+0.00
+-12.73
+0.00
++0.17
+0.00
++0.04
+0.00
+-0.37
+0.00
+-0.36
+0.00
+TPCR (%)
+0.00
+7.88
+0.00
+1.65
+0.00
+35.95
+0.00
+5.06
+0.00
+9.47
+0.00
+7.49
+0.00
+8.61
+0.00
+ECE (%)
+11.42
+3.60
+0.53  $\blacktriangledown$
+3.14
+0.02  $\blacktriangledown$
+40.81
+36.77  $\blacktriangledown$
+2.66
+0.04  $\blacktriangledown$
+2.81
+0.51  $\blacktriangledown$
+5.48
+0.49  $\blacktriangledown$
+3.45
+0.34  $\blacktriangledown$
+NLL
+1.2337
+1.1040
+0.0021  $\blacktriangledown$
+1.1068
+0.0000
+10.6075
+5.7217  $\blacktriangledown$
+1.0964
+-0.0001  $\blacktriangle$
+1.0901
+0.0039  $\blacktriangledown$
+1.5513
+0.0110  $\blacktriangledown$
+1.5129
+0.0091  $\blacktriangledown$
+Brier
+0.4177
+0.3921
+0.0012  $\blacktriangledown$
+0.3944
+0.0000
+0.8195
+0.3119  $\blacktriangledown$
+0.3902
+-0.0002  $\blacktriangle$
+0.3906
+0.0018  $\blacktriangledown$
+0.3982
+0.0018  $\blacktriangledown$
+0.3944
+0.0010  $\blacktriangledown$
+ShuffleNetV2-1.0 $\times$
+Acc. (%)
+66.82
++0.34
+0.00
++0.12
+0.00
+-13.16
+0.00
++0.46
+0.00
++0.51
+0.00
+-0.17
+0.00
+-0.20
+0.00
+TPCR (%)
+0.00
+9.55
+0.00
+2.25
+0.00
+40.51
+0.00
+6.34
+0.00
+11.39
+0.00
+9.59
+0.00
+10.03
+0.00
+ECE (%)
+11.83
+4.37
+0.62  $\blacktriangledown$
+3.95
+0.08  $\blacktriangledown$
+45.54
+38.92  $\blacktriangledown$
+3.53
+0.21  $\blacktriangledown$
+3.39
+0.79  $\blacktriangledown$
+6.11
+0.74  $\blacktriangledown$
+3.89
+0.31  $\blacktriangledown$
+NLL
+1.4419
+1.3073
+0.0010  $\blacktriangledown$
+1.3148
+-0.0001  $\blacktriangle$
+11.8949
+6.0656  $\blacktriangledown$
+1.3015
+-0.0006  $\blacktriangle$
+1.2856
+0.0038  $\blacktriangledown$
+1.7878
+0.0123  $\blacktriangledown$
+1.7594
+0.0089  $\blacktriangledown$
+Brier
+0.4716
+0.4474
+0.0003  $\blacktriangledown$
+0.4502
+0.0000
+0.9153
+0.3384  $\blacktriangledown$
+0.4453
+-0.0005  $\blacktriangle$
+0.4447
+0.0012  $\blacktriangledown$
+0.4549
+0.0021  $\blacktriangledown$
+0.4522
+0.0013  $\blacktriangledown$
+RepVGG-A1
+Acc. (%)
+70.59
++0.46
+0.00
++0.14
+0.00
+-11.08
+0.00
++0.34
+0.00
++0.36
+0.00
++0.08
+0.00
+-0.16
+0.00
+TPCR (%)
+0.00
+8.17
+0.00
+1.89
+0.00
+34.50
+0.00
+5.02
+0.00
+10.06
+0.00
+8.78
+0.00
+9.36
+0.00
+ECE (%)
+8.11
+5.16
+0.71  $\blacktriangledown$
+4.50
+0.12  $\blacktriangledown$
+39.62
+33.97  $\blacktriangledown$
+4.35
+0.38  $\blacktriangledown$
+4.24
+0.93  $\blacktriangledown$
+5.67
+0.65  $\blacktriangledown$
+4.46
+0.47  $\blacktriangledown$
+NLL
+1.2381
+1.1934
+0.0027  $\blacktriangledown$
+1.1999
+-0.0001  $\blacktriangle$
+10.2162
+5.1115  $\blacktriangledown$
+1.1873
+0.0002  $\blacktriangledown$
+1.1496
+0.0025  $\blacktriangledown$
+1.5807
+0.0161  $\blacktriangledown$
+1.5541
+0.0147  $\blacktriangledown$
+Brier
+0.4106
+0.3997
+0.0012  $\blacktriangledown$
+0.4026
+-0.0001  $\blacktriangle$
+0.7976
+0.2846  $\blacktriangledown$
+0.3986
+0.0000
+0.3972
+0.0014  $\blacktriangledown$
+0.4032
+0.0015  $\blacktriangledown$
+0.4005
+0.0011  $\blacktriangledown$
+Table 8: Complete classifier–calibrator results on CIFAR-100 corresponding to Figure 2 of the main paper. Values are five-split means. Uncal. reports absolute values. Within each Base/+CORD pair, Acc. reports  $\Delta\mathrm{Acc}$  from Uncal. in percentage points, TPCR reports absolute rates in percent, and  $M\in\{\mathrm{ECE},\mathrm{NLL},\mathrm{Brier}\}$  is reported as  $M(\mathrm{Base})/\Delta_{\mathrm{R}}M$ , where  $\Delta_{\mathrm{R}}M:=M(\mathrm{Base})-M(\mathrm{Base}+\mathrm{CORD})$ ; positive values indicate improvement.
+Figure 6: Reliability diagrams on CIFAR-100 corresponding to Table 8. Rows denote classifiers and columns denote Uncal. and Base calibrators; parenthetical values report ECE (%) for Uncal. or Base  $\rightarrow$  Base + CORD. Curves are averaged over five splits; shading shows pointwise 95% CIs.
+ImageNet-1K
+Classifier
+Metric
+Uncal.
+VS
+SVS
+IROvA
+IROvA-TS
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+ResNet-50
+Acc. (%)
+80.81
+-0.24
+0.00
+0.00
+0.00
+-0.62
+0.00
+-0.49
+0.00
+TPCR (%)
+0.00
+5.74
+0.00
+0.07
+0.00
+7.02
+0.00
+6.53
+0.00
+ECE (%)
+41.15
+4.16
+1.17  $\blacktriangledown$
+3.21
+0.00
+1.36
+0.06  $\blacktriangledown$
+3.72
+1.12  $\blacktriangledown$
+NLL
+1.3980
+0.8002
+0.0048  $\blacktriangledown$
+0.7712
+0.0000
+1.4339
+0.0339  $\blacktriangledown$
+1.4560
+0.0253  $\blacktriangledown$
+Brier
+0.4711
+0.2826
+0.0028  $\blacktriangledown$
+0.2773
+0.0000
+0.2830
+0.0023  $\blacktriangledown$
+0.2830
+0.0030  $\blacktriangledown$
+ViT-B/16
+Acc. (%)
+81.01
+-0.29
+0.00
+-0.01
+0.00
+-0.60
+0.00
+-0.58
+0.00
+TPCR (%)
+0.00
+5.13
+0.00
+0.06
+0.00
+6.20
+0.00
+6.16
+0.00
+ECE (%)
+5.61
+4.76
+1.34  $\blacktriangledown$
+3.82
+0.01  $\blacktriangledown$
+3.70
+1.36  $\blacktriangledown$
+4.00
+1.30  $\blacktriangledown$
+NLL
+0.8412
+0.8227
+0.0048  $\blacktriangledown$
+0.7897
+0.0000
+1.4668
+0.0264  $\blacktriangledown$
+1.4742
+0.0265  $\blacktriangledown$
+Brier
+0.2773
+0.2824
+0.0032  $\blacktriangledown$
+0.2766
+0.0000
+0.2807
+0.0032  $\blacktriangledown$
+0.2811
+0.0034  $\blacktriangledown$
+Swin-T
+Acc. (%)
+81.49
+-0.16
+0.00
+0.00
+0.00
+-0.45
+0.00
+-0.40
+0.00
+TPCR (%)
+0.00
+5.59
+0.00
+0.09
+0.00
+6.41
+0.00
+6.27
+0.00
+ECE (%)
+6.82
+3.90
+1.23  $\blacktriangledown$
+2.99
+0.01  $\blacktriangledown$
+2.91
+1.17  $\blacktriangledown$
+3.34
+1.20  $\blacktriangledown$
+NLL
+0.7982
+0.7626
+0.0042  $\blacktriangledown$
+0.7363
+0.0000
+1.4055
+0.0321  $\blacktriangledown$
+1.4153
+0.0307  $\blacktriangledown$
+Brier
+0.2719
+0.2720
+0.0026  $\blacktriangledown$
+0.2674
+0.0000
+0.2729
+0.0027  $\blacktriangledown$
+0.2728
+0.0027  $\blacktriangledown$
+ConvNeXt-T
+Acc. (%)
+82.53
+-0.25
+0.00
+-0.01
+0.00
+-0.58
+0.00
+-0.62
+0.00
+TPCR (%)
+0.00
+5.27
+0.00
+0.07
+0.00
+5.92
+0.00
+5.74
+0.00
+ECE (%)
+16.93
+4.04
+1.20  $\blacktriangledown$
+3.06
+0.01  $\blacktriangledown$
+2.72
+1.15  $\blacktriangledown$
+3.67
+1.24  $\blacktriangledown$
+NLL
+0.8779
+0.7268
+0.0054  $\blacktriangledown$
+0.7007
+0.0000
+1.3463
+0.0251  $\blacktriangledown$
+1.3790
+0.0281  $\blacktriangledown$
+Brier
+0.2935
+0.2616
+0.0030  $\blacktriangledown$
+0.2572
+0.0000
+0.2608
+0.0025  $\blacktriangledown$
+0.2619
+0.0031  $\blacktriangledown$
+Table 9: Complete classifier–calibrator results on ImageNet-1K corresponding to Figure 2 of the main paper. Values are five-split means. Uncal. reports absolute values. Within each Base/+CORD pair, Acc. reports  $\Delta\mathrm{Acc}$  from Uncal. in percentage points, TPCR reports absolute rates in percent, and  $M\in\{\mathrm{ECE},\mathrm{NLL},\mathrm{Brier}\}$  is reported as  $M(\mathrm{Base})/\Delta_{\mathrm{R}}M$ , where  $\Delta_{\mathrm{R}}M:=M(\mathrm{Base})-M(\mathrm{Base}+\mathrm{CORD})$ ; positive values indicate improvement.
+Figure 7: Reliability diagrams on ImageNet-1K corresponding to
+Table 9. Rows denote classifiers
+and columns denote Uncal. and Base calibrators; parenthetical
+values report ECE (%) for Uncal. or Base  $\rightarrow$
+Base + CORD. Curves are averaged over five splits; shading shows
+pointwise 95% CIs.
+Appendix E Mean-Target Ablation on CIFAR-10 and ImageNet-1K
+The additional datasets preserve the overall pattern observed on CIFAR-100 in Table 3 of the main paper. CORD attains the lowest ECE and NLL and the smallest held-out mean discrepancy on both datasets, while matching the lowest Brier value at the reported precision. The inherited feasible mean thus most closely retains the corresponding Base mean beyond the calibration split, including in the low-TPCR setting of CIFAR-10.
+Dataset
+Mean target
+ECE (%)
+NLL
+Brier
+$\lvert\bar{s}_{\mathrm{eval}}-\bar{b}_{\mathrm{eval}}\rvert$
+(pp)
+CIFAR-10
+None (independent)
+1.271
+0.2073
+0.0858
+0.104
+Local-reference
+1.270
+0.2073
+0.0858
+0.098
+Pointwise-projected Base
+1.257
+0.2072
+0.0857
+0.058
+CORD
+1.240
+0.2071
+0.0857
+0.019
+ImageNet-1K
+None (independent)
+2.974
+1.0793
+0.2713
+0.569
+Local-reference
+2.725
+1.0780
+0.2712
+0.199
+Pointwise-projected Base
+2.958
+1.0792
+0.2713
+0.548
+CORD
+2.614
+1.0775
+0.2712
+0.104
+Table 10: Mean-target ablation on CIFAR-10 and ImageNet-1K, extending Table 3 of the main paper. Values are averaged over classifier–calibrator pairs and five splits.
+Appendix F Robustness to CIFAR-C Corruptions
+Figure 8 complements the paired reductions in Figure 3 of the main paper with absolute Base and Base + CORD results under corruption. Averaged over classifiers, calibrators, and 15 corruptions, CORD maintains zero TPCR and lower ECE, NLL, and Brier than Base at every severity on both datasets. The widening separation as corruption severity and direct-output TPCR increase extends the TPCR-dependent pattern observed on clean data to distribution shift.
+Figure 8: Absolute Base and Base + CORD results corresponding to Figure 3 of the main paper. Rows show CIFAR-10-C and CIFAR-100-C; curves average over classifiers, calibrators, 15 corruptions, and five splits.
+Appendix G Calibration-Size Sensitivity on CIFAR-10/100
+Figure 9 extends the calibration-size analysis in Figure 4 of the main paper to CIFAR-10/100. Across calibration-set fractions, CORD maintains zero TPCR by construction, and the mean paired reductions in ECE, NLL, and Brier persist on both datasets. The smaller paired changes on CIFAR-10 and larger gains on CIFAR-100 remain consistent with their respective direct-output TPCR levels.
+Figure 9: Calibration-size sensitivity on CIFAR-10 (top) and
+CIFAR-100 (bottom), extending Figure 4 of the main paper.
+Curves average over classifiers and calibrators; shading shows
+pointwise 95% CIs across five splits.
+Appendix H Additional Comparisons with Prediction-Preserving Methods
+These results extend Table 4 of the main paper. NLL and Brier are reported for the Base† selected by standard ECE, while the complete CIFAR-10 comparisons report the Base outputs underlying the metric-specific selections. In both views, CORD is applied after fitting to the same direct outputs, leaving each fitted calibrator unchanged.
+NLL and Brier Results
+Classifier
+Uncal.
+TS
+IRM
+AdaTS
+TS–TvA
+MCCT-I
+Base†
+Base† + CORD
+VGG-16-BN
+4.79 /
+0.3353 /
+10.56
+1.54 /
+0.2306 /
+9.52
+1.62 /
+0.2286 /
+9.27
+1.47 /
+0.2282 /
+9.28
+1.73 /
+0.2306 /
+9.47
+1.74 /
+0.2209 /
+9.46
+1.46 /
+0.2243 /
+9.41
+1.41  $\blacktriangledown$  /
+0.2241  $\blacktriangledown$  /
+9.40  $\blacktriangledown$
+ResNet-56
+3.75 /
+0.2525 /
+9.39
+0.94 /
+0.1910 /
+8.65
+1.19 /
+0.1917 /
+8.60
+1.59 /
+0.1951 /
+8.65
+1.02 /
+0.1912 /
+8.63
+1.02 /
+0.1955 /
+8.59
+0.94 /
+0.1889 /
+8.63
+0.92  $\blacktriangledown$  /
+0.1888  $\blacktriangledown$  /
+8.63
+WRN-26-10
+3.36 /
+0.2775 /
+7.11
+1.15 /
+0.1581 /
+6.32
+1.19 /
+0.1548 /
+6.17
+1.34 /
+0.1576 /
+6.21
+1.16 /
+0.1581 /
+6.30
+1.22 /
+0.1490 /
+6.25
+1.13 /
+0.1935 /
+6.15
+1.02  $\blacktriangledown$  /
+0.1905  $\blacktriangledown$  /
+6.16  $\blacktriangle$
+DenseNet-121
+4.66 /
+0.4390 /
+9.50
+1.24 /
+0.2211 /
+8.56
+1.25 /
+0.2128 /
+8.24
+2.06 /
+0.2111 /
+8.31
+1.31 /
+0.2211 /
+8.55
+1.68 /
+0.2089 /
+8.45
+1.32 /
+0.2524 /
+8.25
+1.30  $\blacktriangledown$  /
+0.2502  $\blacktriangledown$  /
+8.25
+MobileNetV2-1.4 $\times$
+3.73 /
+0.2509 /
+9.77
+1.25 /
+0.2013 /
+9.10
+1.38 /
+0.2008 /
+9.04
+1.55 /
+0.1992 /
+9.08
+1.22 /
+0.2013 /
+9.08
+1.30 /
+0.1951 /
+9.04
+1.20 /
+0.1939 /
+9.07
+1.22  $\blacktriangle$  /
+0.1935  $\blacktriangledown$  /
+9.03  $\blacktriangledown$
+ShuffleNetV2-1.0 $\times$
+4.03 /
+0.2839 /
+10.91
+1.07 /
+0.2244 /
+10.24
+1.46 /
+0.2305 /
+10.29
+1.39 /
+0.2233 /
+10.23
+1.02 /
+0.2246 /
+10.23
+1.00 /
+0.2214 /
+10.20
+1.06 /
+0.2222 /
+10.24
+1.04  $\blacktriangledown$  /
+0.2220  $\blacktriangledown$  /
+10.23  $\blacktriangledown$
+RepVGG-A1
+3.49 /
+0.2319 /
+8.71
+1.14 /
+0.1832 /
+8.08
+1.30 /
+0.1845 /
+8.02
+1.34 /
+0.1864 /
+8.07
+1.12 /
+0.1832 /
+8.05
+1.13 /
+0.1792 /
+8.02
+1.13 /
+0.1768 /
+8.02
+1.10  $\blacktriangledown$  /
+0.1765  $\blacktriangledown$  /
+8.00  $\blacktriangledown$
+Table 11: Extension of Table 4 of the main paper to NLL and Brier for the Base† selected by standard ECE. Values are five-split means reported as ECE (%) / NLL / Brier ( $\times 10^{2}$ ). Per classifier, Base† denotes the prediction-non-preserving Base with the lowest direct-output standard ECE, and Base†+CORD its paired repair. Fit-time baselines and CORD repairs have zero TPCR; bold marks the lowest prediction-preserving value per classifier and metric, and  ${\color[rgb]{0,0.5,0}\blacktriangledown}$  and  ${\color[rgb]{0.75,0,0}\blacktriangle}$  denote paired improvement and degradation from Base†, respectively.
+Complete CIFAR-10 Comparisons across Base Calibrators
+Classifier
+Metric (%)
+VS
+SVS
+MS
+SMS
+Dir-ODIR
+IROvA
+IROvA-TS
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+Base
++ CORD
+VGG-16-BN
+ECE
+1.455
+1.413  $\blacktriangledown$
+1.563
+1.609  $\blacktriangle$
+1.524
+1.409  $\blacktriangledown$
+1.545
+1.558  $\blacktriangle$
+1.799
+1.695  $\blacktriangledown$
+1.703
+1.681  $\blacktriangledown$
+1.589
+1.587  $\blacktriangledown$
+$\mathrm{ECE}_{\mathrm{EM}}$
+1.914
+1.870  $\blacktriangledown$
+2.475
+2.471  $\blacktriangledown$
+2.012
+1.784  $\blacktriangledown$
+2.040
+2.007  $\blacktriangledown$
+2.147
+2.023  $\blacktriangledown$
+1.492
+1.434  $\blacktriangledown$
+1.360
+1.295  $\blacktriangledown$
+smECE
+1.640
+1.603  $\blacktriangledown$
+1.995
+1.995
+1.682
+1.558  $\blacktriangledown$
+1.719
+1.709  $\blacktriangledown$
+1.848
+1.780  $\blacktriangledown$
+1.695
+1.679  $\blacktriangledown$
+1.628
+1.606  $\blacktriangledown$
+ResNet-56
+ECE
+1.003
+0.948  $\blacktriangledown$
+0.943
+0.924  $\blacktriangledown$
+1.120
+0.849  $\blacktriangledown$
+0.998
+0.988  $\blacktriangledown$
+1.007
+0.934  $\blacktriangledown$
+1.329
+1.340  $\blacktriangle$
+1.110
+1.104  $\blacktriangledown$
+$\mathrm{ECE}_{\mathrm{EM}}$
+1.215
+1.081  $\blacktriangledown$
+1.332
+1.282  $\blacktriangledown$
+1.379
+0.965  $\blacktriangledown$
+1.252
+1.119  $\blacktriangledown$
+1.224
+1.057  $\blacktriangledown$
+0.962
+0.959  $\blacktriangledown$
+0.884
+0.875  $\blacktriangledown$
+smECE
+1.196
+1.132  $\blacktriangledown$
+1.246
+1.230  $\blacktriangledown$
+1.304
+1.148  $\blacktriangledown$
+1.229
+1.197  $\blacktriangledown$
+1.204
+1.136  $\blacktriangledown$
+1.315
+1.309  $\blacktriangledown$
+1.225
+1.225
+WRN-26-10
+ECE
+1.141
+1.123  $\blacktriangledown$
+1.165
+1.165
+1.266
+1.066  $\blacktriangledown$
+1.242
+1.199  $\blacktriangledown$
+1.197
+1.147  $\blacktriangledown$
+1.205
+1.076  $\blacktriangledown$
+1.125
+1.017  $\blacktriangledown$
+$\mathrm{ECE}_{\mathrm{EM}}$
+1.533
+1.494  $\blacktriangledown$
+1.824
+1.850  $\blacktriangle$
+1.661
+1.391  $\blacktriangledown$
+1.644
+1.621  $\blacktriangledown$
+1.527
+1.542  $\blacktriangle$
+0.908
+0.878  $\blacktriangledown$
+0.953
+0.930  $\blacktriangledown$
+smECE
+1.354
+1.325  $\blacktriangledown$
+1.480
+1.478  $\blacktriangledown$
+1.450
+1.257  $\blacktriangledown$
+1.449
+1.423  $\blacktriangledown$
+1.407
+1.391  $\blacktriangledown$
+1.273
+1.161  $\blacktriangledown$
+1.205
+1.161  $\blacktriangledown$
+DenseNet-121
+ECE
+1.477
+1.452  $\blacktriangledown$
+1.378
+1.423  $\blacktriangle$
+1.506
+1.354  $\blacktriangledown$
+1.569
+1.542  $\blacktriangledown$
+1.560
+1.469  $\blacktriangledown$
+1.320
+1.300  $\blacktriangledown$
+1.337
+1.191  $\blacktriangledown$
+$\mathrm{ECE}_{\mathrm{EM}}$
+1.754
+1.712  $\blacktriangledown$
+2.512
+2.508  $\blacktriangledown$
+1.757
+1.537  $\blacktriangledown$
+1.853
+1.909  $\blacktriangle$
+1.897
+1.867  $\blacktriangledown$
+1.280
+1.232  $\blacktriangledown$
+1.190
+1.139  $\blacktriangledown$
+smECE
+1.460
+1.459  $\blacktriangledown$
+1.896
+1.845  $\blacktriangledown$
+1.547
+1.355  $\blacktriangledown$
+1.569
+1.551  $\blacktriangledown$
+1.543
+1.514  $\blacktriangledown$
+1.418
+1.322  $\blacktriangledown$
+1.373
+1.270  $\blacktriangledown$
+MobileNetV2-1.4 $\times$
+ECE
+1.224
+1.201  $\blacktriangledown$
+1.309
+1.259  $\blacktriangledown$
+1.501
+1.162  $\blacktriangledown$
+1.198
+1.220  $\blacktriangle$
+1.416
+1.321  $\blacktriangledown$
+1.446
+1.471  $\blacktriangle$
+1.344
+1.304  $\blacktriangledown$
+$\mathrm{ECE}_{\mathrm{EM}}$
+1.434
+1.270  $\blacktriangledown$
+1.541
+1.467  $\blacktriangledown$
+1.698
+1.193  $\blacktriangledown$
+1.485
+1.339  $\blacktriangledown$
+1.603
+1.338  $\blacktriangledown$
+1.331
+1.329  $\blacktriangledown$
+1.126
+1.183  $\blacktriangle$
+smECE
+1.357
+1.345  $\blacktriangledown$
+1.470
+1.466  $\blacktriangledown$
+1.568
+1.382  $\blacktriangledown$
+1.429
+1.411  $\blacktriangledown$
+1.526
+1.429  $\blacktriangledown$
+1.541
+1.531  $\blacktriangledown$
+1.398
+1.365  $\blacktriangledown$
+ShuffleNetV2-1.0 $\times$
+ECE
+1.058
+1.035  $\blacktriangledown$
+1.101
+1.084  $\blacktriangledown$
+1.225
+1.129  $\blacktriangledown$
+1.095
+1.076  $\blacktriangledown$
+1.110
+1.163  $\blacktriangle$
+1.518
+1.404  $\blacktriangledown$
+1.204
+1.170  $\blacktriangledown$
+$\mathrm{ECE}_{\mathrm{EM}}$
+1.085
+1.105  $\blacktriangle$
+1.190
+1.163  $\blacktriangledown$
+1.232
+1.191  $\blacktriangledown$
+1.087
+1.119  $\blacktriangle$
+1.114
+1.099  $\blacktriangledown$
+1.244
+1.231  $\blacktriangledown$
+1.007
+1.046  $\blacktriangle$
+smECE
+1.352
+1.346  $\blacktriangledown$
+1.326
+1.300  $\blacktriangledown$
+1.389
+1.315  $\blacktriangledown$
+1.290
+1.279  $\blacktriangledown$
+1.304
+1.282  $\blacktriangledown$
+1.506
+1.497  $\blacktriangledown$
+1.273
+1.252  $\blacktriangledown$
+RepVGG-A1
+ECE
+1.177
+1.134  $\blacktriangledown$
+1.155
+1.140  $\blacktriangledown$
+1.321
+1.128  $\blacktriangledown$
+1.134
+1.097  $\blacktriangledown$
+1.250
+1.004  $\blacktriangledown$
+1.488
+1.435  $\blacktriangledown$
+1.285
+1.244  $\blacktriangledown$
+$\mathrm{ECE}_{\mathrm{EM}}$
+1.384
+1.269  $\blacktriangledown$
+1.431
+1.381  $\blacktriangledown$
+1.528
+1.146  $\blacktriangledown$
+1.368
+1.256  $\blacktriangledown$
+1.553
+1.234  $\blacktriangledown$
+1.143
+1.067  $\blacktriangledown$
+0.981
+0.949  $\blacktriangledown$
+smECE
+1.282
+1.217  $\blacktriangledown$
+1.287
+1.284  $\blacktriangledown$
+1.391
+1.239  $\blacktriangledown$
+1.266
+1.231  $\blacktriangledown$
+1.359
+1.219  $\blacktriangledown$
+1.463
+1.406  $\blacktriangledown$
+1.344
+1.303  $\blacktriangledown$
+Table 12: Complete CIFAR-10 comparisons across Base calibrators
+underlying Table 4 of the main paper. Base and Base + CORD
+entries are absolute five-split means (%); bold identifies the
+metric-specific Base†, and
+${\color[rgb]{0,0.5,0}\blacktriangledown}$  and
+${\color[rgb]{0.75,0,0}\blacktriangle}$  denote paired improvement
+and degradation from the corresponding Base, respectively.
+Experimental support, please
+view the build logs
+for errors. Generated by
+L
+A
+T
+E
+xml
+.
+Instructions for reporting errors
+We are continuing to improve HTML versions of papers, and your feedback helps enhance accessibility and mobile
+support. To report errors in the HTML that will help us improve conversion and rendering, choose any of the
+methods listed below:
+Click the "Report Issue" (
+) button, located in the page header.
+Tip: You can select the relevant text first, to include it in your report.
+Our team has already identified the following issues. We appreciate your time reviewing and reporting rendering errors we
+may not have found yet. Your efforts will help us improve the HTML versions for all readers, because disability
+should not be a barrier to accessing research. Thank you for your continued support in championing open access for
+all.
+Have a free development cycle? Help support accessibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion, and welcome developer contributions.
+We gratefully acknowledge support from our major funders,
+member institutions, ,
+and all contributors.
+About ·
+Help ·
+Contact ·
+Subscribe ·
+Copyright ·
+Privacy ·
+Accessibility ·
+Operational Status (opens in new tab)

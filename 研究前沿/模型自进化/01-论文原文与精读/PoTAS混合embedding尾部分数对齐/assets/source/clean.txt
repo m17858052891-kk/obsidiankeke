@@ -1,0 +1,1201 @@
+PoTAS: Post-hoc Tail Alignment of Similarity Scores for Embedding Compatibility with Mixed Databases
+
+Upgrading embedding models in deployed retrieval systems often requires costly re-embedding of the entire gallery due to embedding incompatibility.
+Backward-compatible methods enable new queries to retrieve old embeddings, but gradual migration results in mixed databases requiring retrieval results from old and new embeddings to be combined.
+We find that mismatched similarity score distributions make this combination challenging in realistic cross-model, cross-modal upgrades.
+To address this, we propose PoTAS, a post-hoc framework that aligns the high-score tails governing retrieval result merging without retraining either embedding backbone.
+It combines tail-matched calibration (TMC), which aligns score tails at partition-size-aware depths without training or reference data, with tail-focused hard-negative refinement (THN), which refines the backward adapter using high-scoring negatives.
+Across image–text and visual document retrieval, diverse model upgrades, and multiple adapter-based backward-compatible methods, PoTAS is the only approach that, on average, consistently outperforms the old model from the onset of migration, surpassing all baselines by substantial margins with minimal computational overhead.
+
+
+
+1 Introduction
+
+Figure 1 : Rank merging and MCL on MCL’s benchmarks versus realistic upgrades. Recall@1 over the backfill
+(dashed: old and new model alone; box: AUC). (a) Image-to-image retrieval with class labels,
+mean of seven setups of MCL [ 32 ] on ImageNet-1K [ 4 ] , CIFAR-100 [ 15 ] and Places-365 [ 42 ] , reproduced as described in the appendix: on average, both rise steadily
+as migration proceeds. (b) Cross-modal retrieval with few answers per query, four-upgrade mean on COCO [ 18 ] , Flickr30K [ 29 ] and Urban1k [ 40 ] : both drop sharply at the start and recover slowly.
+
+Embedding models have become fundamental components of modern information retrieval systems, enabling
+semantic search over text [ 17 ] as well as across modalities such as images and
+video [ 30 , 11 , 21 ] .
+Their role has grown further with the rise of large language models (LLMs).
+For example, retrieval-augmented generation (RAG) grounds LLM outputs in documents retrieved by embedding models [ 16 ] , while LLM agents use embedding-based memory retrieval to store and recall past experiences [ 27 , 26 ] .
+More recently, universal multimodal embedders built on multimodal LLMs (MLLMs) have emerged to support diverse modalities and retrieval tasks within a unified embedding space [ 12 , 13 , 41 , 6 ] .
+
+Deployed retrieval systems often upgrade their embedding models to meet evolving demands.
+However, new models typically produce embeddings incompatible with the old database, requiring the entire gallery to be re-embedded with the new model, a costly process known as backfilling [ 33 ] , particularly at billion-scale or for multimodal data.
+Backward-compatible training (BCT) [ 33 , 24 , 8 ] addresses this by enabling new query embeddings to be compared directly with old gallery embeddings, while XBT [ 10 ] extends this approach to vision–language models.
+However, these methods require training from scratch or modifying the new model’s backbone, making them unsuitable for off-the-shelf or API-served foundation models. Adapter-based approaches instead freeze both models and learn a lightweight backward-compatible adapter (backward adapter for short) that maps the new embedding space to the old one [ 36 , 2 ] .
+MKP-Adapter [ 2 ] preserves the new embedding space’s structure, enabling cross-model, cross-modal upgrades such as from CLIP [ 30 ] to the Qwen2-VL-based [ 37 ] GME [ 41 ] .
+
+However, these approaches assume a static gallery, whereas real-world upgrades often involve gradual migration, resulting in a mixed database of old and new embeddings.
+Forward-compatible approaches [ 31 , 9 ] transform old embeddings into the new space, but suffer from a computational bottleneck as the entire old gallery must be transformed before retrieval can begin.
+In contrast, metric-compatible contrastive learning (MCL) [ 32 ] directly addresses retrieval over a mixed database in a unimodal setting.
+MCL first presents a plain rank merge ( $\mathrm{RM}_{\text{old}}$ , gray in Fig. 1 ), which directly combines the two ranked lists by their raw similarity scores despite differences between the retrieval systems, and then adds joint merge training on top of it (MCL, purple in Fig. 1 ) to improve score comparability across the two systems.
+
+The MCL study reports that even plain rank merging improves retrieval performance from the onset of backfilling.
+We attribute this largely to two favorable benchmark properties.
+First, the benchmarks involve relatively mild, unimodal model upgrades ( e.g . ResNet-18 $\rightarrow$ ResNet-50), so the two models produce similar similarity score distributions ( Fig. 2 a).
+Second, class-level relevance provides multiple positives per query, typically distributed across both migrated and unmigrated portions of the gallery, making rank merging less sensitive to which retrieval system is favored.
+These advantages need not hold in more realistic cross-model, cross-modal retrieval settings, where similarity score distributions differ substantially and instance-level relevance typically yields few positives in only one gallery partition.
+Consequently, both plain rank merging and MCL drop sharply below the old model as soon as migration begins and recover only slowly ( Fig. 1 b).
+
+We believe these results suggest that MCL’s rank merge and joint merge training are insufficient for effective retrieval when the two systems’ similarity score distributions differ substantially, highlighting the need for explicit score alignment across systems.
+A natural approach is to fit a fixed mapping between the two systems’ scores on a reference set embedded by both models. However, this mapping may not generalize to the deployed data, particularly as queries and partitions change. Calibrating directly on the deployed data is also challenging because the mixed gallery provides no paired scores: each gallery item is scored by only one of the two systems.
+To address this, we propose PoTAS, a post-hoc framework that aligns the high-score tails that decide the merge, with two complementary components:
+(1) Tail-matched calibration (TMC) aligns tail score distributions at inference time using the current gallery partitions and depths proportional to their sizes, without training or reference data.
+(2) Tail-focused hard-negative refinement (THN) further refines the trained backward adapter by emphasizing high-scoring negatives.
+We evaluate on image–text (COCO [ 18 ] , Flickr30K [ 29 ] , Urban1k [ 40 ] ) and visual document retrieval (ViDoRe v1/v2 [ 5 , 22 ] ), model upgrades (CLIP [ 30 ] $\rightarrow$ MLLM [ 6 , 41 ] , CLIP $\rightarrow$ CLIP, MLLM [ 12 ] $\rightarrow$ MLLM) and three adapter-based BCT methods (MKP-Adapter [ 2 ] , Drift-Adapter [ 36 ] , RQT [ 32 ] ): PoTAS consistently improves every method and upgrade.
+Our contributions are:
+
+We show that existing methods for mixed-database retrieval are unreliable in realistic cross-model, cross-modal upgrades, identifying similarity score mismatch as a key cause ( Sec. 4 ).
+
+We propose PoTAS, a computationally efficient post-hoc framework that aligns the high-score tails governing merge decisions through training-free inference-time calibration and lightweight refinement of the backward adapter ( Secs. 5.2 and 5.3 ).
+
+Across retrieval tasks, model upgrades, and adapter-based BCT methods, PoTAS is the only method that, on average, consistently outperforms the old model from the onset of migration, surpassing all baselines by large margins. In contrast, existing baselines often perform worse than the old model for much of the migration, limiting their practical applicability ( Sec. 6 ).
+
+2 Related Work
+
+Embedding compatibility. Forward-compatible methods [ 31 , 9 ] transform the whole old gallery into the new
+space before the new model can serve, while backward-compatible
+training [ 33 , 24 , 8 , 39 , 35 , 10 ] and backward
+adapters [ 32 , 36 , 2 ] make new queries comparable with an entirely old gallery.
+During the backfill, the gallery is a mixed database of old and new embeddings. MCL [ 32 ] rank-merges the two systems’ lists and adds joint merge training so that their scores become comparable, on
+uni-modal, class-labeled benchmarks. PoTAS instead starts post hoc from a backward adapter and aligns the two
+systems’ scores at inference time, on the tails that decide the merge.
+
+Merging ranked lists. Reciprocal rank fusion (RRF) [ 3 ] combines ranked lists from multiple search engines based on ranks alone, whereas Metasearch [ 25 ] normalizes their scores ( e.g . min-max or z-score normalization) before summation.
+In speaker verification, AS-norm [ 23 ] normalizes scores using the mean and standard deviation computed from a cohort of the most similar impostors.
+These methods rely on information derived independently from each ranked list.
+However, mixed-database retrieval requires ranking disjoint partitions of varying sizes, where larger partitions naturally tend to yield higher top-1 scores.
+Per-list normalization obscures this size-dependent difference, with min-max normalization and RRF even assigning identical values to the top-ranked items from both partitions.
+Our TMC maps the new scores onto the old scale with tail statistics taken at depths proportional to the partition
+sizes, so that both are read at the same gallery quantile.
+
+3 Problem Setup and Preliminaries
+
+Problem setup. Let $f_{\text{old}}$ and $f_{\text{new}}$ be the frozen old and new embedding models, and $\mathbf{x}_{i}^{\text{old}}\in\mathbb{R}^{d_{\text{old}}}$ and $\mathbf{x}_{i}^{\text{new}}\in\mathbb{R}^{d_{\text{new}}}$ the $\ell_{2}$ -normalized embeddings of a sample $s_{i}$ . During backfilling the gallery $\mathcal{G}$ is re-embedded gradually: at
+backfill fraction $t\in[0,1]$ , the migrated part $\mathcal{G}^{\text{new}}_{t}$ ( $\lfloor t|\mathcal{G}|\rfloor$ items) holds
+new embeddings and the rest, $\mathcal{G}^{\text{old}}_{t}$ , old ones. For the $i$ -th query, the new system (the new model) scores the
+migrated items and the backward system (old-space queries on old embeddings) the rest:
+
+$S_{ij}=\begin{cases}S^{\text{new}}_{ij}=\cos\big(\mathbf{x}_{i}^{\text{new}},\mathbf{x}_{j}^{\text{new}}\big)&s_{j}\in\mathcal{G}^{\text{new}}_{t},\\[2.0pt]
+S^{\text{old}}_{ij}=\cos\big(\mathbf{q}_{i},\mathbf{x}_{j}^{\text{old}}\big)&s_{j}\in\mathcal{G}^{\text{old}}_{t},\end{cases}$ (1)
+
+where $\mathbf{q}_{i}$ is the $i$ -th query in the old space.
+
+Rank merge from MCL [ 32 ] . MCL first introduced the rank merge (RM) for retrieval from a mixed database: each system retrieves from its
+own partition, and the two lists are interleaved by their raw scores, without re-scaling. The merged ranking thus
+sorts all items of $\mathcal{G}$ by $S_{ij}$ , and its top-1 item $\hat{j}_{i}=\arg\max_{j\in\mathcal{G}}S_{ij}$ comes
+from the partition whose own top-1 score is higher:
+
+$\hat{j}_{i}\in\mathcal{G}^{\text{new}}_{t}\iff\max_{j\in\mathcal{G}^{\text{new}}_{t}}S^{\text{new}}_{ij}>\max_{j\in\mathcal{G}^{\text{old}}_{t}}S^{\text{old}}_{ij}.$ (2)
+
+The rank merge takes two forms, which differ only in $\mathbf{q}_{i}$ . $\mathrm{RM}_{\text{old}}$ uses the original old embeddings, $\mathbf{q}_{i}=\mathbf{x}_{i}^{\text{old}}$ . $\mathrm{RM}_{\text{bc}}$ uses a backward-compatible adapter $h:\mathbb{R}^{d_{\text{new}}}\rightarrow\mathbb{R}^{d_{\text{old}}}$ [ 2 ] , $\mathbf{q}_{i}=h(\mathbf{x}_{i}^{\text{new}})$ , so the backward system needs only $f_{\text{new}}$ at inference; as $h$ we use the adapters of Fig. 4 .
+
+Joint merge training from MCL. MCL further trains $h$ together with a map $\rho$ in the new space, applied to everything the new system
+serves, with a supervised contrastive loss [ 14 ] whose
+denominator also contains the other system’s negatives. Within a training batch, both systems score every item $j$ for
+anchor $i$ as they would at inference time: the backward system with the adapted query against $j$ ’s old embedding, $S^{\text{old}}_{ij}=\cos\big(h(\mathbf{x}_{i}^{\text{new}}),\mathbf{x}_{j}^{\text{old}}\big)$ , and the new system with $S^{\text{new}}_{ij}=\cos\big(\rho(\mathbf{x}_{i}^{\text{new}}),\rho(\mathbf{x}_{j}^{\text{new}})\big)$ . With class labels
+defining the positives $\mathcal{P}_{i}$ and negatives $\mathcal{N}_{i}$ of anchor $i$ ,
+
+$\displaystyle\mathcal{L}_{\text{MCL}}=$ $\displaystyle-\log\frac{\sum_{j\in\mathcal{P}_{i}}e^{S^{\text{old}}_{ij}/\tau}}{\sum_{j\in\mathcal{P}_{i}}e^{S^{\text{old}}_{ij}/\tau}+\sum_{j\in\mathcal{N}_{i}}\big(e^{S^{\text{old}}_{ij}/\tau}+e^{S^{\text{new}}_{ij}/\tau}\big)}$ (3)
+
+$\displaystyle-\log\frac{\sum_{j\in\mathcal{P}_{i}}e^{S^{\text{new}}_{ij}/\tau}}{\sum_{j\in\mathcal{P}_{i}}e^{S^{\text{new}}_{ij}/\tau}+\sum_{j\in\mathcal{N}_{i}}\big(e^{S^{\text{new}}_{ij}/\tau}+e^{S^{\text{old}}_{ij}/\tau}\big)}.$
+
+4 Motivational analysis
+
+Figure 2 : What separates MCL’s benchmarks from realistic upgrades. (a,b) Distributions of per-query top-1 scores from the old and new systems; “new wins” denotes the fraction of queries with a higher new-system score.
+(a) Image-to-image retrieval on three MCL benchmarks (ImageNet-1K R50 $\rightarrow$ R50, Places-365 and CIFAR-100 R18 $\rightarrow$ R50; Fig. 1 a): distributions overlap, with neither system consistently scoring higher.
+(b) COCO image-to-text (CLIP-L $\rightarrow$ GME) and text-to-image (CLIP-L $\rightarrow$ UniME): distributions are disjoint, with the new system scoring higher for every query.
+(c) Mean Recall@1 over backfilling across seven MCL setups, comparing MCL’s original migration order (solid), which distributes positives across both partitions, with random class-wise migration (dash-dot), which keeps them in one partition.
+Models, labels, queries, and galleries are identical; only migration order differs.
+Dashed: old and new models alone. Per-setup results are in the appendix
+
+MCL’s setting is mild. The model upgrades considered by MCL [ 32 ] are relatively mild, involving either retraining the same architecture on more classes or upgrading within a model family ( e.g . ResNet-18 $\rightarrow$ ResNet-50), with one exception involving ViT-B/32.
+All experiments use unimodal image retrieval with class-level relevance, yielding 49 (ImageNet-1K) to 99 (CIFAR-100 and Places-365) relevant gallery items per query.
+Across seven reproduced settings (ImageNet-1K [ 4 ] , CIFAR-100, and Places-365, using ResNet [ 7 ] and ViT models; details in the appendix), $\mathrm{RM}_{\text{old}}$ outperforms the old model on average from the onset of migration, while MCL further improves performance ( Fig. 1 a).
+
+Realistic scenarios break both. Realistic retrieval scenarios often involve cross-modal retrieval, heterogeneous model upgrades, and instance-level relevance with few positives per query.
+In these settings, $\mathrm{RM}_{\text{old}}$ drops sharply as migration begins, while MCL, reproduced under the same conditions (details in the appendix), remains below the old model until late in migration ( Fig. 1 b).
+Two key properties explain this gap.
+
+(1) Mismatched similarity score distributions. Figure 2 compares the distributions of per-query top-1 scores from both systems, which directly determine the merge.
+On MCL’s benchmarks, the two distributions largely overlap in most cases ( Fig. 2 a).
+In contrast, for cross-modal retrieval with CLIP-L $\rightarrow$ GME and CLIP-L $\rightarrow$ UniME, the distributions are clearly separated, with the new system consistently producing higher scores ( Fig. 2 b).
+In this case, plain rank merging selects only migrated items regardless of their relevance, explaining the sharp performance drop as migration begins.
+MCL’s joint merge training also struggles when applied directly to such mismatched distributions.
+We hypothesize that closing the large score gap conflicts with preserving retrieval quality, pulling the backward adapter away from the old embedding space and degrading backward retrieval below the old model ( Sec. 6 ).
+Modality and model-family differences can both contribute to this mismatch, with their effects compounding (see the appendix).
+Conversely, plain rank merging and MCL work well when the two score distributions are similar, pointing to score mismatch as a key cause.
+
+(2) Multiple positives on both sides in MCL’s setting. In MCL’s benchmarks, class-level relevance gives each query multiple positives (49–99), typically distributed across both portions of the mixed gallery.
+Thus, favoring the wrong system often incurs little penalty, even when their score distributions differ ( e.g . CIFAR-100 R18 $\rightarrow$ ViT-B/32; see the appendix).
+In contrast, cross-modal retrieval has far fewer positives (one for text-to-image and five for image-to-text), making incorrect system selection more costly.
+To isolate this effect, we retain MCL’s models, labels, queries, and gallery but migrate entire classes together, placing all positives of each query in a single partition.
+Under this setting, both MCL and $\mathrm{RM}_{\text{old}}$ exhibit a sharp performance drop at the onset of backfilling ( Fig. 2 c), resembling the behavior observed in realistic upgrades ( Fig. 1 b; see the appendix).
+This suggests that MCL’s gains on its original benchmarks largely benefit from positives being present in both partitions.
+
+5 Post-hoc tail alignment (PoTAS)
+
+Motivated by the score-scale mismatch identified in Sec. 4 , we propose PoTAS, a post-hoc framework for reliable rank merging over mixed databases.
+Our key idea is to focus on the upper tails of the similarity score distributions, where rank merging decisions are made.
+Our framework consists of two complementary components: TMC ( Sec. 5.2 ) calibrates the upper-tail scores at inference time, while THN ( Sec. 5.3 ) further refines the backward adapter by focusing training on the hardest negatives.
+Note that PoTAS keeps both embedding backbones $f_{\text{old}}$ and $f_{\text{new}}$ frozen.
+
+5.1 Naive approach
+
+At backfill fraction $t$ , rank merging in Eq. 2 compares the highest similarity scores from the migrated gallery $\mathcal{G}^{\text{new}}_{t}$ ( $tG$ items) and the remaining gallery $\mathcal{G}^{\text{old}}_{t}$ ( $(1-t)G$ items).
+To make these scores comparable, we consider an affine transformation of the new-system scores:
+
+$S^{\text{new}}_{ij}\;\mapsto\;a_{t}\,S^{\text{new}}_{ij}+b_{i,t},$ (4)
+
+so that the transformed score becomes comparable with the backward-system score $S^{\text{old}}_{ij}=\cos\big(h(\mathbf{x}_{i}^{\text{new}}),\mathbf{x}_{j}^{\text{old}}\big)$ , computed with the backward adapter $h$ .
+
+A naive approach is a global map , which uses fixed parameters $a_{t}=a$ and $b_{i,t}=b$ , fitted once by linear
+regression on the paired scores of a reference set embedded by both models. However, a map fitted offline may not generalize to deployment queries or adapt to the changing
+gallery partitions, whose sizes affect the top scores.
+
+A natural alternative is to calibrate at inference time, on the test data itself.
+However, a mixed database provides no item-wise paired scores: each gallery item belongs to either the new or old partition and is scored by only one system.
+Consequently, unlike reference-set calibration, we cannot fit a map through paired-score regression.
+Instead, we estimate the mapping by matching the two systems’ observed score distributions, without item-wise correspondence.
+
+5.2 Tail-matched calibration (TMC)
+
+To this end, we devise TMC, which calibrates the two systems at inference time by matching the upper tails of their unpaired score distributions, taken at depths proportional to the partition sizes.
+It relies only on the current query’s scores and running statistics from previously served queries.
+TMC estimates a shared scale $a_{t}$ and intercept $\bar{b}_{t}$ from pooled upper tails (i), adjusts tail depths to account for partition sizes (ii), and derives a query-specific intercept $b_{i,t}$ (iii).
+
+(i) Tail-focused score alignment. Since rank merging compares the highest scores from the two partitions, calibration should focus on their upper tails rather than the full score distributions.
+We therefore estimate calibration parameters from the upper tails.
+For query $i$ , let the vectors $\mathbf{u}^{\text{new}}_{i,k}=\operatorname{top}_{k}\{S^{\text{new}}_{ij}\}_{j\in\mathcal{G}^{\text{new}}_{t}}$ and $\mathbf{u}^{\text{old}}_{i,k}=\operatorname{top}_{k}\{S^{\text{old}}_{ij}\}_{j\in\mathcal{G}^{\text{old}}_{t}}$ in $\mathbb{R}^{k}$ hold the top- $k$ scores of each system over its own partition; their entries belong to different items and are never paired.
+Similar to Metasearch [ 25 ] , we match the two systems’ scores by mean and standard deviation; unlike Metasearch, however, we use only these upper tails, not whole score lists, pooled over previously served queries $\mathcal{Q}$ :
+
+$\displaystyle a_{t}$ $\displaystyle=\operatorname{std}\big(\mathcal{U}^{\text{old}}_{t}\big)\,/\,\operatorname{std}\big(\mathcal{U}^{\text{new}}_{t}\big),$ (5)
+
+$\displaystyle\bar{b}_{t}$ $\displaystyle=\operatorname{mean}\big(\mathcal{U}^{\text{old}}_{t}\big)-a_{t}\operatorname{mean}\big(\mathcal{U}^{\text{new}}_{t}\big),$
+
+where $\mathcal{U}^{\text{old}}_{t}=\{\mathbf{u}^{\text{old}}_{i,k_{o}}\}_{i\in\mathcal{Q}}$ and $\mathcal{U}^{\text{new}}_{t}=\{\mathbf{u}^{\text{new}}_{i,k_{n}}\}_{i\in\mathcal{Q}}$ pool the entries of these vectors, and Eq. 5 matches the two pooled distributions by mean and standard deviation ( $a_{t}$ and $\bar{b}_{t}$ are scalars); the depths $k_{n},k_{o}$ follow in (ii).
+
+TMC maintains running statistics of each system’s pooled tail scores, storing only their count, sum, and sum of squares to compute the mean and standard deviation in Eq. 5 .
+These statistics are updated after each query without storing past queries or individual scores; the first query uses its own tails.
+
+(ii) Partition-aware quantile matching. To align the upper tails, we must also determine how many top scores to sample from each partition.
+Even when both systems have identical score distributions, a larger partition tends to yield higher maximum scores simply because it contains more items.
+Calibration should not mistake this effect for a difference in score scale.
+Under uniform random migration, the larger partition is also more likely to contain relevant items.
+However, taking the same number of top- $k$ scores from both partitions samples different quantiles.
+For example, at $t=0.1$ , the top- $k$ scores cover a much larger fraction of the migrated partition, extending further down its score distribution than in the remaining partition.
+
+To compare the same quantiles, we scale the tail depths with partition sizes:
+
+$k_{n}=\operatorname{round}\!\big(k\,t\big),\qquad k_{o}=\operatorname{round}\!\big(k\,(1-t)\big),$ (6)
+
+with a minimum depth of 2.
+Under random migration, both tails correspond to approximately the same top- $k/G$ fraction of their respective partitions, as if each system scored the full gallery.
+Thus, calibration captures the systems’ score-scale differences while keeping the natural partition-size effect.
+
+(iii) Query-adaptive intercept. Although the scale $a_{t}$ and pooled intercept $\bar{b}_{t}$ are shared across queries, the score gap between systems may vary by query.
+To account for this variation, we estimate a query-specific offset from depth-matched tails and combine it with the pooled intercept:
+
+$b_{i,t}=\beta\Big(\mu\big(\mathbf{u}^{\text{old}}_{i,k^{\prime}_{o}}\big)-a_{t}\,\mu\big(\mathbf{u}^{\text{new}}_{i,k^{\prime}_{n}}\big)\Big)+(1-\beta)\,\bar{b}_{t},$ (7)
+
+where $\mu(\cdot)$ is the mean, $k^{\prime}_{n},k^{\prime}_{o}$ follow Eq. 6 with a larger total depth $k^{\prime}>k$ to reduce noise, and $\beta\in[0,1]$ shrinks the offset toward $\bar{b}_{t}$ (see the appendix).
+We keep the scale $a_{t}$ shared across queries, as estimating it from a single query’s limited tail scores would be unreliable.
+
+5.3 Tail-focused hard-negative refinement (THN)
+
+While TMC substantially improves rank merging through inference-time score calibration, it leaves the backward adapter $h$ unchanged.
+We therefore introduce THN to further adapt an existing backward adapter $h_{0}$ for mixed-database retrieval, while keeping both embedding backbones frozen.
+Following the same upper-tail intuition as TMC, THN focuses training on the hardest negatives that most strongly affect rank merging.
+Following MCL [ 32 ] , we additionally train a transformation $\rho$ of the new embeddings, but anchor it to the identity to preserve the new embedding space.
+
+Tail-focused objective. For each mini-batch of $B$ image–text pairs, we add to the in-batch gallery a negative bank of $N_{\text{bank}}$ randomly sampled training items.
+To simulate a mixed database during migration, we sample $t\sim\mathcal{U}(0.1,0.9)$ and migrate each gallery item with probability $t$ , yielding
+
+$M_{ij}=\begin{cases}S^{\text{new}}_{ij}&m_{j}=1,\\
+S^{\text{old}}_{ij}&m_{j}=0,\end{cases}$ (8)
+
+where $m_{j}\sim\mathrm{Bernoulli}(t)$ , $S^{\text{old}}_{ij}$ uses the current backward adapter $h$ , and $S^{\text{new}}_{ij}=\cos\big(\rho(\mathbf{x}_{i}^{\text{new}}),\rho(\mathbf{x}_{j}^{\text{new}})\big)$ .
+
+We optimize the score gap between each relevant item and its hardest negative:
+
+$\mathcal{L}_{\text{tail}}=-\frac{1}{B}\sum_{i=1}^{B}\log\sigma\!\left(\frac{M_{ii}-\max_{j\neq i}M_{ij}}{T}\right),$ (9)
+
+applied in both retrieval directions with temperature $T$ .
+Unlike conventional contrastive learning, which aggregates negatives through log-sum-exp, THN concentrates gradients on the relevant item and its hardest negative.
+
+Anchored $\rho$ . We additionally apply a transformation $\rho$ to new embeddings (both queries and migrated items).
+Unlike MCL’s $\rho$ , which is trained from scratch, we use a residual linear map $\rho(\mathbf{x})=\operatorname{normalize}(\mathbf{x}+W\mathbf{x})$ ,
+initialized with $W=0$ to preserve the new embedding space.
+We further regularize $\rho$ toward the identity transformation to limit unnecessary changes to the original embeddings.
+
+Our final post-hoc training objective jointly optimizes the backward adapter $h$ , initialized from $h_{0}$ , and $\rho$ :
+
+$\mathcal{L}_{\text{THN}}=\mathcal{L}_{\text{tail}}+\lambda\big(1-\cos(\rho(\mathbf{x}^{\text{new}}),\mathbf{x}^{\text{new}})\big),$ (10)
+
+where $\lambda$ weights the batch-averaged regularization term.
+
+Inference. The trained $h$ and $\rho$ from THN are used at inference, where TMC calibrates $S^{\text{new}}$ for each query via Eq. 4 , followed by rank merging across the two partitions.
+
+6 Experiments
+
+6.1 Setup
+
+Figure 3 : From $\mathrm{RM}_{\text{bc}}$ to tail-focused calibration and training. Recall@1 over the backfill on the four upgrades, averaged over the three backward-compatible adapters of Tab. 1 and
+over COCO, Flickr30K and Urban1k in both directions. Method + $\mathrm{RM}_{\text{bc}}$ : each method with plain rank merging;
++ global map and + z-score: the same adapter with the score normalizations of Fig. 4 (z-score:
+Metasearch [ 25 ] ); method + Ours: its adapter trained with THN and merged with TMC.
+MCL [ 32 ] : merged by plain rank merging. $\downarrow$ : entirely below the axis. Dashed: old and new model alone. Same runs as Tab. 1 ; box: AUC, the mean of its columns over the adapters. Each adapter is shown separately in Fig. 4 .
+
+Model upgrades. We study four model upgrades spanning different levels of heterogeneity ( Sec. 4 ):
+CLIP-B/16 $\rightarrow$ CLIP-L/14 [ 30 ] , a size upgrade within the same model family;
+E5-V [ 12 ] $\rightarrow$ UniME-7B [ 6 ] , between MLLM embedders built on LLaVA-1.6 [ 20 ] ;
+and CLIP-L/14 $\rightarrow$ UniME-7B and CLIP-L/14 $\rightarrow$ GME-7B [ 41 ] (on Qwen2-VL [ 37 ] ), from a contrastive dual encoder to MLLM embedders.
+For visual document retrieval, we use CLIP-L/14 $\rightarrow$ GME-7B, following [ 2 ] : among our new models, only GME suits visual documents. Both encoders stay frozen.
+
+Data. Following [ 2 ] , adapters are trained on pre-extracted embeddings of LLaVA-LCS-558K
+image–caption pairs [ 19 ] (images, captions, and image–caption composites); the backward adapters use a fixed
+random subset of 500K embeddings, and THN training samples 200K image–caption pairs.
+We evaluate on the COCO 5K [ 18 ] , Flickr30K 1K [ 29 ] and
+Urban1k [ 40 ] test sets in both directions (image $\rightarrow$ text and text $\rightarrow$ image),
+where each query has its own paired items as the relevant ones.
+For visual document retrieval, following [ 2 ] , every adapter is trained on the ColPali training
+set [ 5 ] (118K query–page pairs, each page as one image; THN samples 100K of them),
+and we evaluate text query $\rightarrow$ page retrieval on the ten ViDoRe-V1 sets [ 5 ] and the four
+English ViDoRe-V2 sets [ 22 ] , using the VLM2Vec splits [ 13 ] .
+
+Protocol. The gallery is migrated in a random order (non-random orders are evaluated in the appendix and exhibit similar trends) and evaluated at $t\in\{0,0.1,\dots,1\}$ .
+At each $t$ , Recall@1, $R(t)$ , is the fraction of queries whose top-1 item in the merged ranking is relevant.
+We report $R(0)$ of the backward system alone, $R(1)$ of the new system alone, and the AUC, the area under $R(t)$ over $t$ (trapezoidal rule), which summarizes retrieval quality over the whole migration.
+Methods that learn $\rho$ use the transformed new embeddings at $t=1$ , whereas the dashed new-model baseline uses the original frozen embeddings.
+For image-text retrieval, all metrics are averaged over the three test sets and both retrieval directions (per-dataset results are provided in the appendix).
+On ViDoRe we report nDCG@5, the benchmark’s main metric, which credits relevant pages in the top five with a logarithmic discount by rank, in place of Recall@1.
+Queries arrive one at a time in random order.
+
+Implementation. The adapter is a layer normalization followed by a two-layer multi-layer perceptron (MLP) of width $d_{\text{new}}$ (identity-initialized first
+layer, GELU, dropout $0.1$ ) and an output projection to $d_{\text{old}}$ , trained as in [ 2 ] for
+10 epochs.
+THN training starts from each trained backward adapter and runs for 3,000 steps with batches of 4,096 pairs, Adam with learning
+rate $10^{-4}$ , $T=0.05$ , $\lambda=1/30$ and a bank of $N_{\text{bank}}=16{,}384$ negatives drawn anew each step, applying Eq. 9 in both directions with a fresh migration fraction $t\sim\mathcal{U}(0.1,0.9)$ and mask per step; $\rho$ is trained
+jointly. TMC ( Sec. 5.2 ) uses $k=20$ , $k^{\prime}=50$ and $\beta=0.75$ for every upgrade, backward-compatible adapter and test set. Hyperparameter sensitivity analysis is in the appendix, showing that performance is robust to these choices.
+
+6.2 Baselines
+
+Figure 4 : Each backward-compatible adapter with plain rank merging, score normalization and ours. Recall@1 over the backfill,
+mean over the four upgrades (COCO, Flickr30K and Urban1k, both directions). Same runs as Tab. 1 ; lines as in Fig. 3 ; box: the Mean column of Tab. 1 ; MCL is the same in every panel. Results per test set are given in the appendix
+
+Each baseline pairs a backward adapter $h$ with plain rank merging ( $\mathrm{RM}_{\text{bc}}$ ) or rank merging augmented with score normalization.
+As existing normalization methods have not been studied for mixed-database rank merging, we adapt them to construct stronger, fairer baselines.
+We also compare against a reproduction of MCL, the most closely related prior work.
+All methods share the same encoders and training data.
+
+Backward adapters. RQT. The reverse query transform [ 32 ] trains $h$ to map new query embeddings onto the old ones; we train it
+contrastively, with the in-batch old embeddings as negatives (with $\tau=0.07$ ),
+
+$\mathcal{L}_{\text{RQT}}=-\frac{1}{B}\sum_{i=1}^{B}\log\frac{\exp\!\big(\cos(h(\mathbf{x}_{i}^{\text{new}}),\mathbf{x}_{i}^{\text{old}})/\tau\big)}{\sum_{j=1}^{B}\exp\!\big(\cos(h(\mathbf{x}_{i}^{\text{new}}),\mathbf{x}_{j}^{\text{old}})/\tau\big)}.$ (11)
+
+Drift-Adapter. Drift-Adapter [ 36 ] maps new queries into the old space with a residual MLP and a diagonal
+scaling, trained with the mean-squared errors.
+Since our old and new dimensions differ, its identity skip connection is replaced by a linear map initialized
+with the least-squares solution; all other settings follow the original.
+
+MKP-Adapter. MKP-Adapter [ 2 ] trains $h$ with a point-wise alignment term, $\mathcal{L}_{\text{base}}=\frac{1}{N}\sum_{i}\big(1-\cos(h(\mathbf{x}_{i}^{\text{new}}),\mathbf{x}_{i}^{\text{old}})\big)$ , plus
+multi-level (point-, distance- and angle-wise) preservation terms that keep the new space’s structure.
+
+Score normalization. We additionally evaluate two score normalization methods applied on top of $\mathrm{RM}_{\text{bc}}$ .
+For the global map ( Sec. 5.1 ), we compare linear regression and moment matching (using score means and standard deviations), and report the better-performing method, moment matching.
+The map is fitted once per retrieval direction using a reference set from the adapter’s training corpus, scored by both systems. Z-score normalization , as used in Metasearch [ 25 ] , standardizes each partition’s scores per query and is analogous to applying only the query-side normalization of AS-norm [ 23 ] .
+Additional baselines are evaluated in the appendix
+
+MCL. MCL [ 32 ] is the most representative baseline as the prior work most directly addressing rank merging over mixed databases.
+We follow its original training recipe ( Sec. 3 ), optimizing $h$ with Eq. 3 and jointly training $\rho$ from scratch.
+Without class labels, each image–caption pair forms its own class ( $\tau=0.05$ ; see the appendix).
+
+6.3 Main results
+
+Image–text (COCO, Flickr30K, Urban1k)
+
+Backward-compatible adapter ViDoRe V1/V2 CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean
+
+RQT [ 32 ] 0.477 0.527 0.745 0.455 0.530 0.564
+
++ global map 0.481 0.678 0.770 0.453 0.649 0.638
+
++ z-score 0.521 0.674 0.722 0.536 0.663 0.649
+
++ Ours 0.558 $+0.081$ 0.745 0.789 0.629 0.711 0.719 $+0.154$
+
+Drift-Adapter [ 36 ] 0.420 0.544 0.731 0.410 0.578 0.566
+
++ global map 0.426 0.607 0.620 0.520 0.518 0.566
+
++ z-score 0.472 0.658 0.708 0.552 0.624 0.636
+
++ Ours 0.535 $+0.115$ 0.745 0.789 0.628 0.703 0.716 $+0.150$
+
+MKP-Adapter [ 2 ] 0.552 0.579 0.783 0.500 0.608 0.618
+
++ global map 0.497 0.623 0.708 0.584 0.527 0.610
+
++ z-score 0.544 0.702 0.745 0.577 0.681 0.676
+
++ Ours 0.565 $+0.013$ 0.757 0.797 0.630 0.724 0.727 $+0.109$
+
+MCL [ 32 ] 0.477 0.612 0.709 0.494 0.565 0.595
+
+Table 1: Embedding compatibility with a mixed database across model upgrades. Area under the nDCG@5 curve
+over the backfill on ViDoRe for CLIP-L $\rightarrow$ GME (mean of V1 and V2) and under the Recall@1 curve on COCO, Flickr30K and Urban1k (both
+directions; per test set in the appendix). Each backward-compatible adapter is merged by plain rank merging ( $\mathrm{RM}_{\text{bc}}$ ),
+with the global map or with z-score normalization [ 25 ] ( Fig. 4 ); + Ours trains it with THN and merges with
+TMC. Green: gain of + Ours over the plain rank merge. Best per method in bold.
+
+Figures 3 and 4 show the Recall@1 curves underlying the image–text AUCs in Tab. 1 , grouped by model upgrade (averaged over backward-compatible adapters) and by adapter (averaged over upgrades).
+With plain rank merging [ 32 ] ( $\mathrm{RM}_{\text{bc}}$ , gray), all backward-compatible adapters suffer a sharp drop as migration begins.
+MCL’s jointly trained model (MCL, purple) shows a similar decline, with both remaining below the old model on average until at least 70% of the gallery is migrated ( Fig. 4 ).
+The score normalization baselines added to $\mathrm{RM}_{\text{bc}}$ provide only limited improvements.
+Across upgrades ( Fig. 3 ), the global map underperforms $\mathrm{RM}_{\text{bc}}$ on E5-V $\rightarrow$ UniME and CLIP-L $\rightarrow$ GME, while even z-score normalization [ 25 ] , the strongest baseline, remains below the old model for nearly the entire backfill on E5-V $\rightarrow$ UniME and CLIP-B/16 $\rightarrow$ CLIP-L.
+Across adapters ( Fig. 4 ), the global map fails to improve Drift-Adapter and MKP-Adapter, while z-score normalization surpasses the old model only after roughly half the gallery is migrated for RQT and Drift-Adapter.
+Thus, these baselines remain impractical, often retrieving worse than the old model during migration.
+
+In contrast, + Ours consistently achieves higher AUC than all baselines across all upgrades and adapters, substantially outperforming both score normalization baselines and MCL.
+Notably, on average it is the only method that achieves gains from the onset of migration, with the largest improvements for adapters that perform worst under plain rank merging.
+Most of these gains come from TMC alone, without additional training ( Sec. 6.4 ).
+On ViDoRe [ 5 , 22 ] with CLIP-L $\rightarrow$ GME ( Tab. 1 , left), + Ours again achieves the best results for every adapter, outperforming MCL.
+The appendix further evaluates larger galleries, R@5 and R@10, and non-random migration orders.
+We also note that the AUC standard deviation is at most 0.003, across five random seeds for migration and query orders (see the appendix).
+
+6.4 Ablation studies
+
+TMC THN CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean $\Delta$
+
+✓ ✓ 0.749 0.792 0.629 0.713 0.721
+
+✓ ✗ 0.718 0.776 0.563 0.681 0.685 $-0.036$
+
+✗ ✓ 0.671 0.758 0.621 0.567 0.654 $-0.067$
+
+✗ ✗ 0.636 0.699 0.519 0.565 0.605 $-0.116$
+
+Table 2: Main ablation. Same setting as Tab. 1 ; each adapter in the appendix ✗ in TMC: the
+global map, fitted once on the reference set, in its place. $\Delta$ relative to Ours.
+
+(i) (ii) (iii) CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean $\Delta$
+
+✓ ✓ ✓ 0.718 0.776 0.563 0.681 0.685
+
+✗ ✓ ✓ 0.665 0.723 0.553 0.635 0.644 $-0.041$
+
+✓ ✗ ✓ 0.682 0.740 0.528 0.650 0.650 $-0.035$
+
+✓ ✓ ✗ 0.700 0.771 0.553 0.659 0.671 $-0.014$
+
+Table 3: Ablation of TMC . One part removed at a time (top row: TMC only). Same setting as Tab. 1 ;
+each adapter in the appendix ✗ in (i) tail-focused alignment: whole distributions; in (ii) partition-aware
+depth: the same depth in both partitions, the best of $k=2$ to $500$ (see the appendix); in (iii) query-adaptive
+intercept: $\beta=0$ .
+
+Method AUC $R(0)$ $R(1)$ $\Delta$
+
+Ours 0.721 0.688 0.778
+
+own objective 0.687 0.649 0.755 $-0.033$
+
+$\mathcal{L}_{\text{MCL}}$ 0.689 0.647 0.755 $-0.031$
+
+TMC only 0.685 0.638 0.760 $-0.036$
+
+Table 4 : Ablation of THN. Same setting as Tab. 1 , merged with TMC. Additional variants are in the appendix Rows differ only in the fine-tuning objective; $\mathcal{L}_{\text{THN}}$ (Ours), each
+backward adapter’s own objective (MKP-Adapter’s loss, RQT’s InfoNCE, Drift-Adapter’s MSE) or MCL’s original $\mathcal{L}_{\text{MCL}}$ . TMC only: no fine-tuning.
+
+All ablations use the image–text setting of Tab. 1 , averaged over the three backward-compatible adapters.
+
+Main ablation. Table 2 evaluates the contribution of each component of PoTAS by removing components one at a time.
+When TMC is disabled (✗), we instead use the simplest calibration alternative, the global map ( Sec. 5.1 ).
+Starting from the full PoTAS (first row), removing THN (second row) or replacing TMC with the global map (third row) reduces the mean AUC, with a larger drop in the latter case.
+Using the global map alone (last row) performs substantially worse than PoTAS, barely above plain rank merging ( Fig. 3 ).
+
+TMC. Table 3 presents an ablation study of the individual components of TMC, showing that each contributes to its performance, with tail matching (i) and partition-aware depths (ii) having the largest impact.
+Starting from TMC alone (first row, without THN), we remove one component at a time.
+Removing (i), i.e . matching entire distributions rather than their tails (second row), or (ii), i.e . using the same depth for both partitions rather than depths matched to their sizes (third row, the best equal depth among $k=2$ to $500$ ; see the appendix), causes the largest performance drops across all upgrades.
+This is because aligning the bulk does not necessarily align the tails that determine the merge, while equal depths correspond to different quantiles across the two partitions.
+Removing (iii), the per-query intercept (fourth row), has the smallest impact.
+In the appendix, we further compare TMC alone with alternative score normalization and rank fusion techniques, including RRF [ 3 ] and isotonic regression [ 38 ] , and evaluate non-random migration orders.
+TMC clearly and consistently outperforms all baselines and maintains its advantage under non-random migration orders.
+
+THN. Table 4 demonstrates the importance of our proposed tail-focused objective $\mathcal{L}_{\text{THN}}$ , showing that its gains cannot be achieved by simply fine-tuning with existing objectives.
+Starting from TMC alone, we compare fine-tuning objectives for the backward adapter.
+These include $\mathcal{L}_{\text{THN}}$ (PoTAS, Eq. 10 ), each adapter’s original objective (MKP-Adapter’s loss, RQT’s InfoNCE, or Drift-Adapter’s MSE), and MCL’s $\mathcal{L}_{\text{MCL}}$ ( Eq. 3 ), all using the same training budget, anchored $\rho$ , and image–caption pairs from the same training corpus as the backward adapters, without any additional data.
+While the original objectives and $\mathcal{L}_{\text{MCL}}$ perform comparably to TMC alone, only $\mathcal{L}_{\text{THN}}$ achieves substantial gains.
+Further ablations are in the appendix
+
+6.5 Computational efficiency
+
+PoTAS incurs minimal computational overhead through its two components.
+TMC requires neither training nor reference data, using only the top- $k$ scores and running statistics (counts, sums, and squared sums) from each partition per query, with cost independent of gallery size.
+THN requires only one-time training on pre-extracted embeddings (6–42 minutes on a single RTX A5000), adding at inference only a single $d_{\text{new}}\times d_{\text{new}}$ linear map $\rho$ (at most 16.8M parameters).
+
+7 Conclusion
+
+Our findings identify similarity score mismatch as a key challenge in mixed-database retrieval across heterogeneous models and modalities.
+We propose PoTAS, which aligns the high-score tails governing merge decisions through inference-time calibration and lightweight hard-negative adapter refinement.
+With minimal overhead, PoTAS is the only evaluated approach to outperform the old model on average throughout migration across diverse retrieval tasks, model upgrades, and adapter-based BCT methods, enabling incremental upgrades without sacrificing retrieval quality.
+
+References
+
+Appendix
+
+Appendix A Main results per test set
+
+Table 5 breaks down Tab. 1 by test set: COCO, Flickr30K, and Urban1k. Unlike COCO, Flickr30K, and LLaVA-LCS-558K (training corpus), Urban1k contains long, detailed captions. The results follow the same trend as Tab. 1 : across nearly all backward systems and test sets, our method achieves substantially larger gains over plain rank merging than the global map or z-score normalization, outperforming all baselines on every upgrade except one. The exception is E5-V $\rightarrow$ UniME on Urban1k with MKP-Adapter, where the old encoder already handles long captions well and plain rank merging approaches the performance of the new model alone. Our method performs slightly worse in this case.
+
+Backward system CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean Gain
+
+COCO
+
+RQT [ 32 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.440 0.560 0.350 0.445 0.449
+
++ global map 0.492 0.576 0.344 0.500 0.478 $+0.029$
+
++ z-score [ 25 ] 0.476 0.508 0.371 0.483 0.459 $+0.011$
+
++ Ours 0.578 0.610 0.477 0.567 0.558 $+0.109$
+
+Drift-Adapter [ 36 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.443 0.522 0.306 0.466 0.434
+
++ global map 0.463 0.497 0.387 0.443 0.448 $+0.013$
+
++ z-score [ 25 ] 0.489 0.500 0.393 0.481 0.466 $+0.031$
+
++ Ours 0.579 0.611 0.476 0.558 0.556 $+0.122$
+
+MKP-Adapter [ 2 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.461 0.574 0.376 0.476 0.472
+
++ global map 0.480 0.549 0.433 0.448 0.477 $+0.005$
+
++ z-score [ 25 ] 0.512 0.516 0.411 0.507 0.487 $+0.015$
+
++ Ours 0.590 0.616 0.479 0.575 0.565 $+0.093$
+
+MCL [ 32 ] 0.480 0.534 0.373 0.456 0.461
+
+Flickr30K
+
+RQT [ 32 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.624 0.808 0.569 0.621 0.656
+
++ global map 0.755 0.850 0.588 0.761 0.739 $+0.083$
+
++ z-score [ 25 ] 0.790 0.839 0.672 0.785 0.771 $+0.116$
+
++ Ours 0.842 0.862 0.757 0.807 0.817 $+0.162$
+
+Drift-Adapter [ 36 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.641 0.842 0.538 0.703 0.681
+
++ global map 0.724 0.751 0.679 0.616 0.692 $+0.011$
+
++ z-score [ 25 ] 0.783 0.837 0.702 0.749 0.768 $+0.087$
+
++ Ours 0.842 0.861 0.759 0.798 0.815 $+0.134$
+
+MKP-Adapter [ 2 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.701 0.860 0.653 0.726 0.735
+
++ global map 0.746 0.819 0.729 0.624 0.729 $-0.005$
+
++ z-score [ 25 ] 0.825 0.850 0.727 0.799 0.800 $+0.066$
+
++ Ours 0.850 0.867 0.763 0.816 0.824 $+0.089$
+
+MCL [ 32 ] 0.753 0.809 0.637 0.682 0.720
+
+Urban1k
+
+RQT [ 32 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.518 0.867 0.447 0.523 0.589
+
++ global map 0.788 0.884 0.427 0.686 0.696 $+0.108$
+
++ z-score [ 25 ] 0.756 0.817 0.565 0.723 0.715 $+0.127$
+
++ Ours 0.815 0.894 0.654 0.760 0.781 $+0.192$
+
+Drift-Adapter [ 36 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.548 0.830 0.386 0.564 0.582
+
++ global map 0.634 0.613 0.494 0.495 0.559 $-0.023$
+
++ z-score [ 25 ] 0.703 0.786 0.560 0.643 0.673 $+0.091$
+
++ Ours 0.814 0.896 0.647 0.752 0.777 $+0.196$
+
+MKP-Adapter [ 2 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.577 0.914 0.472 0.622 0.646
+
++ global map 0.642 0.755 0.590 0.510 0.624 $-0.022$
+
++ z-score [ 25 ] 0.771 0.867 0.593 0.737 0.742 $+0.096$
+
++ Ours 0.830 0.907 0.649 0.780 0.792 $+0.145$
+
+MCL [ 32 ] 0.603 0.784 0.472 0.557 0.604
+
+Table 5: Main results per test set. Table 1 (Recall@1 AUC over the backfill, both directions)
+on each test set separately: COCO, Flickr30K and Urban1k; Tab. 1 is their mean. Each backward method uses plain rank merging ( $\mathrm{RM}_{\text{bc}}$ ) in its first row. + Ours: our method,
+PoTAS. Gain: mean AUC minus that of $\mathrm{RM}_{\text{bc}}$ of the same method. Best per method in bold.
+
+Figure 5 shows performance throughout backfilling for each backward system. It follows the findings of the manuscript: only our method consistently performs well across backward adapters and upgrades, and PoTAS achieves the highest AUC in every panel. In contrast, each baseline normalization fails in certain settings. Z-score normalization underperforms plain rank merging on E5-V $\rightarrow$ UniME for nearly every backward system and test set. On CLIP-B/16 $\rightarrow$ CLIP-L and CLIP-L $\rightarrow$ GME, z-score normalization helps only late in the backfill. Right after migration starts ( $t=0.1$ ), it falls to or below the old model alone for every backward system. On CLIP-L $\rightarrow$ GME it rises above the old model only from $t=0.2$ – $0.5$ , depending on the backward system, and on CLIP-B/16 $\rightarrow$ CLIP-L it stays at or below the old model through the whole backfill. Near the end it levels off again: at $t=0.9$ on CLIP-L $\rightarrow$ GME, it is below plain rank merging for every backward system. Both ends are where one partition is small. Z-score normalization standardizes each partition regardless of its size, so it likely removes the partition-size effect that TMC keeps with its partition-aware depths ( Sec. 5 ). The global map similarly underperforms on E5-V $\rightarrow$ UniME and CLIP-L $\rightarrow$ GME with MKP-Adapter and Drift-Adapter across all test sets, with the largest degradation on Urban1k.
+
+Figure 5 : Calibration curves averaged over COCO, Flickr30K and Urban1k (both directions, the six test sets
+and directions weighted equally, as in Tab. 1 ), for MKP-Adapter (top), RQT (middle)
+and Drift-Adapter (bottom) as the backward system, as in Fig. 3 ; the global map is fitted on
+LLaVA-LCS-558K. Dashed: old and new model alone; box: AUC.
+
+Appendix B Ablations for every backward system
+
+TMC THN CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean $\Delta$
+
+Backward system: MKP-Adapter
+
+✓ ✓ 0.757 0.797 0.630 0.724 0.727
+
+✓ ✗ 0.746 0.789 0.587 0.717 0.710 $-0.017$
+
+✗ ✓ 0.678 0.773 0.630 0.560 0.660 $-0.067$
+
+✗ ✗ 0.623 0.708 0.584 0.527 0.610 $-0.117$
+
+Backward system: RQT
+
+✓ ✓ 0.745 0.789 0.629 0.711 0.719
+
+✓ ✗ 0.702 0.770 0.541 0.681 0.673 $-0.045$
+
+✗ ✓ 0.676 0.768 0.622 0.595 0.665 $-0.054$
+
+✗ ✗ 0.678 0.770 0.453 0.649 0.638 $-0.081$
+
+Backward system: Drift-Adapter
+
+✓ ✓ 0.745 0.789 0.628 0.703 0.716
+
+✓ ✗ 0.706 0.770 0.562 0.645 0.671 $-0.046$
+
+✗ ✓ 0.658 0.731 0.610 0.547 0.637 $-0.079$
+
+✗ ✗ 0.607 0.620 0.520 0.518 0.566 $-0.150$
+
+Table 6: Main ablation for every backward system ( Tab. 2 ; Recall@1 AUC, $\Delta$ relative
+to Ours, gray; TMC and THN are ours). THN trains each backward system’s adapter with THN; TMC ✗: the global
+map, one affine map fitted once on LLaVA-LCS-558K (no test data), in place of TMC.
+
+(i) (ii) (iii) CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean $\Delta$
+
+Backward system: MKP-Adapter
+
+✓ ✓ ✓ 0.746 0.789 0.587 0.717 0.710
+
+✗ ✓ ✓ 0.702 0.753 0.586 0.682 0.681 $-0.029$
+
+✓ ✗ ✓ 0.706 0.750 0.550 0.677 0.671 $-0.039$
+
+✓ ✓ ✗ 0.736 0.785 0.584 0.701 0.701 $-0.008$
+
+Backward system: RQT
+
+✓ ✓ ✓ 0.702 0.770 0.541 0.681 0.673
+
+✗ ✓ ✓ 0.667 0.719 0.529 0.650 0.641 $-0.032$
+
+✓ ✗ ✓ 0.669 0.734 0.507 0.649 0.640 $-0.034$
+
+✓ ✓ ✗ 0.685 0.765 0.527 0.656 0.658 $-0.015$
+
+Backward system: Drift-Adapter
+
+✓ ✓ ✓ 0.706 0.770 0.562 0.645 0.671
+
+✗ ✓ ✓ 0.627 0.696 0.545 0.573 0.610 $-0.061$
+
+✓ ✗ ✓ 0.672 0.736 0.525 0.624 0.639 $-0.031$
+
+✓ ✓ ✗ 0.680 0.762 0.548 0.620 0.653 $-0.018$
+
+Table 7: Ablation of TMC-only (ours) for every backward system. Table 3 for each backward system
+separately: one part removed at a time (Recall@1 AUC; $\Delta$ relative to Ours (TMC), gray). (i) Tail-focused
+alignment, ✗: whole distributions; (ii) partition-aware depth, ✗: the same depth in both partitions, the
+best $k$ of a sweep over 2 to 500 for each backward system; (iii) query-adaptive intercept, ✗: $\beta=0$ .
+
+Tail depth $k$ 2 5 10 20 50 100 200 500
+
+Same depth 0.650 0.648 0.640 0.628 0.610 0.613 0.623 0.634
+
+TMC 0.685 (default setting: $k=20$ , $k^{\prime}=50$ )
+
+Table 8: Tail depth of TMC. Setting of Tab. 3 (Recall@1 AUC, mean over the four upgrades and the
+three backward systems without THN). Same depth: both partitions use their top- $k$ , for each depth $k$ (and $k^{\prime}=2.5k$ for the per-query intercept); the best ( $k=2$ , bold) is the one used for (ii) ✗ in Tab. 3 . TMC (gray): its default setting only, $k=20$ split by partition size as $k_{n}=\operatorname{round}(kt)$ , $k_{o}=\operatorname{round}(k(1-t))$ ( Eq. 6 ), and $k^{\prime}=50$ .
+
+B.1 Detailed results on main ablation and TMC
+
+Main ablation. Table 6 reports the results of Tab. 2 for each backward system, confirming the overall trend: both TMC and THN consistently contribute to performance across all backward systems. Each independently improves the mean AUC, removing either leads to a substantial drop, and removing both results in the largest degradation.
+
+Ablation of TMC. Table 7 reports the standalone ablation results of TMC (without THN) for each backward system, extending Tab. 3 . Removing any of the three components reduces AUC across all backward systems. Partition-aware depth is particularly important for MKP-Adapter and RQT, while tail-focused alignment has the largest impact on Drift-Adapter. These results demonstrate that all three components contribute to TMC’s effectiveness.
+
+Tail depth. Table 8 varies the tail depth $k$ when both partitions use the same depth, and compares it with TMC’s partition-aware depths at its default setting ( $k=20$ , $k^{\prime}=50$ ). Among the same depths, $k=2$ performs best and is therefore used for (ii) ✗ in Tab. 3 . TMC outperforms the same depth at every $k$ .
+
+B.2 Ablation of THN
+
+Variant CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean
+
+MKP-Adapter
+
+Ours 0.757 0.797 0.630 0.724 0.727
+
+no bank 0.753 0.794 0.628 0.721 0.724
+
+free $\rho$ 0.754 0.792 0.627 0.721 0.724
+
+own loss 0.736 0.786 0.569 0.705 0.699
+
+$\mathcal{L}_{\text{MCL}}$ 0.723 0.774 0.567 0.712 0.694
+
+start (no fine-tuning) 0.746 0.789 0.587 0.717 0.710
+
+RQT
+
+Ours 0.745 0.789 0.629 0.711 0.719
+
+no bank 0.739 0.785 0.626 0.709 0.715
+
+free $\rho$ 0.740 0.782 0.626 0.707 0.714
+
+own loss 0.713 0.772 0.564 0.693 0.686
+
+$\mathcal{L}_{\text{MCL}}$ 0.704 0.766 0.563 0.697 0.682
+
+start (no fine-tuning) 0.702 0.770 0.541 0.681 0.673
+
+Drift-Adapter
+
+Ours 0.745 0.789 0.628 0.703 0.716
+
+no bank 0.744 0.789 0.627 0.700 0.715
+
+free $\rho$ 0.740 0.785 0.623 0.699 0.712
+
+own loss 0.718 0.773 0.562 0.655 0.677
+
+$\mathcal{L}_{\text{MCL}}$ 0.722 0.774 0.567 0.704 0.692
+
+start (no fine-tuning) 0.706 0.770 0.562 0.645 0.671
+
+Table 9: Ablation of THN (ours) for every backward system : the rows of Tab. 4 and further
+variants with each backward system as the start, per upgrade (Recall@1 AUC with TMC, COCO, Flickr30K and Urban1k in
+both directions), and their mean.
+
+Table 9 breaks Tab. 4 down by backward system and upgrade, with further variants. Ours
+is PoTAS: the backward system fine-tuned with $\mathcal{L}_{\text{THN}}$ ( Eq. 10 ) and merged with TMC.
+We first remove parts of THN. “No bank” trains without the negative bank, and “free $\rho$ ” still trains $\rho$ but without its regularizer toward the identity ( Sec. 5 ). Each lowers the mean AUC slightly for every backward system.
+We then replace the objective, fine-tuning each backward system with its adapter’s own objective (“own loss”) or
+with $\mathcal{L}_{\text{MCL}}$ . Either changes the mean AUC little from the starting point without fine-tuning, or even lowers it (MKP-Adapter), whereas fine-tuning with $\mathcal{L}_{\text{THN}}$ considerably improves mean AUC and achieves the best mean AUC for every backward system.
+
+Appendix C Calibration baselines vs TMC
+
+Calibration Scores RQT MKP Drift Avg
+
+None ( $\mathrm{RM}_{\text{bc}}$ ) – 0.564 0.618 0.566 0.583
+
+Global (LLaVA-LCS-558K, fixed for all $t$ )
+
+Linear regression whole 0.461 0.616 0.539 0.539
+
+Linear regression top-20 0.529 0.641 0.571 0.580
+
+Platt scaling [ 28 ] whole 0.634 0.656 0.606 0.632
+
+Isotonic regression [ 38 ] whole 0.640 0.654 0.609 0.634
+
+Moment matching whole 0.638 0.610 0.566 0.605
+
+Moment matching top-20 0.619 0.691 0.624 0.645
+
+Test statistics (current query only)
+
+Z-score / AS-norm [ 25 ] whole 0.649 0.676 0.636 0.654
+
+Z-score / AS-norm [ 25 ] top-20 0.606 0.636 0.609 0.617
+
+RRF [ 3 ] ranks 0.455 0.480 0.461 0.465
+
+Ours (current query + running statistics)
+
+TMC size-scaled tails 0.673 0.710 0.671 0.685
+
+Table 10 : Calibration baselines. Setting of Tab. 1 (Recall@1 AUC, mean over the four upgrades),
+backward systems without THN (MKP: MKP-Adapter, Drift: Drift-Adapter). Moment matching maps the new system’s scores to the
+old system’s mean and standard deviation. Z-score / AS-norm standardizes each partition’s whole list (its top 1000 scores) or its top-20 (TMC’s tail depth) per query
+(metasearch’s zero-mean unit-variance normalization [ 25 ] , and query-side AS-norm [ 23 ] );
+since each item lies in one list, the merge compares the two top-1 z-scores. Reciprocal rank fusion (RRF [ 3 ] ) gives both partitions’ top-1 the same value, so the merge picks either at random. Global maps use 8,000 LLaVA-LCS-558K queries against 8,000 of its items as references.
+Scores: which scores the map is fitted to; Platt scaling [ 28 ] and isotonic
+regression [ 38 ] map
+each system’s score to P(relevant). Best per column in bold.
+
+R@5 R@10
+
+Backward system CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean
+
+RQT [ 32 ] 0.621 0.905 0.636 0.665 0.706 0.647 0.942 0.698 0.716 0.751
+
++ global map 0.857 0.917 0.692 0.839 0.826 0.909 0.952 0.771 0.889 0.880
+
++ z-score [ 25 ] 0.854 0.889 0.767 0.850 0.840 0.905 0.932 0.839 0.900 0.894
+
++ Ours 0.905 0.930 0.836 0.891 0.891 0.943 0.960 0.895 0.931 0.932
+
+Drift-Adapter [ 36 ] 0.673 0.892 0.615 0.743 0.731 0.726 0.933 0.692 0.797 0.787
+
++ global map 0.776 0.823 0.744 0.639 0.745 0.834 0.891 0.819 0.688 0.808
+
++ z-score [ 25 ] 0.846 0.883 0.777 0.815 0.830 0.899 0.928 0.847 0.871 0.886
+
++ Ours 0.903 0.931 0.835 0.880 0.887 0.941 0.960 0.894 0.923 0.930
+
+MKP-Adapter [ 2 ] 0.747 0.921 0.724 0.797 0.797 0.812 0.953 0.800 0.857 0.855
+
++ global map 0.804 0.898 0.803 0.659 0.791 0.863 0.943 0.868 0.718 0.848
+
++ z-score [ 25 ] 0.876 0.902 0.795 0.862 0.859 0.922 0.940 0.861 0.909 0.908
+
++ Ours 0.911 0.933 0.836 0.893 0.893 0.946 0.962 0.895 0.932 0.934
+
+MCL [ 32 ] 0.802 0.888 0.726 0.755 0.793 0.862 0.930 0.808 0.822 0.855
+
+Table 11: Recall@5 and Recall@10. Area under the R@5 and R@10 curves over the backfill in the image–text
+setting of Tab. 1 (COCO, Flickr30K and Urban1k, both directions). Rows as in Tab. 1 . Best per method
+in bold.
+
+Table 10 compares TMC with alternative methods for aligning the two systems’ scores before merging, evaluated for each backward system without THN (the last row is TMC alone).
+These methods differ in which scores are used to fit the transformation and when it is fitted. We discuss the results averaged over the three backward systems below.
+
+No calibration. “None ( $\mathrm{RM}_{\text{bc}}$ )” (first row) compares the raw cosine similarities of the two lists, the plain rank merge.
+
+Global (LLaVA-LCS-558K, fixed for all $t$ ). These methods fit one map per upgrade, backward system and retrieval direction only on LLaVA-LCS-558K, the adapters’ training data, with no
+test data: 8,000 of its queries are scored by both systems against 8,000 of its items as references (the
+new system with the new embeddings, the backward system with $h(\mathbf{q}^{\text{new}})$ against the old
+embeddings), and the map is then applied unchanged at every $t$ . “Whole” fits a map to all these scores, and
+“top-20” to each query’s top-20 scores.
+
+With pair information. The first three methods are fitted with the pairs of LLaVA-LCS-558K: linear
+regression uses the two systems’ scores of the same query–item pair, and Platt scaling [ 28 ] and isotonic
+regression [ 38 ] use which item is each query’s pair as relevance labels.
+“Linear regression”, the most basic, maps the new system’s scores affinely, $as+b$ , fitted by least squares
+to the backward system’s score of the same query–item pair, over all pairs (“whole”) or over the new system’s
+top-20 items of each query (“top-20”).
+“Platt scaling” [ 28 ] extends it to probabilities: it passes an affine function of each
+system’s score through the logistic function, $\sigma(\alpha s+\gamma)$ , which maps the score to the probability that
+the item is relevant, and fits $\alpha$ and $\gamma$ to relevance labels rather than to the other system’s scores,
+minimizing the binary cross-entropy. Each query’s paired item is relevant (8,000 pairs) and every other query–item
+pair is irrelevant (2 million of them sampled at random, each weighted to stand for all $8{,}000\times 7{,}999$ ); the
+fit is per system and over all these scores (“whole”). “Isotonic regression” [ 38 ] drops the functional form as well and assumes only that a higher score never means a lower probability of relevance.
+It fits to the same weighted labels the non-decreasing function of the score closest to them in weighted least
+squares, found by pool adjacent violators: going up the sorted training scores, wherever the fitted values would
+decrease, adjacent scores are pooled into one block whose value is the weighted mean of their labels, the fraction of
+relevant pairs in the block, until the values never decrease. The result is a non-decreasing step function, the
+empirical probability of relevance of each block; at test time a score is mapped by linear interpolation between
+the blocks, and clipped to the end values outside the range of the training scores.
+For both, the merge compares the probabilities of the two top-1s.
+
+“Moment matching” is the version that needs no pairs: it fits the affine map, $as+b$ , from the two score distributions alone, matching the
+mean and standard deviation of the new system’s scores to those of the backward system, $a=\operatorname{std}^{\text{old}}/\operatorname{std}^{\text{new}}$ and $b=\operatorname{mean}^{\text{old}}-a\operatorname{mean}^{\text{new}}$ (“whole” is the default setting, the global map of Tab. 1 ).
+
+Unlike TMC, all these maps are fixed once fitted: they follow neither the test queries, nor the sizes of the
+partitions, which change with $t$ , nor the individual query. Except for the top-20 variants, they are also fitted
+over all scores, most of them of irrelevant items, rather than at the top of each list where the merge decides; and
+the first three need pair information, which TMC does not.
+
+Test statistics (current query only). These methods are fitted at test time to the current query’s two lists, with no other data.
+“Z-score / AS-norm” is the test-time version of global moment matching: rather than matching distributions of
+LLaVA-LCS-558K, it standardizes each of the two separate partitions, the new system’s scores over the migrated
+items and the backward system’s scores over the remaining ones, by the mean and standard deviation of the current
+query’s top- $N$ scores in that partition, $(s-\mu)/\sigma$ , and compares the two top-1 z-scores.
+This is the zero-mean, unit-variance normalization of metasearch [ 25 ] , known
+as Z-normalization (Z-norm) in speaker verification [ 1 ] , and query-side AS-norm [ 34 , 23 ] , which standardizes a score by the query’s top- $N$ cohort; since each item
+lies in exactly one partition, both reduce to this comparison.
+“Whole” is the default setting, the z-score normalization baseline of Tab. 1 : it takes $N=1000$ , the same setup as in [ 25 ] ; “top-20” takes $N=20$ , TMC’s tail depth. “RRF”, reciprocal rank fusion [ 3 ] ,
+replaces each score by $1/(60+r)$ with $r$ the rank in its list.
+It gives the two top-1s the same value, so the merge picks either at random (a tie counts half for each).
+
+TMC is fitted at test time from score statistics alone, without
+training data, but it differs from them in three ways ( Sec. 5.2 ). First, rather than standardizing each partition by its own statistics, it maps one
+system’s scores onto the other’s with a scale and an intercept. Standardization
+divides each partition’s scores by the mean and standard deviation of its own top- $N$ scores, but these statistics are not comparable across partitions: the more items a
+partition holds, the higher its top- $N$ scores tend to be. Standardizing each partition
+by its own statistics can therefore suppress the naturally higher top scores of the larger
+partition. Under random migration, the larger partition is more likely to contain the
+relevant item, so these higher scores reflect a genuine advantage, which TMC preserves.
+Second, it matches only the upper tails, where the merge is decided, at depths proportional to the partition sizes, $k_{n}=\operatorname{round}(kt)$ and $k_{o}=\operatorname{round}(k(1-t))$ , so that both tails cover the same top fraction of their partitions. The global maps and z-score normalization, by contrast, use all scores or a fixed depth (the top-20), regardless of the partition’s size or where the merge is decided.
+Third, its scale is pooled over all queries served so far through running statistics, and only its intercept adapts to the current query, shrunk toward the pooled intercept by $\beta$ .
+
+Results. TMC performs best for every backward system. Among the global maps, regressing one
+system’s scores on the other’s performs on par with or below the raw merge, while mapping
+each system’s scores to a probability of relevance improves on the raw merge but still
+falls short of TMC. For moment matching, matching the upper tails rather than the whole
+distributions helps on average, but a fixed map adapts neither to the test queries nor to
+the partitions. Among the methods fitted on test statistics, z-score normalization over
+nearly the whole list is the strongest baseline on average, and restricting it to the
+top-20 makes it worse: a fixed depth covers a larger fraction of the smaller partition
+than of the larger one, so the two tails are not comparable. Over the course of the backfill
+( Fig. 3 ), z-score normalization reduces the early drop of the raw
+merge (in certain cases) but does not eliminate it, and its AUC remains below that of TMC on every upgrade
+( Tab. 2 ). Across backward methods ( Fig. 4 ), it usually improves over the raw merge and the global map but remains well below TMC.
+RRF falls below even the raw merge: it assigns the same score
+to each partition’s top item, so the top of the merged list is decided by tie-breaking
+rather than by the scores or the partition sizes. With disjoint partitions, RRF in fact
+reduces to interleaving the two lists.
+
+Appendix D Recall@5 and Recall@10
+
+Table 11 repeats the image–text part of Tab. 1 at Recall@5 and
+Recall@10. The results follow the Recall@1 trend of Tab. 1 : at both
+cutoffs, + Ours performs best in every column for every backward method and remains
+above MCL.
+
+Appendix E Sensitivity of the settings
+
+Setting Ours (TMC) Ours
+
+$k$ , the others at their defaults
+
+$k=5$ 0.709 0.725
+
+$k=10$ 0.709 0.726
+
+$k=20$ 0.710 0.727
+
+$k=50$ 0.710 0.728
+
+$k=100$ 0.710 0.727
+
+$k^{\prime}$ , the others at their defaults
+
+$k^{\prime}=10$ 0.705 0.723
+
+$k^{\prime}=20$ 0.707 0.725
+
+$k^{\prime}=50$ 0.710 0.727
+
+$k^{\prime}=100$ 0.709 0.727
+
+$k^{\prime}=200$ 0.708 0.725
+
+$\beta$ , the others at their defaults
+
+$\beta=0$ 0.701 0.720
+
+$\beta=0.25$ 0.705 0.724
+
+$\beta=0.5$ 0.708 0.726
+
+$\beta=0.75$ 0.710 0.727
+
+$\beta=1$ 0.708 0.725
+
+oracle: $k{=}50$ , $k^{\prime}{=}50$ , $\beta{=}0.75$ 0.710 0.728
+
+no calibration ( $\mathrm{RM}_{\text{bc}}$ ) 0.618 0.709
+
+Table 12: Sensitivity of TMC’s settings. Recall@1 AUC, mean of the four upgrades; MKP-Adapter as the backward
+system (trained with THN in the last column). Test: COCO, Flickr30K and Urban1k, both
+directions. Oracle: the best setting on the test set, searched over the full grid $k\in\{5,\dots,100\}$ , $k^{\prime}\in\{10,\dots,200\}$ , $\beta\in\{0,\dots,1\}$ . Gray: the paper’s setting.
+
+TMC uses one setting, $k=20$ , $k^{\prime}=50$ and $\beta=0.75$ , for every upgrade, backward system and test set. Table 12 changes one of them at a time. The test AUC changes little, both with MKP-Adapter alone and with
+THN, and with MKP-Adapter alone every setting stays far above the plain rank merge.
+TMC is thus robust to its hyperparameters with MKP-Adapter, the backward system tested here.
+
+Appendix F Forward-compatible backfilling (FCT)
+
+Figure 6 : Forward-compatible backfilling (FCT) against ours. Recall@1 over the backfill, averaged over COCO
+and Flickr30K in both directions. FCT [ 31 ] (without side information) stores every unmigrated
+item as $\psi(\mathbf{x}^{\text{old}})$ , its old embedding mapped into the new space by a forward map $\psi$ (old to new, the opposite direction of the backward adapter $h$ ), and searches one index with the new query; $\psi$ is linear (least squares) or an MLP trained by cosine regression, on the same LLaVA-LCS-558K pairs as the backward adapters. Ours: MKP-Adapter trained with THN, merged with TMC. Dashed: old and new model alone.
+Box: AUC.
+
+FCT [ 31 ] avoids rank merging by mapping embeddings in the opposite direction from backward adapters ( Sec. 2 ).
+While a backward adapter $h$ maps new embeddings to the old space, FCT learns a forward map $\psi$ from the old space to the new one.
+Before backfilling begins, FCT transforms every gallery item’s old embedding $\mathbf{x}^{\text{old}}$ into $\psi(\mathbf{x}^{\text{old}})$ .
+Queries are then encoded only by the new model and search a single index containing $\psi(\mathbf{x}^{\text{old}})$ for unmigrated items and $\mathbf{x}^{\text{new}}$ for migrated ones.
+As backfilling proceeds, the mapped embeddings are replaced by new embeddings item by item, eliminating the need for rank merging.
+FCT can also feed $\psi$ side information, an extra feature of each item extracted from the raw data by a separately trained model; this is very expensive, since it needs another encoder pass over every gallery item and another stored vector per item, so we evaluate FCT without side information. Its $\psi$ maps the old embedding alone, either a linear map fitted by least squares or an MLP trained with cosine regression, both on the same embedding pairs as the backward adapters.
+
+It is worth noting that FCT must transform the entire old gallery before the new model
+can serve queries ( Sec. 1 ), a preprocessing cost that grows with the gallery
+size. Even with this costly preprocessing, FCT falls well short of PoTAS. Figure 6 compares the two on four upgrades on COCO and Flickr30K, the
+datasets on which FCT was originally evaluated. PoTAS achieves a higher AUC on every
+upgrade and, on average, a higher Recall@1 at $t=0$ .
+
+Appendix G Random seeds
+
+Backward system CLIP-L $\rightarrow$ UniME E5-V $\rightarrow$ UniME CLIP-B/16 $\rightarrow$ CLIP-L CLIP-L $\rightarrow$ GME Mean
+
+RQT [ 32 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.528 $\pm$ 0.001 0.746 $\pm$ 0.001 0.456 $\pm$ 0.002 0.530 $\pm$ 0.001 0.565 $\pm$ 0.001
+
++ TMC 0.702 $\pm$ 0.002 0.773 $\pm$ 0.002 0.541 $\pm$ 0.001 0.680 $\pm$ 0.001 0.674 $\pm$ 0.001
+
++ Ours 0.745 $\pm$ 0.002 0.792 $\pm$ 0.002 0.629 $\pm$ 0.001 0.712 $\pm$ 0.001 0.720 $\pm$ 0.001
+
+Drift-Adapter [ 36 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.545 $\pm$ 0.001 0.734 $\pm$ 0.002 0.409 $\pm$ 0.003 0.580 $\pm$ 0.002 0.567 $\pm$ 0.001
+
++ TMC 0.707 $\pm$ 0.001 0.772 $\pm$ 0.002 0.563 $\pm$ 0.001 0.644 $\pm$ 0.001 0.672 $\pm$ 0.001
+
++ Ours 0.746 $\pm$ 0.001 0.792 $\pm$ 0.002 0.628 $\pm$ 0.001 0.704 $\pm$ 0.001 0.717 $\pm$ 0.001
+
+MKP-Adapter [ 2 ] ( $\mathrm{RM}_{\text{bc}}$ ) 0.580 $\pm$ 0.001 0.783 $\pm$ 0.001 0.500 $\pm$ 0.002 0.611 $\pm$ 0.002 0.619 $\pm$ 0.001
+
++ TMC 0.745 $\pm$ 0.001 0.790 $\pm$ 0.001 0.587 $\pm$ 0.001 0.715 $\pm$ 0.001 0.709 $\pm$ 0.000
+
++ Ours 0.757 $\pm$ 0.001 0.799 $\pm$ 0.002 0.630 $\pm$ 0.001 0.723 $\pm$ 0.001 0.727 $\pm$ 0.001
+
+Table 13: Random seeds. Recall@1 AUC in the image–text setting of Tab. 1 , mean $\pm$ standard
+deviation over five random seeds, each drawing both the migration order of the gallery and the arrival order of the
+queries (seed 0 is the one of Tab. 1 ). + TMC: the backward system as trained, merged with TMC.
+
+Unless stated otherwise, every result in the paper uses one random migration order of the gallery and one random arrival order of the queries. At each evaluated backfill fraction $t$ , the gallery partitions are fixed and the queries are served
+one at a time in this order; TMC’s running statistics start anew at each $t$ , each query using those of the queries served before it (the first query, its own tails). Repeating the evaluation over five random seeds, each drawing both orders ( Tab. 13 ), the standard deviation of the AUC over the seeds is small for every backward system, merged plainly, with TMC or with
+PoTAS, far smaller than the margins between them.
+
+Appendix H Non-random migration orders
+
+Migration order random least conf. clusters popular Mean
+
+MKP-Adapter [ 2 ]
+
+$\mathrm{RM}_{\text{bc}}$ 0.618 0.621 0.638 0.624 0.625
+
+Global map 0.610 0.609 0.626 0.613 0.615
+
+Z-score [ 25 ] 0.676 0.670 0.611 0.643 0.650
+
+Ours (TMC) 0.710 0.709 0.700 0.694 0.703
+
+Ours 0.727 0.727 0.716 0.709 0.720
+
+RQT [ 32 ]
+
+$\mathrm{RM}_{\text{bc}}$ 0.564 0.543 0.558 0.563 0.557
+
+Global map 0.638 0.646 0.651 0.639 0.643
+
+Z-score [ 25 ] 0.649 0.645 0.586 0.620 0.625
+
+Ours (TMC) 0.673 0.681 0.665 0.659 0.669
+
+Ours 0.719 0.722 0.707 0.700 0.712
+
+Drift-Adapter [ 36 ]
+
+$\mathrm{RM}_{\text{bc}}$ 0.566 0.565 0.571 0.569 0.567
+
+Global map 0.566 0.553 0.577 0.563 0.565
+
+Z-score [ 25 ] 0.636 0.637 0.577 0.608 0.614
+
+Ours (TMC) 0.671 0.673 0.663 0.652 0.664
+
+Ours 0.716 0.719 0.706 0.697 0.709
+
+Table 14: Non-random migration orders. Recall@1 AUC, mean of the four upgrades and of COCO, Flickr30K and
+Urban1k in both directions, for each backward adapter. Global map
+and z-score [ 25 ] : the score normalizations of Fig. 4 . Mean: over the four
+orders. Bold: best per column within each block. Confidence: the old model’s max softmax probability
+( $\tau{=}0.05$ ) of an item over the test queries’ old embeddings; least conf.: least confident items first (MCL’s and
+FastFill’s priority); clusters: 10 k-means clusters of the old gallery, migrated one after another;
+popular: most often in the old system’s top-10 for 8,000 LLaVA-LCS-558K queries first.
+
+Backfilling may migrate the gallery in a prioritized rather than a random order: MCL [ 32 ] and
+FastFill [ 9 ] prioritize items for which the old model
+is least confident, while practical systems may migrate popular items first
+or process the index shard by shard. In these cases, the migrated partition
+is no longer a uniformly random subset of the gallery.
+
+Table 14 compares four migration orders:
+
+Random : Items are migrated in uniformly random order,
+as in the rest of the paper.
+
+Least conf. : Items with the lowest confidence under the
+old model are migrated first, following MCL and FastFill.
+Without labels, we estimate confidence using only old embeddings,
+treating test queries as classes. For each gallery item, we apply
+softmax ( $\tau=0.05$ ) to its cosine similarities with all test queries
+and take the maximum probability as its confidence. Confidence is
+high when one query stands out clearly and low when the item is
+similarly close to many queries. Items are migrated in ascending
+order of confidence. The test queries are used solely to determine the shared migration
+order; no model parameters or global calibration maps are fitted
+using them.
+
+Clusters : Old gallery embeddings are partitioned into
+10 clusters using $k$ -means. Clusters are migrated in random order,
+with items within each cluster also randomly ordered, simulating
+shard-wise migration.
+
+Popular : Frequently retrieved items are migrated first.
+As the test sets lack query logs, we use 8,000 queries sampled from
+LLaVA-LCS-558K (images for I $\rightarrow$ T and captions for
+T $\rightarrow$ I), excluding the test queries. Each query is encoded
+by the old model and retrieves its top-10 gallery items by cosine
+similarity. An item’s popularity is the number of top-10 lists
+containing it. Items are migrated in descending popularity, with
+ties broken randomly.
+
+Averaged across upgrades, Ours achieves the best performance for every
+backward adapter under every migration order, consistently outperforming
+the raw merge, global map, and z-score normalization [ 25 ] .
+Z-score normalization, the strongest baseline under “random”, is the
+most sensitive to migration order, even falling below the raw merge
+with MKP-Adapter under “clusters”.
+
+Appendix I Gallery size and approximate search
+
+exhaustive search IVF search
+
+Distractors $\mathrm{RM}_{\text{bc}}$ Global map Z-score [ 25 ] Ours (TMC) Ours $\mathrm{RM}_{\text{bc}}$ Global map Z-score [ 25 ] Ours (TMC) Ours
+
+10K 0.597 0.598 0.627 0.676 0.695 0.583 0.584 0.650 0.659 0.676
+
+100K 0.549 0.551 0.580 0.632 0.656 0.541 0.541 0.607 0.621 0.643
+
+Full 0.482 0.488 0.520 0.562 0.591 0.476 0.481 0.525 0.554 0.583
+
+Table 15: Gallery size and approximate search. Recall@1 AUC, mean of the four upgrades, COCO and Flickr30K in
+both directions (one query per image for T $\rightarrow$ I), MKP-Adapter as the backward system (trained with THN in
+the Ours columns). The test gallery is extended by distractors from LLaVA-LCS-558K (captions for
+I $\rightarrow$ T, images for T $\rightarrow$ I), which migrate with it in a random order. Rows: the number of distractors added (Full: all of LLaVA-LCS-558K except the items used to fit the global maps). IVF: each system’s index has $4\sqrt{G}$ k-means lists and probes 1/32 of them; the merge sees only what the index returns, and TMC reads its tails from it
+(z-score normalization [ 25 ] likewise standardizes by the whole list returned from each partition, its top 1000). Global map, z-score:
+as in Fig. 4 .
+Bold: best per search setting.
+
+Since our main evaluations use relatively small test galleries,
+we further examine the scalability of our method to larger galleries
+and approximate nearest-neighbor search. Table 15 expands the test gallery of each upgrade with
+10K, 100K, or all LLaVA-LCS-558K items (except those used
+to fit the global maps) as distractors, under two search strategies.
+Since the distractors come from the adapters’ training corpus, this tests
+robustness to gallery size and approximate search, not generalization
+to unseen distractors. Exhaustive search , used throughout the rest of the paper,
+scores each query against every gallery item, returning exact
+top-ranked results. IVF search (inverted file index), a common approximate
+search strategy for large galleries, partitions each system’s
+gallery embeddings into $4\sqrt{G}$ lists using $k$ -means
+( $G$ : gallery size). For each query, it searches only the
+1/32 of lists whose centroids are closest to the query.
+Items outside the probed lists are excluded from both retrieval
+results and the score tails used by TMC. Relevant items
+may thus be missed, and tail statistics come from only a subset
+of each partition. Each system’s index is built once over the whole
+extended gallery, and each partition keeps only its own items from
+the returned list.
+
+Performance decreases for all methods as distractors are added,
+but Ours consistently achieves the best results at every gallery
+size under both search strategies.
+Under IVF search, most baselines lose some AUC, particularly
+on the smallest gallery, where fewer items are retrieved from
+the probed lists. In contrast, z-score normalization [ 25 ] improves under IVF search, as it standardizes scores using only
+the items returned by the index.
+
+Appendix J Score distributions in more detail
+
+(a) Homogeneous model, unimodal
+
+(b) Heterogeneous model, unimodal
+
+Figure 7 : MCL’s benchmarks, setup by setup (the seven setups of Fig. 1 a; our reproduction, App. K ). Distributions: each query’s top-1 score in the old and in the new system.
+Curves: Recall@1 (top-1
+accuracy with class labels) over the backfill with MCL’s old-model-confidence order and a raw merge, for the rank
+merge ( $\mathrm{RM}_{\text{old}}$ ) and MCL (our reproduction); dashed: the old and the new model alone; box: area under the curve.
+Solid: MCL’s item-by-item order; dash-dot, open markers: the same models with all of a query’s correct items in
+one partition, whole classes migrated as blocks in random order.
+
+Figure 8 : What separates the two systems’ top-1 distributions, and what it does to the merge. Image-to-text, text-to-image, text-to-text and image-to-image retrieval on
+COCO for an upgrade within one model family (E5-V $\rightarrow$ UniME) and one across families
+(CLIP-L $\rightarrow$ UniME). Top: each
+query’s top-1 score in the old and the new system. Bottom: Recall@1 of $\mathrm{RM}_{\text{old}}$ over the backfill, random order; box: its AUC. We omit MCL for clarity, as its multimodal extension does not exhibit a consistent trend across these tasks ( App. K ), which could obscure the comparison. I $\rightarrow$ I uses class-level labels: an image is relevant if it shares the query’s primary COCO category, the one covering the largest area in the image. Dashed: the old and the new
+model alone.
+
+Figure 7 presents setup-wise results from our reproduction
+of MCL’s benchmarks ( App. K ).
+Under MCL’s original protocol (solid lines), the two top-1 score
+distributions overlap in every setup except CIFAR-100
+R18 $\rightarrow$ ViT-B/32. The naive rank merge ( $\mathrm{RM}_{\text{old}}$ ) outperforms
+the old model from the onset of migration, with MCL performing even
+better. This protocol is relatively forgiving: under class-level
+relevance, each query has 49 (ImageNet-1K) to 99 (CIFAR-100,
+Places-365) correct items, and item-wise migration tends
+to distribute them across both partitions.
+
+To examine a more challenging setting, we migrate entire classes
+as blocks in random order (dash-dot lines). This places all correct
+items for a given query in a single partition, as in instance-level
+retrieval. Although the endpoints remain unchanged, many more setups
+now exhibit a sharp performance drop at the onset of migration,
+with both methods falling below the straight line connecting their
+endpoints. This behavior closely resembles what we observe in
+our realistic retrieval scenarios
+( Fig. 1 b; see also Fig. 2 c).
+
+Figure 8 further examines similarity score distribution
+mismatch across modalities and model families on COCO, comparing
+an intra-family upgrade (E5-V $\rightarrow$ UniME) with an
+inter-family upgrade (CLIP-L $\rightarrow$ UniME).
+First, in cross-modal retrieval (left two columns), the top-1
+score distributions exhibit a larger mismatch for the inter-family
+upgrade (bottom row) than for the intra-family upgrade (top row),
+although each is represented by a single upgrade.
+For CLIP-L $\rightarrow$ UniME, the distributions are nearly disjoint,
+with the new model consistently producing higher top-1 scores,
+whereas E5-V $\rightarrow$ UniME exhibits a smaller shift.
+Second, for the inter-family upgrade, the mismatch is much more
+pronounced in cross-modal than in unimodal retrieval (right two
+columns). For the intra-family upgrade, however, image-to-image
+retrieval exhibits a shift comparable to that of cross-modal
+retrieval. Notably, in text-to-text retrieval, the distributions nearly
+coincide for both upgrades, allowing $\mathrm{RM}_{\text{old}}$ to improve
+almost linearly from the old to the new model, as in MCL’s
+original setups ( Fig. 1 a).
+
+Appendix K MCL reproduction
+
+MCL’s benchmarks. Figure 1 a and Fig. 7 reproduce seven setups of [ 32 ] on ImageNet-1K, CIFAR-100
+and Places-365 with MCL’s default settings: as in [ 32 ] , MCL is trained with class labels on the training
+set of each benchmark and evaluated in Recall@1 (CMC@1) with its old-model-confidence migration order. Our reproduction closely matches the reported results for both $\mathrm{RM}_{\text{old}}$ and MCL across most setups (within 2.7 AUC points), with a larger discrepancy
+for MCL on CIFAR-100 R18 $\rightarrow$ R50, where ours is 9.3 points higher.
+Conversely, our reproduction of MCL’s Market-1501 setups yielded substantially
+lower results than those reported.
+These discrepancies may stem from backbone-specific configurations that are
+not fully specified in the original paper.
+To avoid comparing against potentially unrepresentative baselines, we omit MCL’s Market-1501 setups.
+
+MCL in our setups. Since image–caption datasets lack class labels, we treat each
+image–caption pair as a separate class, using the paired item
+as the positive and all other items in the batch as negatives.
+LLaVA-LCS-558K, on which MCL is trained, pairs each image with one
+caption, so each anchor has exactly one positive.
+We otherwise follow MCL’s original method and default settings.
+For cross-modal retrieval, we train MCL bidirectionally, using
+images as anchors against captions (I $\rightarrow$ T) and captions
+as anchors against images (T $\rightarrow$ I), summing the two losses.
+
+Why MCL underperforms in our setups. Unlike on its original benchmarks, MCL falls well below PoTAS on our upgrades ( Tab. 1 ).
+Moreover, its performance relative to the naive rank merge
+( $\mathrm{RM}_{\text{old}}$ ) shows no consistent trend across tasks, test sets,
+or upgrades: MCL outperforms $\mathrm{RM}_{\text{old}}$ in some cases (mostly
+T $\rightarrow$ I) but underperforms it in others (mostly
+T $\rightarrow$ T).
+We attribute this to two possible factors.
+First, our implementation is a straightforward multimodal extension
+of MCL, which was originally designed for unimodal retrieval.
+Extending it to cross-modal retrieval may require a more sophisticated
+approach than simply summing bidirectional (I $\rightarrow$ T and
+T $\rightarrow$ I) contrastive losses.
+More importantly, MCL’s original benchmarks use in-domain training
+data, whereas our experiments train on a separate image–caption
+corpus and evaluate on COCO, Flickr30K, and Urban1k.
+This domain gap may be a major factor behind its weaker and less
+consistent performance.

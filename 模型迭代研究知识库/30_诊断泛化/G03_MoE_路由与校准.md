@@ -71,4 +71,4 @@ ECE使用15个等宽top-class置信度箱。CIFAR困难子集是人类最大类�
 
 Prop4.1, Eq4–8, Tables1–3 PDFp7, AppendixB/C/D3–D5。引用作者次序时以所读PDF为准。
 
-[论文版本页](https://arxiv.org/abs/2606.20544) · [v1 全文](https://arxiv.org/pdf/2606.20544v1) · [本地原文](<G03_MoE_2606.20544v1.pdf>) · [代码](https://github.com/ginawong/calibrated_moe)
+[论文版本页](https://arxiv.org/abs/2606.20544) · [v1 全文](https://arxiv.org/pdf/2606.20544v1) · [[模型迭代研究知识库/90_原文证据/diagnosis/G03_MoE_2606.20544v1.pdf|本地原文]] · [代码](https://github.com/ginawong/calibrated_moe)

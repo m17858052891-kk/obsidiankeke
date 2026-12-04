@@ -73,4 +73,4 @@ $$
 
 Eq1/Remark2 PDFp6, Algorithm1, Table2 PDFp10, Sections6.3–7.6, AppendixA。
 
-[论文版本页](https://arxiv.org/abs/2607.10804) · [v1 全文](https://arxiv.org/pdf/2607.10804v1) · [本地原文](<G04_GNN_2607.10804v1.pdf>) · [代码](https://github.com/AraoufBh/GNN-Calibration)
+[论文版本页](https://arxiv.org/abs/2607.10804) · [v1 全文](https://arxiv.org/pdf/2607.10804v1) · [[模型迭代研究知识库/90_原文证据/diagnosis/G04_GNN_2607.10804v1.pdf|本地原文]] · [代码](https://github.com/AraoufBh/GNN-Calibration)

@@ -72,4 +72,4 @@ $$
 
 Eq1, Table1–5, Fig2/3, AppendixD。主表未报告跨随机种子的区间，小差值的稳定性未知。
 
-[论文版本页](https://arxiv.org/abs/2605.07125) · [v1 全文](https://arxiv.org/pdf/2605.07125v1) · [本地原文](<G02_TGH_2605.07125v1.pdf>) · [代码](https://github.com/haoyuhan1/GraphRec/) · [第一作者出版页](https://cse.msu.edu/~hanhaoy1/publications/)
+[论文版本页](https://arxiv.org/abs/2605.07125) · [v1 全文](https://arxiv.org/pdf/2605.07125v1) · [[模型迭代研究知识库/90_原文证据/diagnosis/G02_TGH_2605.07125v1.pdf|本地原文]] · [代码](https://github.com/haoyuhan1/GraphRec/) · [第一作者出版页](https://cse.msu.edu/~hanhaoy1/publications/)

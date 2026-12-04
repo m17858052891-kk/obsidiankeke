@@ -148,6 +148,79 @@ created: "2026-11-04"
 - [[研究前沿/面向决策的履约建模/02-可复用方法卡/SelectiveEscalation-核心机制与验证|SelectiveEscalation｜等应答页只允许少量补问时，怎样优先问最有用的人？]]
 - [[研究前沿/面向决策的履约建模/02-可复用方法卡/MCO-Repositioning-核心机制与验证|MCO-Repositioning｜预测更准却调度更差时，如何让后续决策参与训练？]]
 - [[研究前沿/面向决策的履约建模/02-可复用方法卡/FLVM-核心机制与验证|FLVM｜完单、应答与满意度代理混在一起，怎样拆开建模？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LSOA-核心机制与验证|LSOA｜派出一个车后，起点和未来释放区的供给机会成本怎么计价？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/MTL-MHOL-核心机制与验证|MTL-MHOL｜新订单标签还没成熟，如何训练能够更新、校准又可靠的履约概率？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/HME-PFD-核心机制与验证|HME-PFD｜训练期才能看到的信息，能否只在蒸馏中带来增益？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LazUnirec-核心机制与验证|LazUnirec｜召回与精排共享司乘序列时，怎样减少训练互相牵制？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/DriverSurgeMaps-核心机制与验证|DriverSurgeMaps｜激励带来新增匹配时，怎样扣掉原本会匹配的订单支付？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/IntervalFusionFallback-核心机制与验证|IntervalFusionFallback｜两路预测做区间融合时，怎样确认优势来自融合而非额外训练？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/STEP-D-核心机制与验证|STEP-D｜预测分更高却做出更差动作时，怎样训练并检验决策收益？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/B-SLIM-核心机制与验证|B-SLIM｜升舱的增量排序能否从少数可解释交互学出来？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CalibrationNoiseFloor-核心机制与验证|CalibrationNoiseFloor｜小城市的履约校准看起来更差，有多少只是抽样噪声？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/MultistageDFL-核心机制与验证|MultistageDFL｜阶段预算会怎样改变多轮策略里每个动作的优先级？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CompetingRisksCalibration-核心机制与验证|CompetingRisksCalibration｜固定时限内的应答、取消与仍等待，怎样一起核实预测概率？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/DuoFormer-核心机制与验证|DuoFormer｜多任务在早层需要看不同特征，怎样控制共享计算和梯度冲突？]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/TaskSpecificNorm-核心机制与验证|TaskSpecificNorm｜先给任务自己的归一化，能多大程度替代复杂专家分支？]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/DCP-机制与接入|DCP｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LabelShiftSupport-机制与接入|LabelShiftSupport｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CensoringOPE-机制与接入|CensoringOPE｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/PostTail-机制与接入|PostTail｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/MonotoneLogitMaps-机制与接入|MonotoneLogitMaps｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/KernelCounterfactualNN-机制与接入|KernelCounterfactualNN｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LightHeads-机制与接入|LightHeads｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/TAST-机制与接入|TAST｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CORD-机制与接入|CORD｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/SST-机制与接入|SST｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/BABR-机制与接入|BABR｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CAPUnderPriorShift-机制与接入|CAPUnderPriorShift｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CLUE-机制与接入|CLUE｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/ConstraintGatedRecommendation-机制与接入|ConstraintGatedRecommendation｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/ConstraintGradientBlindSpot-机制与接入|ConstraintGradientBlindSpot｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LocalCalibrationAudit-机制与接入|LocalCalibrationAudit｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/PCPBench-机制与接入|PCPBench｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/RADA-机制与接入|RADA｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/RemainingAUC-机制与接入|RemainingAUC｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/ScarceLabelSensitivity-机制与接入|ScarceLabelSensitivity｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/TextPredOpt-机制与接入|TextPredOpt｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/DeepEnsemblesFrequentist-机制与接入|DeepEnsemblesFrequentist｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/DistNN-机制与接入|DistNN｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/PreferenceSkillScores-机制与接入|PreferenceSkillScores｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/PCSS-机制与接入|PCSS｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/PreExecutionPlanSelection-机制与接入|PreExecutionPlanSelection｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/TypedDecisionAudit-机制与接入|TypedDecisionAudit｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/TubularLaplace-机制与接入|TubularLaplace｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/TriageConfidenceAudit-机制与接入|TriageConfidenceAudit｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LongTermRiskAllocation-机制与接入|LongTermRiskAllocation｜机制、依赖与证据]]
 <!-- 自动索引结束 -->
 
 ## 其他方向与已有精读

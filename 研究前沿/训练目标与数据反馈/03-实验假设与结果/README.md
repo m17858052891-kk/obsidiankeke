@@ -11,6 +11,92 @@
 - [[研究前沿/训练目标与数据反馈/03-实验假设与结果/FANCI-首个验证|FANCI｜首个验证]]
 - [[研究前沿/训练目标与数据反馈/03-实验假设与结果/SACES-首个验证|SACES｜首个验证]]
 - [[研究前沿/训练目标与数据反馈/03-实验假设与结果/DFRL-首个验证|DFRL｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/LeDAS-首个验证|LeDAS｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/RTC-DR-首个验证|RTC-DR｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/AdaptiveSurrogateTrial-首个验证|AdaptiveSurrogateTrial｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/DiscoverHTE-DoseCurves-首个验证|DiscoverHTE-DoseCurves｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/DAiSy-首个验证|DAiSy｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/MCPaced-首个验证|MCPaced｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/ELBO-TDS-首个验证|ELBO-TDS｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/MissingExposureAIPW-首个验证|MissingExposureAIPW｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/TimeToSplit-首个验证|TimeToSplit｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/DistributionalAuditATE-首个验证|DistributionalAuditATE｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/ClassFlippingRCT-首个验证|ClassFlippingRCT｜首个验证]]
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/DriftOrImmaturity-首个验证|DriftOrImmaturity｜首个验证]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/TrustMatters-首个验证|TrustMatters｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/SharpRegret-首个验证|SharpRegret｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/GradientAudit-首个验证|GradientAudit｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/MLLabelFTL-首个验证|MLLabelFTL｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/PACT-首个验证|PACT｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/opd-teacher-proximity-首个验证|opd-teacher-proximity｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/fork-preference-distillation-首个验证|fork-preference-distillation｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/sampler-drift-learning-error-首个验证|sampler-drift-learning-error｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/fedbare-server-recalibration-首个验证|fedbare-server-recalibration｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/fedso-crossfit-label-trust-首个验证|fedso-crossfit-label-trust｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/ADD-首个验证|ADD｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/AETDICE-首个验证|AETDICE｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/CPJDOT-首个验证|CPJDOT｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/ConTra-首个验证|ConTra｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/ElasticCoding-首个验证|ElasticCoding｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/FewAnomalyLabels-首个验证|FewAnomalyLabels｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/HydroSAM-首个验证|HydroSAM｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/KuaFuCredit-首个验证|KuaFuCredit｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/MixtureThenSelect-首个验证|MixtureThenSelect｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/PersonalizedQuerySuggestion-首个验证|PersonalizedQuerySuggestion｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/PreferenceSortingLoss-首个验证|PreferenceSortingLoss｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/SeqSC-首个验证|SeqSC｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/TokenLevelNameBias-首个验证|TokenLevelNameBias｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/CVCI-首个验证|CVCI｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/PrimalDualPreference-首个验证|PrimalDualPreference｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/CrossEntropyGap-首个验证|CrossEntropyGap｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/TwoLayerCNNAlignment-首个验证|TwoLayerCNNAlignment｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/BatchMax-首个验证|BatchMax｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/ApaKD选择性获取与保留-首个验证|ApaKD选择性获取与保留｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/SSA学生决策保护-首个验证|SSA学生决策保护｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/AdaOPD按来源修正prefix replay-首个验证|AdaOPD按来源修正prefix replay｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/ParityReplay筛后日志偏差修复-首个验证|ParityReplay筛后日志偏差修复｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/TROD可逆变换方向自蒸馏-首个验证|TROD可逆变换方向自蒸馏｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/生成式数据清理蒸馏级联-首个验证|生成式数据清理蒸馏级联｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/PrefixOPDAudit-首个验证|PrefixOPDAudit｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/OSPO-群体优势与单步派单训练-首个验证|OSPO-群体优势与单步派单训练｜未运行的首验]]
+
+- [[研究前沿/训练目标与数据反馈/03-实验假设与结果/LLM-DD-语义与正交标签混合的数据蒸馏-首个验证|LLM-DD-语义与正交标签混合的数据蒸馏｜未运行的首验]]
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

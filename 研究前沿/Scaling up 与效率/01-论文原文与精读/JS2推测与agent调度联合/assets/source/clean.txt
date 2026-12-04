@@ -1,0 +1,570 @@
+JS 2 : Joint Scheduling and Speculative Decoding for Efficient Agentic LLM Inference
+
+LLM-powered agents execute tasks through interdependent LLM calls interleaved with tool executions, making end-to-end Job Completion Time (JCT) a central serving objective.
+Our measurements reveal that the dominant LLM inference bottleneck shifts from decoding latency at low concurrency to queueing delay at high concurrency.
+Speculative Decoding (SD) accelerates decoding but may degrade performance under heavy load.
+Dynamic arrivals and intermittent tool executions cause batch-size fluctuations in online agent serving.
+Existing Adaptive Speculative Decoding (ASD) approaches rely on reactive feedback, incur overhead when speculation is disabled, and offer limited upper-layer control.
+Agent-level scheduling mitigates queueing delays but overlooks the load-dependent effectiveness of SD.
+Our key insight is that prioritizing tasks with fewer remaining LLM requests reduces queueing delays and shortens high-batch periods, creating additional SD opportunities.
+We present JS 2 , a bottleneck-aware LLM serving system that jointly optimizes SD and agent-level scheduling. JS 2 enables externally controllable, iteration-level switching between native SD and non-SD paths using separate CUDA Graphs, minimizing disabled-SD overhead while preserving ASD compatibility.
+It estimates remaining steps using explicit plans, prompt-derived execution states, and hierarchical matching of historical trajectories. JS 2 coordinates remaining-step-aware scheduling with load-adaptive SD selection based on offline profiling and near-future load estimation.
+We implement JS 2 on vLLM and SGLang and evaluate it across three LLMs, four workloads, three workflows, two GPU platforms, and two real-world serving traces. JS 2 achieves up to a 2.10 $\times$ speedup in average JCT over the best baselines, while maintaining comparable tail latency and throughput.
+Our code is available at https://github.com/Wenz0101/JS2 .
+
+1 Introduction
+
+Figure 1 : System overview of JS 2 , combining remaining-step-aware agent scheduling with load-adaptive SD switching.
+
+Large language models (LLMs) have evolved from chatbots into autonomous agents capable of solving complex tasks, such as programming [ 1 ] , web search [ 27 ] , and environment interaction [ 43 ] .
+Unlike conventional LLM requests, representative agentic workflows [ 45 , 39 , 18 ] involve multiple interdependent LLM calls interleaved with tool executions.
+Consequently, users care about the end-to-end Job Completion Time (JCT) of the entire agent task rather than the latency of individual LLM requests, posing significant challenges for existing LLM serving systems.
+LLM inference accounts for the majority of end-to-end agent latency (see Appendix A ).
+Our measurements ( 3(a) ) reveal that the dominant performance bottleneck shifts from decoding latency at low concurrency to queueing delay at high concurrency.
+
+Speculative Decoding (SD) accelerates LLM inference by generating candidate tokens with a lightweight drafting mechanism and verifying them in parallel using the target model [ 15 , 2 , 17 ] .
+Agent workloads provide additional opportunities for SD due to their repetitive and structured generation patterns, such as recurring intermediate outputs, tool calls, and schema-constrained responses [ 30 , 42 , 40 ] .
+However, SD speedup decreases as the running batch size increases, potentially degrading performance under high load [ 24 , 26 , 23 ] .
+This limitation is particularly important in online agent serving, where dynamic request arrivals and intermittent tool executions cause substantial fluctuations in running batch size.
+
+Existing Adaptive Speculative Decoding (ASD) approaches dynamically adjust speculation based on runtime signals such as batch size and token acceptance rate [ 23 , 11 , 16 ] .
+However, engine-level ASD implementations typically rely on reactive runtime feedback and retain substantial overhead even when speculation is disabled, limiting adaptation flexibility and inference efficiency.
+More fundamentally, ASD passively adapts to serving load without directly addressing the dominant queueing bottleneck under high concurrency.
+
+Meanwhile, existing LLM schedulers prioritize individual requests [ 34 , 36 , 41 ] , while agent-aware serving systems optimize task scheduling and resource management [ 25 , 13 ] .
+Although scheduling can mitigate queueing delays, it does not directly accelerate decoding or explicitly exploit the load-dependent effectiveness of SD.
+Our key insight is that prioritizing agent tasks with fewer remaining LLM requests can shorten high-batch periods, allowing the system to enter the SD-beneficial range earlier ( 3(b) ).
+Therefore, scheduling not only reduces queueing delays but also creates additional opportunities for SD acceleration.
+This motivates jointly optimizing agent scheduling and SD rather than treating them as independent techniques.
+
+To this end, we propose JS 2 , a bottleneck-aware LLM serving system that jointly optimizes SD and agent-level scheduling.
+As illustrated in Figure 1 , JS 2 comprises four components. Agent Tasks represent multi-step agent executions across diverse workloads and workflows. Task Scheduling estimates remaining agent steps using execution history and prompt-derived states and prioritizes shorter tasks.
+The Adaptive SD Controller combines offline profiling with online serving load estimation to adaptively select SD.
+The Inference Engine supports externally controlled, iteration-level switching between native SD and non-SD execution paths while remaining compatible with existing ASD policies.
+Together, these components address shifting performance bottlenecks and exploit the synergy between scheduling and SD.
+
+Our main contributions are summarized as follows:
+
+Externally Controllable SD Switching. We design an iteration-level switching interface that enables external control over native SD and non-SD execution paths while remaining compatible with existing ASD policies.
+This reduces non-SD overhead from 4.9%-34.9% to only 0.6%-3.7%.
+
+Lightweight Agent Remaining-Step Prediction. We develop a unified history-based estimator that predicts remaining agent steps using prompt-derived execution states and historical patterns, achieving 84.1% pairwise ordering accuracy and 82.2% top-10% recall across diverse agent workloads.
+
+Joint Agent Scheduling and SD Optimization. We coordinate remaining-step-aware agent scheduling with load-adaptive SD selection.
+By prioritizing tasks with fewer future LLM requests, JS 2 mitigates queueing delays and creates additional SD acceleration opportunities, jointly addressing queueing and decoding bottlenecks.
+
+Extensive evaluations across three LLMs, four agent workloads, three workflows, two GPU platforms, and two real-world online serving traces demonstrate that JS 2 achieves up to a 2.10 $\times$ speedup in average JCT under resource-constrained settings.
+
+2 Background and Motivation
+
+2.1 Adaptive Speculative Decoding
+
+Table 1 : Execution path support and overhead relative to native non-SD execution across adaptive SD approaches.
+
+Approach non-SD Path SD Path Overhead
+
+vLLM-DSD $\times$ $\checkmark$ 13.7%-34.9%
+
+SGLang-ASD $\times$ $\checkmark$ 4.9%-13.2%
+
+JS 2 $\checkmark$ $\checkmark$ 0.6%-3.7%
+
+Speculative Decoding (SD) accelerates autoregressive LLM inference by generating candidate tokens with a lightweight draft model and verifying them in parallel using the target model.
+However, its effectiveness depends on both token acceptance rate and serving load.
+As batch size increases, the speedup of SD decreases and may eventually turn into performance degradation [ 24 ] . Appendix B provides detailed measurements across hardware platforms, model configurations, and draft lengths.
+
+To address this limitation, existing Adaptive Speculative Decoding (ASD) approaches mainly explore two directions.
+One direction adjusts drafting parameters, particularly draft length, based on runtime signals such as token acceptance rate, batch size, system load, and SLOs [ 11 , 23 , 9 , 12 , 16 , 48 ] .
+Another direction optimizes verification by dynamically allocating or pruning verification workloads across requests [ 19 , 22 , 10 , 4 ] .
+Similar adaptation mechanisms are implemented in vLLM’s Dynamic SD [ 14 ] and SGLang’s Adaptive SD [ 50 ] .
+
+However, existing engine-level ASD implementations have two limitations.
+First, their adaptation logic is tightly coupled with the inference engine and typically configured at startup, limiting the flexibility of upper-layer control.
+Moreover, switching decisions primarily rely on reactive runtime feedback, such as current running batch size and historical token acceptance rate.
+Such feedback-driven adaptation has limited foresight and may lag behind rapidly changing serving conditions, particularly in agent workloads with dynamic arrivals and intermittent tool executions.
+Without an external control interface, upper-layer schedulers cannot proactively adjust SD based on workload information and scheduling decisions.
+Second, existing implementations are confined to the SD execution path rather than supporting direct switching between native SD and non-SD paths.
+Even when the draft length is reduced to zero, SD-specific execution logic still remains, as evidenced by the detailed token consistency analysis in Appendix C , introducing non-negligible overhead compared with native non-SD execution.
+
+As shown in Table 1 , vLLM-DSD and SGLang-ASD incur 13.7%-34.9% and 4.9%-13.2% non-SD overhead, respectively, compared to only 0.6%-3.7% for JS 2 .
+These limitations motivate an externally controllable, low-overhead switching mechanism between native SD and non-SD execution paths.
+
+2.2 Agent Task Execution Prediction
+
+Although agent tasks exhibit dynamic execution patterns, their future execution demands are not entirely unpredictable.
+Recent studies have exploited workflow characteristics, historical execution patterns, and runtime information to predict future computational demands for efficient agent serving [ 46 , 29 , 31 ] .
+These studies suggest that agent execution patterns provide useful information for anticipating future resource demands.
+Inspired by these observations, we investigate the predictability of agent execution steps, which directly reflect future LLM request demands.
+
+Figure 2 : Step distributions across workflows and workloads.
+
+To investigate the predictability of agent execution steps, we measure the distributions of total execution steps across different workflows and workloads.
+As shown in the first two rows of Figure 2 , step distributions differ substantially across workloads under the same workflow, as well as across workflows under the same workload.
+In contrast, the last row shows that three different subsets under the same workflow–workload setting exhibit similar distributions.
+These observations suggest that agent execution steps are strongly associated with workflow and workload and exhibit statistical regularities within the same setting.
+This motivates constructing workflow- and workload-specific step distributions from historical execution records to estimate the execution steps of future agent tasks.
+
+Beyond historical execution patterns, the remaining steps of an agent task also depend on its current execution state.
+Intuitively, a failed execution step often requires additional retries or corrective actions compared with a successful one, resulting in more remaining steps.
+Such execution states are typically reflected in the agent’s interaction context through signals such as errors, retries, completion, and termination.
+This motivates incorporating prompt-derived execution states into historical step estimation to refine remaining-step predictions at runtime.
+
+2.3 Agentic LLM Serving
+
+LLM agents execute tasks through interdependent LLM calls interleaved with tool executions, making end-to-end Job Completion Time (JCT) a primary performance metric.
+Existing LLM schedulers improve serving efficiency through predicted output lengths or relative length rankings [ 34 , 5 ] , online remaining length estimation [ 36 ] , preemptive scheduling [ 41 ] , and estimated future resource demands [ 6 , 49 ] .
+However, these methods primarily operate at the granularity of individual LLM requests, without explicitly considering subsequent agent steps.
+Prioritizing individual LLM requests does not necessarily align with minimizing the end-to-end JCT of entire agent tasks.
+
+Recent agent-aware serving systems further exploit application dependencies [ 20 ] , attained service [ 25 ] , historical execution states and predicted future stages [ 28 ] , program-level execution and resource states [ 13 ] , and workflow structure and cache information [ 37 ] .
+These approaches improve agent serving efficiency by incorporating upper-layer execution information into scheduling decisions.
+However, their scheduling policies do not explicitly account for the batch-size sensitivity of SD.
+Moreover, while scheduling can mitigate queueing delays, it does not directly accelerate token generation, limiting its effectiveness when decoding becomes the dominant bottleneck.
+
+(a) LLM bottleneck analysis in agent tasks.
+
+(b) Running batch size under different scheduling policies.
+
+Figure 3 : Performance bottlenecks and scheduling opportunities in agentic LLM serving.
+
+As shown in 3(a) , the dominant bottleneck shifts from decoding to queueing as concurrency increases.
+This motivates using SD to accelerate decoding under low load and scheduling to reduce queueing delays under high load.
+However, independently applying these techniques overlooks the impact of scheduling decisions on the effectiveness of SD.
+
+As shown in 3(b) , intermittent tool executions cause sawtooth-like fluctuations in running batch size.
+Prioritizing shorter agent tasks, as illustrated by Shortest Remaining Time First (SRTF) scheduling, completes them earlier and shortens subsequent high-batch periods.
+This allows the running batch size to fall sooner into the SD-beneficial range (below the SD Threshold), creating additional acceleration opportunities.
+Therefore, agent-level scheduling not only mitigates queueing delays but also creates favorable conditions for SD, which can further accelerate the decoding of remaining tasks.
+These observations motivate jointly optimizing SD switching and agent-level scheduling rather than treating them as independent techniques.
+
+However, predicting exact remaining execution time is difficult due to variable LLM generation and tool execution costs.
+Instead, remaining agent steps provide a lightweight proxy for future LLM requests, which directly influence serving load.
+Leveraging the statistical regularities and execution-state information discussed in subsection 2.2 , remaining-step-aware scheduling can approximate the prioritization of shorter agent tasks without requiring precise execution-time prediction.
+
+2.4 Design Challenges
+
+The above observations motivate jointly optimizing agent-level scheduling and SD to address shifting performance bottlenecks and exploit their synergy.
+Realizing this joint optimization raises three key challenges:
+
+Flexible and Low-Overhead SD Switching. How can upper-layer policies control SD at runtime while minimizing switching and disabled-SD overhead?
+
+Lightweight Agent Remaining-Step Prediction. How can we estimate an agent task’s remaining steps across diverse workflows and workloads using historical execution records and lightweight runtime information?
+
+Bottleneck-Aware Joint Optimization. How can agent-level scheduling and SD selection be coordinated to address shifting bottlenecks and maximize their combined benefits?
+
+Figure 4 : Illustration of iteration-level SD switching in JS 2 .
+At iteration $j$ , heavy load triggers a switch to the non-SD path, effective at iteration $j+1$ .
+As the batch size decreases, the controller switches back to the SD path at iteration $j+101$ , while preserving compatibility with existing ASD policies.
+
+3 Method
+
+To address the three challenges, JS 2 integrates three key components.
+First, externally controllable SD switching enables low-overhead transitions between native SD and non-SD paths.
+Second, a lightweight history-based predictor estimates remaining agent steps to guide scheduling.
+Finally, JS 2 coordinates remaining-step-aware scheduling with load-adaptive SD selection, reducing high-load queueing delays while creating more SD opportunities under low load.
+
+3.1 Externally Controllable SD Switching
+
+To address the limitations of existing ASD approaches discussed in subsection 2.1 , JS 2 decouples SD switching policies from inference engine execution and enables iteration-level switching between native SD and non-SD paths, reducing non-SD overhead as shown in Table 1 .
+As illustrated in Figure 4 , this design consists of three components:
+
+External Control Interface. JS 2 exposes a control interface that receives SD switching requests and forwards them to the scheduler to update the target execution path.
+This design allows upper-layer switching policies to be customized or replaced without modifying the inference engine.
+
+Iteration-Level State Transition. Serving conditions can change while a continuous batch remains active, so coarse-grained reconfiguration may delay a needed switch. JS 2 therefore applies path changes at inference-iteration boundaries, allowing controller decisions to take effect at the next iteration without disrupting the current one.
+The scheduler tracks the current and target paths, applying the requested transition at the next iteration.
+
+Path-Specific Worker Execution. JS 2 prepares separate CUDA Graphs for native SD and non-SD paths during initialization, and the worker executes the corresponding path in each iteration.
+Within the SD path, ASD policies can still dynamically adjust speculative decoding configurations, such as draft length.
+Thus, JS 2 is orthogonal to and compatible with existing ASD policies that operate within the SD path.
+
+3.2 Agent Remaining-Step Prediction
+
+Figure 5 : Illustration of request-level information extraction in JS 2 .
+Task metadata, incremental execution states, and optional planning information form a unified execution context.
+
+Predicting agent remaining time is challenging due to variable LLM and tool execution costs under dynamic system conditions.
+Instead, we estimate remaining steps as a proxy for future LLM requests, each of which contributes to the serving load regardless of its execution time.
+Prioritizing tasks with fewer remaining steps thus helps reduce future batch sizes and creates more opportunities for SD acceleration.
+To this end, JS 2 develops a unified history-based estimator that combines historical execution patterns with runtime state information.
+
+Request-Level Information Extraction. As illustrated in Figure 5 , JS 2 extracts three types of information for each agent task.
+First, the agent application provides its workflow $f$ , workload $w$ , and current execution step $k$ as metadata.
+Second, JS 2 incrementally parses only the interaction content added since the previous LLM request, avoiding interference from historical prompts.
+A lightweight keyword-based parser identifies four categories of signals: error, retry, completion, and termination , which are encoded into a four-dimensional binary state vector $s_{k}=(e_{k},r_{k},c_{k},t_{k})$ .
+Each dimension independently indicates the presence of its signal, allowing multiple signals to coexist.
+The previous state $s_{k-1}$ is retained to capture recent execution transitions.
+Third, when an explicit execution plan is available, JS 2 extracts and retains its planned step count $P$ ; otherwise, $P$ is marked as unavailable.
+Together, these features form a unified execution context $x_{j}^{k}=(w,f,k,s_{k-1},s_{k},P)$ for task $j$ at step $k$ .
+
+Offline History Profiling. JS 2 collects the execution steps and per-step execution contexts of completed agent tasks.
+These records are organized by workflow, workload, execution progress, and execution states to support statistical estimation.
+
+Unified Remaining-Step Estimation. When a plan is available, JS 2 directly uses $P-k$ as the remaining-step estimate.
+Otherwise, it estimates remaining steps for each agent task $j$ from historical tasks with similar execution contexts:
+
+$\Phi_{j}=\frac{1}{|\mathcal{H}(x_{j}^{k})|}\sum_{i\in\mathcal{H}(x_{j}^{k})}(N_{i}-k),$ (1)
+
+where $\Phi_{j}$ denotes the predicted number of remaining steps of task $j$ , $N_{i}$ is the total number of steps in historical task $i$ , and $\mathcal{H}(x_{j}^{k})$ contains matching historical tasks.
+Historical records are matched hierarchically, first using $(w,f,k,s_{k-1},s_{k})$ , then falling back to $(w,f,k,s_{k})$ and $(w,f,k)$ until a nonempty matching set is found.
+
+3.3 Load-Adaptive Agent Scheduling and SD Selection
+
+Optimization Objective. An agent task $R_{i}=\langle S_{i}^{1},\ldots,S_{i}^{K_{i}}\rangle$ consists of $K_{i}$ dependent steps, each involving an LLM call followed by an optional tool execution.
+Under a joint scheduling and SD selection policy $\pi$ , its end-to-end JCT is
+
+$\displaystyle\mathrm{JCT}_{\pi}(R_{i})=$ $\displaystyle\sum_{k=1}^{K_{i}}\left(T_{\pi}^{\mathrm{Queue}}(S_{i}^{k})+T_{\pi}^{\mathrm{LLM}}(S_{i}^{k})\right)$ (2)
+
+$\displaystyle+\sum_{k=1}^{K_{i}-1}T^{\mathrm{Tool}}(S_{i}^{k}),$
+
+where $T^{\mathrm{Queue}}$ , $T^{\mathrm{LLM}}$ , and $T^{\mathrm{Tool}}$ denote queueing, LLM inference, and tool execution times, respectively.
+Given a set of agent tasks $\mathcal{R}$ , our objective is to minimize average JCT:
+
+$\pi^{*}=\operatorname*{arg\,min}_{\pi\in\Pi}\frac{1}{|\mathcal{R}|}\sum_{R_{i}\in\mathcal{R}}\mathrm{JCT}_{\pi}(R_{i}),$ (3)
+
+where $\Pi$ denotes policies satisfying step dependencies and capacity constraints.
+This optimization is challenging due to inter-step dependencies and resource contention; a related agent scheduling problem has been shown to be NP-hard [ 28 ] .
+Therefore, JS 2 adopts heuristics that jointly prioritize agent tasks and adapt SD execution paths to serving load.
+
+Offline SD Speedup Profiling. For each model and hardware configuration, JS 2 profiles SD speedup across different batch sizes before engine startup.
+The break-even load $B^{*}$ is defined as the largest batch size at which SD achieves a speedup of at least 1.
+SD is beneficial below $B^{*}$ , while its overhead may degrade performance above this threshold.
+
+Future-Load Estimation. Since SD switching takes effect at the next inference iteration, the current running batch size alone may not reflect the future serving load. JS 2 therefore considers both the current running batch size $B_{\mathrm{running}}$ and the number of agent requests scheduled to resume from the router-proxy $B_{\mathrm{resume}}$ :
+
+$\hat{B}=B_{\mathrm{running}}+B_{\mathrm{resume}}.$ (4)
+
+Load-Adaptive SD Selection. JS 2 compares the estimated load $\hat{B}$ with the profiled threshold $B^{*}$ and selects the execution path through the external control interface:
+
+$\mathrm{Path}=\begin{cases}\mathrm{SD},&\hat{B}\leq B^{*},\\
+\mathrm{Non\mbox{-}SD},&\hat{B}>B^{*}.\end{cases}$ (5)
+
+This enables SD acceleration under low load while avoiding its overhead under high load.
+
+Agent Task Scheduling. When agent tasks accumulate in the router-proxy queue under high load, JS 2 prioritizes tasks with fewer predicted remaining steps:
+
+$j^{*}=\operatorname*{arg\,min}_{j\in\mathcal{Q}}\Phi_{j},$ (6)
+
+where $\mathcal{Q}$ denotes the queued tasks and $\Phi_{j}$ is estimated by the predictor (see Equation 1 ).
+By completing tasks with fewer LLM requests earlier, this strategy helps shorten high-batch periods and creates more opportunities for SD acceleration.
+
+Figure 6 : Illustrative scheduling comparison. JS 2 achieves the lowest average JCT by increasing opportunities for SD acceleration. Green segments indicate SD-eligible intervals.
+
+As shown in Figure 6 , LLM-level SRTF prioritizes individual requests, while ThunderAgent favors concurrency.
+In contrast, JS 2 prioritizes tasks with fewer remaining steps, shortening high-batch periods and increasing SD-eligible execution from 1.0–1.5 s to 4.5 s.
+Despite comparable JCT without SD, JS 2 achieves the lowest average JCT (11.88 s) with SD.
+Although JS 2 has a longer makespan in this finite example, continuous online arrivals and SD acceleration help mitigate tail delays.
+Our experiments confirm comparable or lower tail latency (see Figure 8 ).
+
+Figure 7 : Average end-to-end JCT across different serving configurations.
+
+4 Experiments
+
+4.1 Experimental Setup
+
+Hardware and Models. We evaluate JS 2 on two 4-GPU servers: NVIDIA RTX 4090 (24GB, PCIe 4.0) with an Intel Xeon Gold 6338N CPU, and NVIDIA A100-SXM4 (80GB, NVLink 3.0) with an Intel Xeon Platinum 8369B CPU, both with 128 CPU cores.
+We use Qwen3-14B, Qwen3-32B [ 35 ] , and Llama-3.3-70B-Instruct [ 7 ] .
+Detailed hardware resource configurations are provided in Appendix E .
+
+Agent Workloads. We evaluate three workflows: ReAct [ 45 ] , Plan-and-Solve [ 39 ] , and AgentFlow [ 18 ] , across four datasets: MBPP [ 1 ] , 2WikiMultihopQA [ 8 ] , NL2Bash [ 21 ] , and Spider [ 47 ] , covering coding, web search, Bash, and SQL tasks.
+Detailed workload statistics are provided in Appendix E .
+
+Online Traces. We use request arrival timestamps from two real-world traces: Qwen-Bailian [ 38 ] and Microsoft Azure [ 32 ] .
+Qwen-Bailian exhibits smoother load variation, whereas Azure shows more pronounced fluctuations (see details in Appendix D ).
+
+Baselines. We compare JS 2 against ThunderAgent with native non-SD, fixed SD, vLLM Dynamic SD, and SGLang Adaptive SD configurations.
+
+Implementation. We implement JS 2 by extending vLLM and SGLang with the runtime SD-switching interface ( subsection 3.1 ) and ThunderAgent’s scheduler with remaining-step-aware scheduling ( subsection 3.3 ).
+
+Metrics. We evaluate average JCT, P95 JCT, and system throughput, with average JCT as the primary metric for end-to-end agent latency.
+
+4.2 End-to-End Performance
+
+Figure 7 compares the average JCT of JS 2 and four baselines across seven configurations.
+All speedups in this subsection are relative to the best baseline in each configuration.
+
+Different Request Traces. Under Azure’s fluctuating load, JS 2 adaptively switches between SD and non-SD paths, achieving 1.18–1.64 $\times$ speedup across configurations.
+Under Qwen-Bailian’s sustained high load, SD offers fewer benefits and may increase JCT, making agent scheduling more critical.
+In this setting, JS 2 achieves 1.88 $\times$ and 2.10 $\times$ speedups on Qwen3-14B and Qwen3-32B, respectively.
+Prioritizing tasks with fewer remaining steps also reduces subsequent batch sizes, creating more SD opportunities.
+
+Different Models and Hardware Platforms. On RTX 4090 GPUs, we deploy Qwen3-14B and Qwen3-32B with TP=2 and TP=4, respectively, representing resource-constrained settings with limited KV-cache capacity, concurrency, compute power, and inter-GPU bandwidth.
+On A100 GPUs, we deploy Qwen3-14B, Qwen3-32B, and Llama-3.3-70B-Instruct with TP=1, TP=2, and TP=4, respectively, representing resource-abundant settings with larger KV-cache capacity, higher concurrency, stronger compute capability, and NVLink interconnects.
+Detailed workload statistics and resource profiling results are provided in Appendix E .
+
+Under resource-constrained settings, limited compute capability and memory resources introduce two challenges that JS 2 addresses through its SD switching and completion-aware scheduling. JS 2 achieves 1.31–2.10 $\times$ speedup.
+
+The system becomes compute-bound at small batch sizes, resulting in a low break-even point $B^{*}$ beyond which SD no longer provides acceleration.
+Consequently, non-SD (see ThunderAgent in Figure 7 ) is preferred for a large fraction of execution.
+Existing dynamic SD baselines retain SD-related overhead and can perform worse than pure non-SD.
+In contrast, JS 2 performs a runtime switch and incurs lower overhead in non-SD mode, reducing inference overhead and average JCT.
+
+Limited KV-cache capacity constrains the runnable batch size and causes more requests to remain queued.
+ThunderAgent optimizes spatial utilization by admitting as many requests as possible within the memory to maximize throughput, whereas JS 2 considers the temporal dimension by prioritizing jobs with shorter predicted remaining steps.
+This allows JS 2 to complete jobs earlier and reduce average JCT.
+
+Under the resource-abundant setting, abundant KV-cache capacity reduces queueing, while its stronger compute capability increases the break-even load $B^{*}$ (defined in subsection 3.3 ), allowing SD to remain beneficial under higher serving loads.
+Consequently, there is less room for both scheduling and SD switching optimizations.
+Nevertheless, JS 2 achieves the lowest average JCT, with 1.18–1.27 $\times$ speedup, demonstrating its effectiveness even when the optimization headroom is limited.
+
+4.3 Tail Latency and Throughput
+
+Figure 8 : P95 JCT and throughput on A100 GPUs.
+
+While JS 2 reduces average JCT through remaining-step-aware scheduling, prioritizing shorter tasks may delay longer ones, potentially increasing tail latency.
+However, under continuous online workloads, earlier completion of shorter tasks creates additional SD opportunities, which can also accelerate the decoding of long-running tasks and compensate for their additional queueing delays.
+To evaluate this trade-off, we measure P95 JCT and system throughput across different models and tensor-parallel configurations.
+As shown in Figure 8 , JS 2 achieves comparable or lower P95 JCT than the baselines, indicating that its scheduling policy does not introduce additional tail-latency degradation.
+Moreover, although JS 2 prioritizes average JCT rather than maximizing throughput, it maintains comparable throughput across all evaluated configurations.
+This suggests that prioritizing tasks based on remaining steps can improve completion efficiency without compromising overall resource utilization.
+
+4.4 Ablation Study
+
+We conduct an ablation study on the A100 platform using Qwen3-14B with TP=1 to evaluate the effectiveness of each component in JS 2 , following the setup of Figure 7 (e).
+
+Remaining-Step Prediction Accuracy. Since our scheduler relies on queue ranking, we evaluate the predictor in subsection 3.2 using Pair Accuracy and Top-10% Recall, measuring pairwise ordering accuracy and recall of the true shortest 10% of tasks, respectively.
+As shown in Table 2 , Plan-and-Solve achieves 100% accuracy and recall by leveraging explicit planning information.
+In contrast, AgentFlow and ReAct exhibit more dynamic execution patterns, making remaining-step prediction more challenging, although historical execution states still provide useful signals.
+The Mixed setting jointly evaluates tasks from all three workflows.
+Overall, JS 2 achieves 84.1% Pair Accuracy and 82.2% Top-10% Recall , providing reliable signals for scheduling.
+
+Impact of Adaptive SD Mechanisms. We first compare different implementations of adaptive SD.
+Replacing Adaptive SD with JS 2 ’s SD switching reduces average JCT from 72.0 s to 64.6 s ( Figure 9 , 2 vs 3).
+This improvement mainly comes from JS 2 ’s lower overhead in non-SD mode, while preserving comparable performance in SD mode.
+
+Impact of Scheduling. We next evaluate the impact of JS 2 ’s completion-aware scheduling.
+Compared with ThunderAgent ( Figure 9 , 1), adding the JS 2 scheduler ( Figure 9 , 4) reduces average JCT from 82.5 s to 55.1 s, corresponding to a 1.50 $\times$ speedup.
+Compared with using only JS 2 ’s SD switching mechanism ( Figure 9 , 3), further incorporating JS 2 ’s scheduler ( Figure 9 , 5) reduces average JCT from 64.6 s to 44.5 s, corresponding to a 1.45 $\times$ speedup.
+This improvement demonstrates that remaining-step-aware scheduling provides complementary benefits, especially under high serving load where queueing becomes a major bottleneck, by prioritizing jobs with shorter predicted remaining steps to complete them earlier and reduce queueing delay.
+
+Table 2 : Remaining-step prediction performance.
+
+Plan-and-Solve AgentFlow ReAct Mixed
+
+#Items 2167 3504 1611 7282
+
+Pair Accuracy 1.000 0.748 0.756 0.841
+
+Top-10% Recall 1.000 0.630 0.673 0.822
+
+Gap to Oracle. Finally, we compare JS 2 with an oracle configuration that uses oracle remaining-step information for scheduling.
+The oracle configuration achieves an average JCT of 43.0 s, compared with 44.5 s for JS 2 , leaving only a 3.5% gap ( Figure 9 , 5 vs 6).
+This small gap indicates that the predicted remaining steps are sufficient to achieve performance close to scheduling with ground-truth remaining steps. Appendix F further demonstrates that the prediction and scheduling overheads are negligible.
+
+5 Conclusion
+
+In this work, we present JS 2 , a bottleneck-aware serving system that jointly optimizes speculative decoding (SD) and agent-level scheduling to minimize end-to-end job completion time (JCT). JS 2 enables low-overhead, iteration-level switching between native SD and Non-SD execution paths and employs lightweight remaining-step prediction to guide agent scheduling.
+By prioritizing tasks with fewer predicted remaining steps, JS 2 reduces queueing delays and shortens high-batch periods, creating more opportunities for SD acceleration.
+Together with load-adaptive SD selection, these mechanisms address shifting performance bottlenecks under dynamic serving loads.
+Extensive evaluations across three LLMs, two GPU platforms, four agent workloads, three workflows, and two real-world serving traces demonstrate that JS 2 achieves 1.18 $\times$ –2.10 $\times$ speedups in average JCT over the best baselines, while maintaining comparable or lower P95 JCT and comparable throughput.
+
+Figure 9 : Ablation study of JS 2 .
+
+6 Limitations and Future Work
+
+Compatibility with More SD Methods. The current implementation of JS 2 supports iteration-level switching for existing SD methods in vLLM and SGLang.
+However, emerging SD methods, such as DFlash [ 3 ] and DSpark [ 4 ] , introduce different drafting and verification mechanisms.
+Extending our switching mechanism to accommodate these methods is an important direction for future work, enabling broader compatibility and potentially greater acceleration benefits.
+
+Generalization of Agent Execution Prediction. Our remaining-step estimator relies on historical execution records, requiring sufficient data accumulation for new workflows and workloads.
+Moreover, the current prediction and scheduling mechanisms primarily target sequential agent tasks, where LLM requests follow a serial execution pattern.
+Future work will explore prediction with limited historical data and extend our approach to parallel agent workflows by incorporating task dependencies, execution graphs, and critical-path information.
+
+More Comprehensive SD Selection. The current SD selection policy primarily relies on near-future serving load, estimated from the running batch size and the number of requests scheduled to resume.
+However, the effectiveness of SD also depends on workload characteristics, token acceptance rates, and drafting and verification costs.
+Future work will incorporate additional signals, such as task-specific token acceptance rates and expected SD speedups, to enable more fine-grained and accurate switching decisions under dynamic serving conditions.
+
+References
+
+Appendix A LLM Inference Time Ratio
+
+Table 3 : LLM inference time ratio across different agent tasks.
+
+Task Dataset LLM Time Ratio
+
+Web Search 2WikiMultihopQA 60.46%
+
+Bamboogle [ 33 ] 66.95%
+
+HotpotQA [ 44 ] 71.56%
+
+Coding MBPP 99.87%
+
+We measure the fraction of end-to-end execution time spent on LLM inference across different agent tasks and datasets, as shown in Table 3 .
+LLM inference accounts for the majority of the end-to-end latency across all evaluated settings, ranging from 60.46% to 99.87%.
+Coding and Web Search tasks represent two contrasting cases.
+In Coding tasks, tool execution mainly consists of running generated code and is usually very fast, whereas in Web Search tasks, agents often need to retrieve and access multiple webpages, making tool execution more sensitive to network latency.
+Despite this difference, LLM inference remains the dominant latency component in both types of tasks.
+
+As discussed in the motivation and illustrated in 3(a) , the dominant bottleneck within LLM inference shifts from decoding to queueing as concurrency increases, while prefill latency remains relatively small.
+These observations motivate accelerating decoding under low serving loads and reducing queueing delays through scheduling under high serving loads.
+
+Appendix B Impact of Batch Size on SD Speedup
+
+Figure 10 : SD speedup under different serving loads, model configurations, and draft lengths. Across both RTX 4090 and A100 GPUs, the benefit of SD generally decreases as batch size increases and can eventually become negative, while the optimal draft length also varies with serving load.
+
+To understand how serving load affects the effectiveness of speculative decoding, we measure the SD speedup across different batch sizes, GPU platforms, model configurations, and draft lengths, as shown in Figure 10 .
+Across all evaluated configurations, the benefit of SD consistently decreases as the batch size increases and eventually becomes negative under sufficiently high serving loads.
+
+Our experiments further reveal substantially different SD break-even points across hardware and model configurations.
+Specifically, the break-even batch sizes are 36 for 4090-14B-TP2 and 28 for 4090-32B-TP4, compared with 52 for A100-14B-TP1, 40 for A100-32B-TP2, and 64 for A100-70B-TP4.
+These results show that the serving load at which SD ceases to provide a performance benefit varies considerably across deployment configurations, highlighting the need to determine when SD should be enabled based on the specific serving environment.
+
+We further observe that the speedup decreases more rapidly on RTX 4090 GPUs than on A100 GPUs.
+In particular, A100 GPUs maintain positive SD speedup at larger batch sizes, resulting in a higher break-even batch size between SD and non-SD execution.
+This observation suggests that the effective operating range of SD depends on the underlying hardware capability: more powerful GPUs can sustain the benefit of SD under higher serving loads, whereas less powerful GPUs enter the negative-speedup regime earlier.
+Consequently, adaptive SD selection has greater optimization opportunities on resource-constrained GPUs, where choosing between SD and non-SD execution is more critical as the serving load changes.
+
+Different draft lengths exhibit the same overall trend.
+At low batch sizes, more aggressive configurations with longer draft lengths can achieve higher speedup, while increasing the batch size favors more conservative configurations with shorter draft lengths.
+This load-dependent behavior motivates existing adaptive SD approaches to adjust the draft length according to the current serving load.
+However, draft-length adaptation alone is insufficient at high loads: once the batch size becomes sufficiently large, even the most conservative configuration with a draft length of 1 can incur negative speedup.
+Therefore, an effective adaptive SD mechanism should not only adapt the draft length, but also be able to completely disable SD and switch to the native non-SD execution path when speculative decoding is no longer beneficial.
+
+Appendix C Execution Path Verification
+
+Table 4 : Token consistency across adaptive SD approaches.
+
+Inference Engine Engine A Engine B Token Consistency
+
+vLLM Dynamic SD ( $\text{draft\_len}=0$ ) non-SD $\times$
+
+Dynamic SD ( $\text{draft\_len}=0$ ) SD $\checkmark$
+
+JS 2 non-SD non-SD $\checkmark$
+
+JS 2 SD SD $\checkmark$
+
+SGLang Adaptive SD ( $\text{draft\_len}=0$ ) non-SD $\times$
+
+Adaptive SD ( $\text{draft\_len}=0$ ) SD $\checkmark$
+
+JS 2 non-SD non-SD $\checkmark$
+
+JS 2 SD SD $\checkmark$
+
+Online inference engines typically employ different execution paths for SD and non-SD generation to improve efficiency, with different kernels used for key computations such as attention.
+As a result, even under deterministic decoding settings (i.e., temperature $=0$ and top- $k=1$ ), SD and non-SD execution may generate slightly different token sequences for the same prompt due to differences in their underlying computation paths, although the generated contents are usually semantically similar.
+Therefore, token-level consistency provides a practical indicator of whether two execution paths follow the same underlying computation.
+We evaluate this behavior for vLLM Dynamic SD and SGLang Adaptive SD, as shown in Table 4 .
+For both approaches, when SD is disabled by setting $\text{draft\_len}=0$ , the generated tokens are inconsistent with those of the native non-SD engine but remain consistent with those produced by the native SD engine.
+This indicates that setting $\text{draft\_len}=0$ does not fully switch execution back to the native non-SD path.
+In contrast, JS 2 ’s non-SD and SD paths produce tokens consistent with their respective native execution paths.
+These results provide evidence that JS 2 performs a complete runtime switch between the native SD and non-SD execution paths.
+
+As discussed in the motivation, retaining the SD execution path even when $\text{draft\_len}=0$ introduces additional overhead compared with native non-SD execution.
+In contrast, JS 2 minimizes this overhead by directly switching to the native non-SD execution path.
+
+Appendix D Online Serving Trace Analysis
+
+Figure 11 : Request arrival patterns of the Azure and Qwen-Bailian traces, measured as the number of requests per minute over time.
+
+We further examine the request-volume dynamics of the two online inference traces used in our end-to-end evaluation, as shown in Figure 11 , and summarize their statistics in Table 5 .
+
+Azure Trace. The Azure trace exhibits highly bursty traffic, with frequent alternations between low-load periods and sharp traffic spikes.
+Its average arrival rate is 152.05 requests/min, while the peak reaches 632 requests/min, about 4.16 $\times$ the average.
+Such rapid load fluctuations make SD beneficial during low-load periods, but may cause performance degradation when sudden bursts push the serving system into a high-load regime.
+Therefore, this trace is well suited for evaluating whether adaptive SD methods can effectively adapt their SD decisions to rapidly changing serving loads.
+
+Qwen-Bailian Trace. In contrast, the Qwen-Bailian trace is considerably smoother and remains under sustained high load for most of its duration.
+Its average arrival rate reaches 358.82 requests/min, more than twice the 152.05 requests/min observed in the Azure trace, while its peak is 488 requests/min.
+Under such consistently high load, the benefit of SD is limited and can even cause performance degradation, while a large number of requests may accumulate in the waiting queue.
+This trace is therefore well suited for evaluating both the non-SD overhead introduced by adaptive SD mechanisms under high load and the effectiveness of task scheduling strategies in reducing queueing delay.
+
+Table 5 : Statistics of the Azure and Qwen-Bailian traces.
+
+Metric Azure Qwen-Bailian
+
+# Requests 8,819 43,058
+
+Duration (min) 57.27 119.99
+
+Avg. Req./min 152.05 358.82
+
+Peak Min. 14 113
+
+Peak Req. 632 488
+
+Appendix E Workload and Resource Analysis
+
+Table 6 : Agent workload statistics.
+
+Workflow Workload #Traces Avg. Prompt Tokens/Req. Avg. Steps
+
+AgentFlow Web Search 100 1,502 12.84
+
+Coding 100 2,133 10.21
+
+Plan-and-Solve Bash 200 786 6.63
+
+SQL 200 627 6.21
+
+ReAct Bash 200 2,293 3.32
+
+SQL 200 2,422 4.79
+
+Overall All 1,000 1,504 6.49
+
+Agent Request Analysis. We summarize the characteristics of the agent execution traces used in our experiments in Table 6 .
+In total, the traces contain 1,000 execution traces across six workload–workflow combinations, with an average of 1,504 prompt tokens per request and 6.492 execution steps per task.
+The request characteristics vary substantially across different combinations.
+AgentFlow exhibits the largest average number of execution steps, reaching 12.84 steps on Web Search and 10.21 steps on Coding.
+In contrast, ReAct requires only 3.315 and 4.785 steps on Bash and SQL respectively, while having relatively long prompts of more than 2,000 tokens per request.
+Plan-and-Solve lies between these two workflows in terms of execution steps, while producing the shortest prompts among the evaluated combinations.
+These statistics demonstrate the diversity of request lengths and execution patterns covered by our experimental workloads.
+
+Table 7 : GPU memory usage and serving capacity.
+
+Configuration Weights (GiB/GPU) KV Cache (GiB/GPU) KV Tokens Supported Requests
+
+4090-14B-TP2 15.25 4.45 56,944 38
+
+4090-32B-TP4 16.33 3.38 54,544 36
+
+A100-14B-TP1 30.12 36.72 234,768 156
+
+A100-32B-TP2 32.08 33.96 275,632 183
+
+A100-70B-TP4 33.93 32.10 415,525 276
+
+Hardware Resource Configuration Analysis. We further profile the inference-engine resource characteristics under the five experimental configurations, as shown in Table 7 .
+The number of supported requests is estimated by dividing the KV token capacity by the average prompt length reported in Table 6 .
+On the RTX 4090 platform, the two configurations support only 36–38 concurrent requests, mainly due to the limited KV-cache capacity under the relatively tight GPU memory budget.
+These configurations therefore represent a resource-constrained serving environment.
+In contrast, the A100 configurations support approximately 156–276 requests, benefiting from their substantially larger GPU memory and KV-cache capacity, and thus represent a resource-abundant serving environment.
+Overall, these measurements are consistent with our experimental design, where the RTX 4090 serves as a resource-constrained configuration, while the A100 serves as a resource-abundant configuration.
+
+Appendix F Overhead Analysis
+
+To evaluate the runtime overhead introduced by JS 2 ’s scheduling mechanism, we compare JS 2 with ThunderAgent in terms of per-request processing overhead and paused-queue sorting overhead.
+The former measures the additional cost of remaining-step prediction, while the latter evaluates the overhead of priority-based scheduling under different queue sizes.
+
+Table 8 : Per-request scheduling overhead.
+
+Method Time (ms/request) Increase (ms)
+
+ThunderAgent 0.05086 –
+
+JS 2 0.13189 0.08103
+
+Table 8 compares the per-request scheduling overhead of ThunderAgent and JS 2 .
+ThunderAgent requires an average of $0.05086$ ms per request, while JS 2 requires $0.13189$ ms because it additionally estimates the remaining execution steps.
+The absolute increase is only $0.08103$ ms per request.
+Compared with agent inference and tool-execution latencies, which typically range from hundreds of milliseconds to several seconds, this additional overhead is negligible.
+
+Table 9 : Paused-queue sorting overhead.
+
+Queue Size ThunderAgent (ms) JS 2 (ms) Increase (ms)
+
+10 0.0059 0.0084 0.0024
+
+100 0.0482 0.0706 0.0224
+
+1,000 0.4815 0.7855 0.3040
+
+10,000 5.8395 9.0944 3.2549
+
+Table 9 reports the sorting overhead under different paused-queue sizes. JS 2 is slightly more expensive than ThunderAgent because it prioritizes programs according to their predicted remaining steps.
+With 1,000 paused programs, JS 2 adds only $0.304$ ms over ThunderAgent.
+Even with 10,000 paused programs, the additional sorting time is approximately $3.25$ ms.
+Since ThunderAgent performs periodic scheduling at a configurable interval, this sorting overhead remains small relative to typical scheduling intervals.

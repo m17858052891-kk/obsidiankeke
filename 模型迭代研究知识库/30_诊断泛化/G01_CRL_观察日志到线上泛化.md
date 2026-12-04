@@ -65,4 +65,4 @@ $$
 
 Eq1, Prop1–3, Eq7–12, Fig2/3, Table1/2 PDFp9, AppendixF。
 
-[论文版本页](https://arxiv.org/abs/2605.27043) · [v2 全文](https://arxiv.org/pdf/2605.27043v2) · [本地原文](<G01_CRL_2605.27043v2.pdf>)
+[论文版本页](https://arxiv.org/abs/2605.27043) · [v2 全文](https://arxiv.org/pdf/2605.27043v2) · [[模型迭代研究知识库/90_原文证据/diagnosis/G01_CRL_2605.27043v2.pdf|本地原文]]

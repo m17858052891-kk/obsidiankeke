@@ -1,0 +1,593 @@
+Can we skip validation? A cross-family, cost-aware study of generalization measures for model selection
+
+Generalization measures—quantities computed from a trained model and its training data alone—promise to let us choose among models without held-out validation. But can we really skip validation? So far, large studies of such measures have only concerned deep networks, and examined whether a measure correlates with the generalization gap rather than what we care about in practice: selecting a good model. We compare over 100 statistical and deep-learning measures across 16 model families, 89 datasets and over 102,000 models, scoring each by the model it would select and its compute cost, against cross-validation (CV), cheap resampling and multi-fidelity search. No training-data-only measure matches CV in general: one rivals CV only in 5 identifiable situations, and a single 20% hold-out recovers most of CV’s quality at a fifth of its cost. Complexity measures usually rank candidates backwards ; we show that this is decided by whether generalization gaps or training errors vary more across the candidates, a detectable condition that holds past the interpolation threshold, where norm, flatness and stability measures can rival CV and extra parameters switch from hurting to helping generalization. Learned combinations of measures help mainly across model families, measures that refit the candidates improve them only at several times the cost of CV, and adding measures to CV does not improve it. Measures earn their place when candidates are already trained, as when choosing among pretrained models. We summarise the results in a decision guide for practitioners and release a benchmark for evaluating newly proposed measures.
+
+1 Introduction
+
+Choosing among trained models is perhaps the most common decision in applied machine learning. We tune the regularisation strength of a logistic regression, the number of neighbours of a $k$ -nearest-neighbour ( $k$ -NN) classifier or the depth of a neural network, and we then have to decide which of the resulting candidates to deploy. The default tool for this decision is held-out validation, or its resampled form, $k$ -fold cross-validation (CV) ( Kohavi, 1995 ; Arlot and Celisse, 2010 ) . Validation, however, is not free: it costs data (a held-out split that the model does not learn from) or compute ( $k$ additional fits per candidate), and both costs grow with the size of the model.
+
+A long line of work has therefore looked for generalization measures : functions of a trained model and of its training sample that predict how well the model will perform on new data. In other words, quantities that would let us rank candidates without any validation data. The statistical tradition offers information criteria such as AIC and BIC ( Akaike, 1974 ; Schwarz, 1978 ; Hurvich and Tsai, 1989 ; Takeuchi, 1976 ) , effective degrees of freedom ( Ye, 1998 ; Efron, 2004 ) and closed-form leave-one-out (LOO) estimates ( Allen, 1974 ; Golub et al., 1979 ) . The deep-learning tradition has produced norm- and margin-based capacity measures ( Bartlett et al., 2017 ; Neyshabur et al., 2017 ) , flatness and sharpness ( Keskar et al., 2017 ; Dziugaite and Roy, 2017 ) , spectral statistics of the weights ( Martin et al., 2021 ) , training-speed estimators ( Lyle et al., 2020 ) and many more. Each of these comes with its own motivation, and often with its own claim to be a good proxy for generalization—so which ones should we trust, and when?
+
+Let us make the question concrete with a small example that we will return to throughout the paper.
+
+We have trained ten $k$ -NN classifiers, $k\in\{1,2,3,5,9,15,25,45,75,125\}$ , on $n=1{,}000$ examples of the MAGIC gamma-telescope data ( Olson et al., 2017 ) . Their test errors (measured on a large independent test set) range from 19.5% ( $k=9$ ) to 27.0% ( $k=125$ ). Which $k$ should we deploy? Training error picks $k=1$ , which fits the training data perfectly but has 3.7 percentage points more test error than the best candidate. The effective degrees of freedom of $k$ -NN, $n/k$ , a classical complexity measure that penalises flexible models, picks the least flexible model, $k=125$ , and loses 7.5 points. Five-fold CV and the closed-form LOO error both pick $k=5$ and lose 0.8 points.
+
+Example 1 already shows the two failure modes that run through this paper: a fit statistic (training error) rewards the model that memorises, and a complexity measure (degrees of freedom) punishes flexibility even where flexibility is what the data need. On a different dataset ( twonorm ) the same complexity measure ranks the same ten $k$ -NN models almost perfectly ( $\rho_{\text{test}}=0.99$ ). Why it fails on one dataset and succeeds on the other is one of the questions we answer in Section 6 .
+
+The two traditions above rarely meet. The large empirical studies of generalization measures ( Jiang et al., 2020b ; Dziugaite et al., 2020 ; Jiang et al., 2020a ) concern deep networks only, and mostly assess whether a measure correlates with the generalization gap , i.e. with the difference between test and training error. Model selection, however, ranks candidates by test error , which is training error plus gap: a measure can track the gap perfectly and still pick the wrong model, exactly as the degrees of freedom did in Example 1 . Classical comparisons of AIC, BIC and CV, in turn, predate the over-parameterised regime in which many modern models are trained. As a result, we lack answers to three practical questions:
+
+Which training-data-only measures rank candidate models by test error as well as validation does, at what cost, and in which model families?
+
+Under which conditions—of the data, of the model family, of the candidate set—does each measure work or fail, and why?
+
+Can measures be combined, with each other or with validation, into a better selection rule, and how much of the gap to CV does that close?
+
+Contributions.
+
+To answer these questions we carried out, to our knowledge, the first selection-centred and cost-aware comparison of generalization measures across model families. In summary:
+
+A selection-centred, cost-aware benchmark. Over 100 measures from both traditions on nine classification and seven regression families and 89 datasets, with five training seeds, scored by the test error of the model each selects and by its measured cost, against CV, cheap resampling and multi-fidelity search 1 1 1 Multi-fidelity search first trains all candidates cheaply (here, on a fraction of the training data) and spends more compute only on the most promising ones; we use successive halving (Section 9.1 ). (Sections 3 – 5 ). Seven measures that had no regression version, including mixup error, are given one here (Appendix A ).
+
+An explanation of why complexity measures rank candidates backwards : an exact threshold condition, a closed-form model and detectors of the regime (Section 6 ).
+
+Moderators and interventions : label noise and interpolation decide which measures work, and injecting noise, training to a fixed loss and sweeping through the interpolation threshold change the verdicts as the theory predicts (Section 7 ).
+
+Combinations tested out of sample : meta-models over all measures, a rule small enough to print (a depth-3 decision tree) and nine further schemes, including combining measures with CV, on held-out datasets and in a pre-registered external test (Section 8 ).
+
+Stress tests : full cost accounting against multi-fidelity search, deployment without refit, pretrained-model selection and poisoning (Section 9 ).
+
+A decision guide (Section 10 ) and a released benchmark of per-model records with a datasheet ( Gebru et al., 2021 ) , a scoring script and a leaderboard (Supp. ).
+
+In brief, previous large studies evaluate measures on deep networks only, against the generalization gap rather than test error, by correlation rather than by the model selected, and without validation baselines or costs; we change all four (Section 2.3 ).
+
+The paper is structured as follows. Section 2 reviews generalization measures and previous evaluations, Section 3 defines the selection problem and our criteria, and Section 4 the measures, families and datasets. Sections 5 – 8 answer RQ1–RQ3, with Section 6 explaining the most striking failure; Section 9 stress-tests the conclusions, and Section 10 distils them into recommendations. The Supplementary Material (“Supp.”) contains the full measure catalogue, all per-family results, proofs and every additional experiment, and opens with a glossary of the terms specific to this study.
+
+2 Background and related work
+
+In the current section we briefly introduce the main families of generalization measures and the existing large-scale evaluations of them, and then summarise how our study differs.
+
+2.1 Model selection by validation
+
+Let us first recall how validation selects a model. A hold-out estimate trains each candidate on part of the training data (say 80%) and measures its error on the remaining part; $k$ -fold CV repeats this $k$ times so that every example is held out once, and averages the errors ( Kohavi, 1995 ) . After selection, the chosen configuration is usually refit on all the training data. CV is nearly unbiased for the error of a model trained on $(1-1/k)n$ examples and is the standard against which any alternative must be judged ( Arlot and Celisse, 2010 ) ; its drawbacks are its cost ( $k$ fits per candidate) and its variance when $n$ is small. These two drawbacks are the main motivation for training-data-only alternatives, and we will measure both.
+
+2.2 Generalization measures
+
+A generalization measure, as we use the term, is any function of a trained model and its training sample. Two traditions have produced most of them.
+
+The statistical tradition.
+
+AIC ( Akaike, 1974 ) , its small-sample correction AICc ( Hurvich and Tsai, 1989 ) , BIC ( Schwarz, 1978 ) , Takeuchi’s TIC ( Takeuchi, 1976 ) , Mallows’ $C_{p}$ ( Mallows, 1973 ) , generalized cross-validation (GCV; Golub et al. 1979 ) and covariance-penalty estimators ( Efron, 2004 ) estimate test error as training error plus a correction for effective complexity, often expressed as effective degrees of freedom (dof): the trace of the hat matrix for linear smoothers, and generalized degrees of freedom (GDF) for adaptive procedures ( Ye, 1998 ) . Bayesian model selection uses the marginal likelihood, exact for Gaussian processes (GP) ( Rasmussen and Williams, 2006 ) and approximated by Laplace’s method for networks ( Immer et al., 2021 ) . Out-of-bag (OOB) error ( Breiman, 2001 ) and support-vector or radius–margin bounds ( Vapnik, 1998 ; Chapelle et al., 2002 ) are family-specific relatives; the .632+ bootstrap ( Efron, 1983 ; Efron and Tibshirani, 1997 ) is the classical competitor of CV, and the widely applicable information criterion (WAIC; Watanabe 2010 ) and Pareto-smoothed importance-sampling LOO (PSIS-LOO; Vehtari et al. 2017 ) are its Bayesian counterparts. Some of these—closed-form LOO, GCV, OOB—are exact or approximate resampling estimates obtained at no extra cost; we call them exact shortcuts , and they will turn out to behave very differently from the rest.
+
+The deep-learning tradition.
+
+Motivated by the observation that over-parameterised networks can fit random labels yet generalize on real ones ( Zhang et al., 2017 ) , a second line of work proposed norm-based capacity measures ( Neyshabur et al., 2015 ; Bartlett et al., 2017 ; Neyshabur et al., 2017 ) , distance from initialisation ( Nagarajan and Kolter, 2019 ) , flatness and sharpness of the loss surface ( Keskar et al., 2017 ; Dziugaite and Roy, 2017 ) , Fisher–Rao norms ( Liang et al., 2019 ) , heavy-tailed weight spectra ( Martin et al., 2021 ) , gradient signal-to-noise ratios ( Liu et al., 2020 ) , training speed ( Lyle et al., 2020 ; Ru et al., 2021 ) , representation geometry ( Natekar and Sharma, 2020 ) , margin distributions at hidden layers ( Jiang et al., 2019 ) and the local learning coefficient ( Lau et al., 2023 ) , among others. Information-theoretic bounds express the gap through the information that a model retains about its own training sample; the conditional mutual information (CMI) of Steinke and Zakynthinou (2020) and its functional form (f-CMI; Harutyunyan et al. 2021 ), which needs only the model’s predictions, are the most practical of these. Most of these measures are derived from, or inspired by, generalization bounds, i.e. upper bounds on the gap between test and training error.
+
+Learned and task-specific predictors.
+
+Combining several cheap signals with a learned model has been tried for deep networks ( Jiang et al., 2019 ; Yak et al., 2019 ; Unterthiner et al., 2020 ) . The winning entries of the competition on Predicting Generalization in Deep Learning (PGDL) ( Jiang et al., 2020a ) added consistency under mixup and data augmentation ( Natekar and Sharma, 2020 ; Aithal K et al., 2021 ) , label variation on graphs of the hidden representations ( Lassance et al., 2020 ) and perturbation-response curves ( Schiff et al., 2021 ) . In neural architecture search, “zero-cost proxies” score untrained networks at initialisation, e.g. SNIP ( Lee et al., 2019 ) , GraSP ( Wang et al., 2020 ) , SynFlow ( Tanaka et al., 2020 ) , NASWOT ( Mellor et al., 2021 ) and the condition number of the neural tangent kernel ( Chen et al., 2021 ) ; see Abdelfattah et al. (2021) ; White et al. (2021) ; Krishnakumar et al. (2022) . In transfer learning, transferability estimators such as LogME ( You et al., 2021 ) , LEEP ( Nguyen et al., 2020 ) , NCE ( Tran et al., 2019 ) and H-score ( Bao et al., 2019 ) score pretrained models from target training data alone. We include representatives of both in Sections 8 and 9 .
+
+2.3 Existing evaluations of generalization measures, and what is new here
+
+Several large studies have evaluated generalization measures empirically. Jiang et al. (2020b) trained thousands of convolutional networks on CIFAR-10 and SVHN, varying one hyperparameter at a time, and compared over 40 measures by (granulated) Kendall correlation with the generalization gap; sharpness- and PAC-Bayes-based measures did best, while many norm-based bounds correlated negatively. Crucially for what follows, every network in that study was trained to the same training loss. Dziugaite et al. (2020) argued that average correlation hides failures, proposed a worst-case evaluation over “environments”, and found that no measure was robust. The NeurIPS 2020 competition on Predicting Generalization in Deep Learning ( Jiang et al., 2020a ) again targeted the gap of networks. Later work questioned sharpness under reparameterisation and modern training ( Andriushchenko et al., 2023 ) , and Gastpar et al. (2023) showed theoretically that no measure of a broad class can be uniformly tight in the over-parameterised regime. On the statistical side, the surveys of Arlot and Celisse (2010) and Hastie et al. (2009) compare information criteria with CV mainly for regression in the classical regime, and zero-cost-proxy benchmarks ( Krishnakumar et al., 2022 ) rank neural architectures by validation accuracy in one search space.
+
+Table 1: How this study differs from the main existing evaluations of generalization measures. ✓: addressed; ( $\checkmark$ ): partly; –: not addressed. “Selection”: scored by the quality of the selected model (e.g. regret), not only by correlation. “Costs”: compute of each measure and baseline is measured and compared. (a) Jiang et al. (2020b) ; (b) Dziugaite et al. (2020) ; (c) PGDL competition ( Jiang et al., 2020a ) ; (d) Arlot and Celisse (2010) ; (e) zero-cost NAS proxies ( Krishnakumar et al., 2022 ) .
+
+(a) (b) (c) (d) (e) This study
+
+Model families CNNs CNNs CNNs classical NAS cells 9 classif. + 7 regr.
+
+Target gap gap gap test error val. acc. test error
+
+Selection-based scoring – – – ✓ ( $\checkmark$ ) ✓
+
+Validation baselines (CV, hold-out) – – – ✓ – ✓
+
+Costs measured – – – ( $\checkmark$ ) ( $\checkmark$ ) ✓
+
+Multi-fidelity search baseline – – – – – ✓
+
+Statistical and deep measures together – – – – – ✓
+
+Explains sign failures of complexity – – – – – ✓
+
+Learned combinations – – ( $\checkmark$ ) – ✓ ✓
+
+Held-out-dataset / pre-registered test – ( $\checkmark$ ) ✓ – – ✓
+
+No refit, pretrained models, poisoning – – – – – ✓
+
+Table 1 summarises how our study relates to these evaluations. It shares many measures with them and much of their method, but differs in four respects that, as we will see, change the conclusions. First, we evaluate measures by the actual quantity of interest for model selection, test error , and by the regret of the model they select 2 2 2 The selection regret in this paper is the test error of the candidate a measure ranks first minus the lowest test error among the candidates: how much test error we lose by trusting the measure instead of an oracle (Section 3 ). , rather than by correlation with the gap. Second, we span classical and neural model families, so that statistical and deep-learning measures are compared on the same candidates. Third, every measure is compared with CV, a single hold-out and multi-fidelity search, at its measured cost. Fourth, we train candidates as a practitioner would—for a fixed budget, so that they differ both in fit and in gap—rather than to a common training loss; in Section 7 we show that this choice alone reverses the verdict on norm and flatness measures. Beyond these, we explain when complexity measures can work (Section 6 ), test our main claims in a pre-registered external study (Section 8.2 ), and consider no refit, pretrained candidates and poisoned training data.
+
+3 The selection problem and how we evaluate measures
+
+In the previous section we introduced generalization measures informally. Let us now fix notation for the selection problem, define what it means for a measure to be “good” at it, and introduce the two settings and the two deployment regimes that we will use throughout the paper.
+
+3.1 Candidates, measures and the decomposition of test error
+
+We are given a training sample $S=\{(x_{i},y_{i})\}_{i=1}^{n}$ and a candidate set of $m$ models $f_{1},\dots,f_{m}$ , all trained on $S$ (e.g. the ten $k$ -NN classifiers of Example 1 ). For each candidate $j$ we write $E_{j}$ for its training error, $T_{j}$ for its test error (its error on new data from the same distribution) and
+
+$G_{j}=T_{j}-E_{j}$
+
+for its generalization gap . In words, the test error of every candidate is the sum of how well it fits the training data and how much worse it does on new data:
+
+$T_{j}=E_{j}+G_{j}.$ (1)
+
+In particular, for a candidate that interpolates its training data ( $E_{j}=0$ ), test error is the gap: $T_{j}=G_{j}$ . This simple identity will play a central role in Section 6 .
+
+A generalization measure $\mu(f,S)$ maps a trained model and its training sample to a real number. We orient every measure a priori so that lower values predict better generalization (margins, evidence and signal-to-noise ratios are negated), and we never flip an orientation after seeing results. A measure therefore induces a ranking of the candidates, and its top-ranked candidate is the one it would select. We group the measures into three kinds, a distinction that will recur in every section:
+
+Fit statistics describe only how well a model fits $S$ (training error, training negative log-likelihood (NLL), margins). They estimate $E$ .
+
+Complexity measures describe only the capacity or stability of a model (parameter counts, effective degrees of freedom, norms, flatness, random-label fit, f-CMI ( Harutyunyan et al., 2021 ) , and the expressed information of a learner ( Nikolaou, 2026 ) , i.e. how much its predictions vary with the training sample). They are meant to track $G$ .
+
+Resampling-type estimates approximate $T$ directly by evaluating the model on data it was not trained on: CV and the hold-out, but also the exact shortcuts of Section 2 (closed-form LOO, GCV, OOB error), which are available for some families at no extra cost.
+
+Information criteria and Bayesian evidence combine a fit statistic with a complexity term; the consensus criterion of Section 7.1 combines a complexity term (expressed information) with a label-free estimate of bias (one that needs unlabelled inputs but no held-out labels). We call all measures other than resampling-type estimates non-resampling measures; they are the ones that would let us skip validation altogether.
+
+3.2 What makes a measure good for selection
+
+We score a measure on a candidate set in two complementary ways. The rank correlation $\rho_{\text{test}}$ is the Spearman correlation, across the $m$ candidates, between the measure and the test error: 1 if the measure orders the candidates exactly as their test errors do, 0 if it carries no information about the ordering, and negative if it ranks them backwards . The selection regret is the test error of the candidate the measure ranks first, minus the lowest test error among the candidates, in percentage points (ties averaged); put simply, it is how much test error we lose by trusting the measure instead of an oracle. Regret is what a practitioner pays; rank correlation is more stable and shows whether a measure points in the right direction at all. In Example 1 , training error has $\rho_{\text{test}}=0.37$ and a regret of 3.7 points, the degrees of freedom $\rho_{\text{test}}=-0.32$ and 7.5 points, and 5-fold CV $\rho_{\text{test}}=0.90$ and 0.8 points. For completeness we also record the correlation $\rho_{\text{gap}}$ with the gap $G$ , the quantity that most deep-learning studies evaluate (Section 2.3 ). In all tables, bold marks the best value of each metric within each comparison, together with the corresponding method; reference rows (e.g. a clean validation set or an oracle) and strategies evaluated only on a subset of the tasks are not highlighted.
+
+Because test sets are finite, even the true ranking is observed with noise; we estimate the resulting ceiling on achievable $\rho_{\text{test}}$ in Supp. . To compare strategies across tasks we use paired Wilcoxon signed-rank tests, Friedman tests with Nemenyi post-hoc comparisons ( Demšar, 2006 ) , and bootstrap confidence intervals over datasets (Supp. ). As our study included over 100 measures, some would be expected to beat CV on some collection by chance. To guard against such false positives, we applied multiple comparison correction: every comparison of a measure with CV is Holm-adjusted over all measures compared in the same table ( Holm, 1979 ) .
+
+3.3 Two settings and two deployment regimes
+
+We study measures in two settings . In the within-family setting, a task is one dataset and one model family (e.g. the $k$ -NN classifiers of Example 1 ); this corresponds to hyperparameter tuning. In the cross-family setting, all candidates of all families on a dataset are pooled (94 candidates for MAGIC), and only measures defined for every family can be used; this corresponds to choosing the model type as well. Cross-family selection is harder for training-data-only measures: on MAGIC, 14 or 15 of the 94 candidates reach zero training error, so training error cannot tell them apart and loses 6.3 points, while CV loses 0.6.
+
+We also distinguish two deployment regimes . In the refit regime, used unless stated otherwise, the deployed model is always the candidate trained on all $n$ examples: measures score that model directly, and CV or the hold-out choose a configuration that is then refit on all $n$ . Measures are therefore not handicapped by a smaller training set. In the no-refit regime (Section 9.2 ), the chosen configuration cannot be retrained, so resampling must deploy a model trained on less data while measures still score the full-data model; this is the most favourable regime for measures. Finally, we charge every strategy for its compute , recorded separately for each measure and reported relative to 5-fold CV; in Section 9.1 we also charge measure-based strategies for training every candidate on all data, which multi-fidelity search avoids.
+
+4 Measures, model families and datasets
+
+Having defined the selection problem, we now briefly describe the candidate models and the measures used to choose among them. Full details of every measure, family and dataset are given in Supp. and .
+
+Measures.
+
+We implemented over 100 quantities, summarised by group in Table 2 and listed in full in Supp. . They cover the measures of the earlier comprehensive studies of Table 1 and the classical criteria, and include cheap resampling baselines (a single 10% or 20% hold-out, 2-fold CV, 3-fold CV on a 30% subsample, the .632+ bootstrap 3 3 3 The .632 bootstrap estimates test error as $0.368\times$ training error $+\,0.632\times$ the error on points left out of bootstrap resamples; .632+ ( Efron and Tibshirani, 1997 ) upweights the latter for overfitting models. , prequential error—each block of the training data predicted by a model trained on the blocks before it—and its learning-curve extrapolation to $n$ ) and 5-fold CV (3-fold for networks) as the reference. Random-label fit (how well the configuration fits the training inputs with randomly permuted labels) and GDF 4 4 4 GDF ( Ye, 1998 ) measure how strongly fitted values follow perturbations of the training targets (for linear smoothers, the trace of the hat matrix). We change 10% of the labels and count, scaled to the training-set size, how often the refitted model follows them; in regression we add Gaussian noise to the targets. refit each candidate once or twice. The refit-based measures refit it on several subsets or resamples of the training data, as CV does: the .632+ bootstrap, f-CMI and its gap bound, memorisation (how much a model’s accuracy on a training point depends on that point being in its training set; Feldman and Zhang 2020 ) and data values ( Ghorbani and Zou, 2019 ) , reconstruction size (how much of the training set a retrained model needs to reproduce the model’s training-set predictions) and change sets (how much the predictions change when a few training labels are flipped), prequential code length (the cumulative log-loss of models trained on growing prefixes of the data), and the expressed information and consensus criterion of Nikolaou (2026) , which also need unlabelled inputs. Transferability estimators apply only to pretrained models (Section 9.3 ). Every measure was computed on every collection for which it is defined, and every analysis uses every measure defined in its setting; Supp. Table gives every measure in every setting, and the only exception is a promotion rule inside multi-fidelity search that uses the statistics recorded for partially trained models (Supp. ). For regression, we define squared-error versions of seven measures that had none (Appendix A ). Two cheap families of measures recur throughout: stability measures such as the prediction flip rate (the fraction of predictions on training inputs that change under small Gaussian input noise) and input sensitivity (the finite-difference change of the output), and mixup error (the error on convex combinations of pairs of training inputs, against equally mixed labels; Zhang et al. 2018 ).
+
+Table 2: Measure groups (full list with implementation details in Supp. ). SV: support vector; LR: logistic regression; KNN: $k$ -NN; KRR: kernel ridge; DT: decision tree; RF: random forest; GBM: gradient boosting; NN: MLP and CNN.
+
+Group Examples Families
+
+Fit statistics training error, training NLL, mean and 10th-percentile margin all
+
+Information criteria AIC, AICc, BIC, TIC, Mallows’ $C_{p}$ ; AIC/BIC with GDF probabilistic
+
+Effective complexity effective dof, effective dimension, parameter count, SV fraction, radius–margin, GDF, local learning coefficient; expressed information $V_{2}$ (disagreement of two half-sample copies on unlabelled inputs; Nikolaou 2026 ) all
+
+Exact shortcuts closed-form LOO, GCV, OOB error KNN, KRR, RF
+
+Information-theoretic f-CMI and the gap bound it implies (half-sample refits) all
+
+Bayesian criteria GP evidence, Laplace evidence, prequential code length; WAIC, PSIS-LOO KRR, LR, NN, all
+
+Training dynamics sum of training losses, steps to a loss, gradient SNR, gradient variance GBM, NN
+
+Norms and bounds Frobenius, spectral and path norms, spectral complexity, distance from initialisation, Fisher–Rao norm, norms divided by the squared margin, hidden-layer margin distributions NN (some LR, SVM)
+
+Flatness PAC-Bayes flatness (two variants), worst-case sharpness, Hessian trace and top eigenvalue NN, LR
+
+Sensitivity and capacity prediction flip rate under input noise, input sensitivity, input-Jacobian norm, random-label fit, mixup and augmentation error, heavy-tail exponent, Davies–Bouldin index of the representation, latent-graph label variation, Gi-/Pal-scores all / NN
+
+Zero-cost proxies at initialisation: gradient norm, SNIP, GraSP, SynFlow, NASWOT, NTK condition number NN
+
+Training-data structure excess complexity of representations, reconstruction size, minimum change sets, memorisation ( Feldman and Zhang, 2020 ) , data valuation ( Ghorbani and Zou, 2019 ) all / NN
+
+Complexity + bias consensus criterion: expressed information plus a label-free estimate of modal bias ( Nikolaou, 2026 ) all
+
+Transferability LogME, LEEP, NCE, H-score, closed-form probe LOO pretrained
+
+Resampling baselines 10%/20% hold-out, 2-fold CV, 3-fold CV on 30%, prequential error, learning-curve extrapolation, .632/.632+ bootstrap; 5-fold CV (reference) all
+
+Model families and candidate sets.
+
+We use nine classification families: $L_{2}$ -regularised logistic regression, RBF support vector machines (SVMs), $k$ -NN, kernel ridge, decision trees, random forests, gradient boosting (LightGBM; Ke et al. 2017 ), multilayer perceptrons (MLPs) and, on image data, convolutional networks (CNNs). For each dataset and family we draw up to 12 hyperparameter configurations from a fixed grid that spans under- and over-fitting (e.g. $k$ from 1 to 125 for $k$ -NN, depth from 1 to unbounded for trees, width, depth, learning rate, weight decay, dropout and the number of epochs for networks; Supp. ). Networks are trained for a fixed number of epochs, as a practitioner tuning them would do, so that candidates differ both in how well they fit and in their gap. Seven regression families are studied in Supp. .
+
+Datasets and collections.
+
+We use three collections of classification datasets, each playing a different role.
+
+The original collection (25 datasets: 16 synthetic, with known label noise and 10,000 fresh test points, and nine real ones, including Fashion-MNIST ( Xiao et al., 2017 ) ) was used to develop the analyses.
+
+The PMLB collection (24 real datasets from the Penn Machine Learning Benchmarks; Olson et al. 2017 ; Romano et al. 2022 ) tests replication. Together with the original collection it forms our internal data.
+
+The external collection (18 further PMLB datasets selected by a fixed rule) was used only once, for a pre-registered test of frozen hypotheses and models, which we repeated with every measure (Section 8.2 ).
+
+Training sets have between 100 and 3,000 examples, and features are standardised with training statistics. Additional runs inject label noise, train networks to a fixed loss, use 40 candidates per task, covariate-shifted test sets and poisoned training sets; we introduce each where it is used. In total we trained over 102,000 models, counting the training seeds described next.
+
+Training seeds.
+
+Random forests, gradient boosting, MLPs and CNNs depend on a random seed (bootstrap samples, feature subsampling, initialisation, mini-batch order); the other families do not. Every experiment was run with five training seeds (stochastic models retrained on the same splits and configurations, deterministic ones reused), every analysis was repeated for each seed, and all numbers we report are means over the five seeds (medians for $p$ -values). Put simply, a reported value is what we would expect from a single, typical run of the whole study.
+
+Learned combinations.
+
+All learned combinations (meta-models) are evaluated leave-one-dataset-out on the internal data: every task of the held-out dataset is excluded from training. On the external collection they are applied once, frozen, after being trained on all internal data. This ensures that no combination is ever evaluated on a dataset it has seen.
+
+5 RQ1: How well do measures rank candidate models?
+
+We are now ready to answer our first question. In this section we compare every measure with CV within and across model families, identify the few situations in which a training-data-only measure rivals CV, and then ask what each measure costs.
+
+Figure 1: Mean Spearman correlation $\rho_{\text{test}}$ between each measure and test error, by family (original collection, 25 tasks per family; CNN: 3; five seeds) and with all families pooled per dataset (“across”; measures available for at least 90% of the pooled candidates). Every measure of the study except the transferability estimators, which apply only to pretrained models, is shown, grouped as in Table 2 . Blue: candidates ranked in the right order; red: ranked backwards. Missing (blank) entries are measures that are not defined for that family (in the “across” column: measures available for fewer than 90% of the pooled candidates). Orientation was fixed in advance (lower predicted better). Continued on the next page. Results on the PMLB and external collections are in Supp. .
+
+Figure 1: (continued) Blank entries: measure not defined for that family.
+
+5.1 CV is the bar, and few measures reach it
+
+Figure 1 summarises every measure on the 203 within-family tasks of the original collection; Table 3 and Section 5.4 compare them with CV on the other collections, and the Supplementary Material does so family by family. Let us go through the main groups of the figure.
+
+CV and the exact shortcuts.
+
+Five-fold CV reaches $\bar{\rho}=0.78$ within families (positive in 96% of tasks) and 0.89 when all families are pooled. The exact shortcuts come closest to it: closed-form LOO matches CV for $k$ -NN (0.79) and nearly so for kernel ridge (0.76), OOB error reaches 0.80 for random forests, and GP evidence and GCV reach 0.71 and 0.67 for kernel ridge, GP evidence with a regret of only 0.6 points. We remind the reader that these are resampling estimates in disguise, obtained in closed form and essentially free once the model is fitted; they should be the default wherever they exist. In Example 1 , the LOO error of $k$ -NN ( $\rho_{\text{test}}=0.94$ ) ranks the ten candidates even better than 5-fold CV ( $0.90$ ).
+
+The best non-resampling measures are family-specific.
+
+Training error alone ranks random forests (0.86 vs. 0.81 for CV) and single trees (0.73 vs. 0.72) as well as CV does, because their candidate sets rarely interpolate the training data, and mixup error does so too (0.84 and 0.79). The support-vector fraction—the classical LOO bound—and the effective dof are the best cheap SVM measures (both 0.74). For boosting and MLPs the consensus criterion (0.60) and mixup error (0.60 and 0.56) come closest to CV (0.77 and 0.75), and for $k$ -NN no non-resampling measure exceeds 0.57. Information criteria work where degrees of freedom are well defined and models do not interpolate (AICc 0.45 for logistic regression, AIC 0.67–0.70 for forests and trees), and fail for boosting ( $-0.51$ ) and MLPs (0.00), where our degrees-of-freedom proxies are crude. When all families are pooled, no non-resampling measure is adequate: the best, mixup error, reaches $\bar{\rho}=0.65$ but has a mean regret of 13.5 points (augmentation error: 0.64 and 10.6), against 1.1 for CV.
+
+Complexity measures rank candidates backwards.
+
+The most striking pattern in Figure 1 is the amount of red (negative correlation with test error). Effective degrees of freedom, leaf counts, parameter counts, random-label fit, distance from initialisation and products of weight norms all have negative $\rho_{\text{test}}$ in most families (e.g. random-label fit $-0.79$ for random forests, distance from initialisation $-0.49$ for MLPs). In other words, they systematically prefer the worse models—exactly what the degrees of freedom did in Example 1 . Yet the same measures correlate positively with the generalization gap (distance from initialisation $+0.75$ ; tree leaves $+0.90$ ). Across all (family, measure) pairs, correlation with the gap and correlation with test error are strongly anti-aligned (Pearson $r=-0.64$ ; Figure 2 ). These measures therefore do what they were designed to do—track the gap—but tracking the gap is not what selection requires. We explain this paradox, and when it disappears, in Section 6 .
+
+Figure 2: Each point is one (family, measure) pair: mean Spearman correlation with the generalization gap ( $x$ ) against mean correlation with test error ( $y$ ). Every measure on the original collection, five seeds. Resampling estimates (blue) sit at the top; complexity measures sit in the lower right. Pearson $r=-0.64$ across 483 pairs (CNN excluded).
+
+Deep-learning measures on MLP sweeps.
+
+Flatness and curvature measures (defined as in Jiang et al. 2020b ) are close to zero on our MLP candidate sets (e.g. worst-case sharpness $-0.15$ , magnitude-aware PAC-Bayes flatness $0.01$ ), and margin-normalised norms are the best of them (0.21–0.28), together with latent-graph label variation and the lower quartile of hidden-layer margins (0.48–0.49). Restricted to networks that interpolate their training data, PAC-Bayes flatness reaches 0.38 and the flip rate 0.33 (CV: 0.57); we return to this in Section 7 . The same picture holds for 210 CNNs on 7 image tasks (Supp. ).
+
+5.2 When does a training-data measure rival CV?
+
+A practitioner wants to know whether any training-data-only measure can match CV for the family at hand. Table 3 answers this on the 65 PMLB and external datasets, comparing 5-fold CV with the best exact shortcut, the best non-resampling measure among all measures of the study (chosen in hindsight, hence optimistic) and a meta-model on every training-data-only measure (Section 8 ).
+
+Table 3: When does a training-data measure rival 5-fold CV within a family? 65 PMLB and external datasets. $\bar{\rho}$ : mean Spearman correlation with test error; regret in test-error points; “win”: per cent of tasks in which the measure’s $\rho$ exceeds CV’s. Best non-resampling measure chosen in hindsight by $\bar{\rho}$ among all measures; r : refits the candidate (two half-sample fits, unlabelled inputs). Meta-model: LightGBM on every training-data-only measure. ↑ / ↓ : significantly better/worse than CV (Wilcoxon, $p<0.05$ after Holm adjustment over all measures compared with CV).
+
+5-fold CV best exact shortcut best non-resampling measure meta-model
+
+Family $\bar{\rho}$ regr. measure $\bar{\rho}$ regr. measure $\bar{\rho}$ regr. win $\bar{\rho}$ regr.
+
+Logistic regression 0.73 0.40 – – – TIC 0.53 ↓ 0.92 ↓ 34 0.53 ↓ 1.19
+
+RBF SVM 0.93 0.37 – – – effective dof 0.73 ↓ 1.69 ↓ 5 0.81 ↓ 1.67 ↓
+
+$k$ -NN 0.82 0.55 LOO 0.84 0.48 consensus criterion r 0.60 ↓ 1.93 28 0.54 ↓ 2.69 ↓
+
+Kernel ridge 0.93 0.40 LOO 0.83 ↓ 3.10 consensus criterion r 0.60 ↓ 3.36 ↓ 12 0.66 ↓ 3.34 ↓
+
+Decision tree 0.75 0.65 – – – mixup error 0.73 1.47 ↓ 46 0.72 2.97 ↓
+
+Random forest 0.80 0.41 OOB 0.82 0.46 training error 0.80 0.68 57 0.80 0.70
+
+Gradient boosting 0.75 0.51 – – – mixup error 0.56 ↓ 0.94 32 0.56 ↓ 1.96
+
+MLP 0.76 0.57 – – – training error 0.58 1.59 ↓ 40 0.57 ↓ 2.14 ↓
+
+Five situations emerge, and only five. (i) Exact shortcuts tie CV where they exist (OOB error for random forests, closed-form LOO for $k$ -NN). (ii) Training error for random forests ranks candidates as well as CV, because the training error of bagged trees already behaves like an out-of-sample statistic, although its top pick is worse. (iii) Candidate sets in which every model interpolates —networks trained to the same loss, or models past the interpolation threshold—where stability, flatness and norm measures can rival CV in rank correlation, refit-based estimates of the gap such as memorisation ( Feldman and Zhang, 2020 ) and f-CMI ( Harutyunyan et al., 2021 ) come close to it, and, among interpolators of several families trained on noisy labels, the consensus criterion ( Nikolaou, 2026 ) matches it at a third of its cost (Sections 7 and 7.1 ). (iv) Small, noisy data and pretrained models , where learned combinations come within a hundredth of CV in rank correlation (small data) or match it (pretrained models), because CV itself is least reliable there (Sections 8 and 9.3 ). (v) Regression trees , where the mixup error that we define for regression—the squared error on mixed training inputs against equally mixed targets—ranks candidates as well as 5-fold CV ( $\bar{\rho}=0.86$ vs. 0.86; regret 1.21 vs. 0.82 points, not significantly different over 22 tasks) for the cost of one pass of predictions: a piecewise-constant tree reproduces its training targets but cannot interpolate between them, and the mixed pairs measure exactly this (Supp. ). Everywhere else CV wins, usually by 0.1–0.3 in $\bar{\rho}$ and 0.5–9 points in regret; with every measure available, the best non-resampling measure changes in four families of Table 3 (mixup error for trees and boosting, the consensus criterion for $k$ -NN and kernel ridge) but beats CV in none. Task by task, the family’s best non-resampling measure beats CV in 5–58% of tasks, and some measure beats CV in 65% of tasks; but which one—ironically—cannot be known without validation data, and that is why no measure beats CV on average.
+
+5.3 What does each measure cost?
+
+The fair competitor of a cheap measure is not 5-fold CV but a cheap resampling estimate. Figure 3 places every measure by its ranking quality and its compute cost relative to 5-fold CV, timed on the PMLB runs.
+
+Figure 3: Ranking quality against compute cost relative to 5-fold CV (median over models, PMLB runs; mean $\rho_{\text{test}}$ over the families where a measure is defined) for every measure and baseline. Blue: resampling-type estimates; grey: non-resampling measures; open circles: family-specific exact shortcuts and measures defined for one or two families. Line: Pareto frontier over the measures defined for at least five families. Values of every point: Supp. Table .
+
+Over all 395 within-family tasks of the internal data, 2-fold CV reaches $\bar{\rho}=0.76$ at 35% of the cost of 5-fold CV, and a single 20% hold-out reaches 0.72 at 21%, against 0.81 for 5-fold CV and 0.48 for training error; their regrets (0.8 and 0.9 points) are close to CV’s (0.5). Many non-resampling measures are cheap (training error costs 5% of CV), but several popular “training-data-only” measures are not: random-label fit needs a refit (32% of CV), and worst-case sharpness and the local learning coefficient cost 31% and 35% of CV for MLPs. In fact, a single hold-out ranks better than every non-resampling measure we tested, including those of the other groups (mixup error $\bar{\rho}\approx 0.54$ , training error plus the f-CMI bound $0.38$ at 2.8 times CV’s cost, expressed information and memorisation below zero), and only the exact shortcuts—OOB error costs 0.1% of CV and is as good—and the cheap resampling estimates reach its level.
+
+5.4 Resampling, fit or complexity in disguise
+
+Several measures of Table 2 turn out to be resampling estimates, fit statistics or measures of the gap in disguise. We discuss them here grouped by how they behave (results for each in Supp. Table ).
+
+Cost first.
+
+Two refit-based measures are more expensive than the CV they would replace: the .632+ bootstrap (ten bootstrap refits) costs 2.9 times as much as CV (median over candidates; 2.3–6.8 times across families except $k$ -NN) and f-CMI (ten half-sample refits) 2.6 times (1.6–4.0 times). In other words, neither is a training-data-only shortcut in any practical sense; the PGDL, NAS and Bayesian scores of this subsection cost at most half of CV (Supp. ).
+
+The bootstrap matches CV, at almost three times the price.
+
+The .632+ bootstrap ranks candidates about as well as CV within families ( $\bar{\rho}=0.79$ vs. 0.80 internally, 0.80 vs. 0.83 externally) and across families (0.90 vs. 0.91), and so do its leave-one-out component and the by-product of the f-CMI estimate (the error of the half-sample models on the points they were not trained on, in effect repeated 2-fold CV). The plain .632 estimator is significantly worse, because it gives too much weight to training error. None of them beats CV, and all cost more.
+
+f-CMI behaves like the other complexity measures.
+
+Put simply, f-CMI ( Harutyunyan et al., 2021 ) asks how much the predictions of a model reveal about which of two candidate points it was trained on; we estimate it from the training set alone, by pairing the training points into a “supersample” and refitting each candidate on ten half-samples that pick one point of every pair. On its own, f-CMI ranks candidates about as badly as the degrees of freedom ( $\bar{\rho}=-0.07$ within and 0.04 across families, internally), and correctly in 86% of gap-dominated candidate sets (those in which gaps vary more than training errors; Section 6.1 ) but only 38% of the others, exactly as Section 6 predicts for a measure of the gap. Adding the bound to training error helps but does not make it competitive ( $\bar{\rho}=0.41$ ); we return to f-CMI as a modifier of training error in Section 8.3 .
+
+The PGDL and NAS measures, and training-data structure, do not change the picture.
+
+Mixup and augmentation error, from the winning PGDL entries ( Natekar and Sharma, 2020 ; Aithal K et al., 2021 ) , are fit statistics in disguise: they rank slightly better than training error ( $\bar{\rho}=0.55$ and 0.52 vs. 0.48) and fail for the same reasons, while the augmentation flip rate, a stability measure, ranks backwards like input sensitivity. For networks, perturbation-response scores and GraSP rank backwards and the zero-cost NAS proxies carry only weak signal ( $\bar{\rho}\leq 0.29$ ), as expected of proxies designed to rank untrained architectures, which cannot see differences in learning rate, weight decay or training length. WAIC and PSIS-LOO target log-loss and rank error poorly ( $\bar{\rho}\approx 0.10$ ). The measures that describe how a model uses its training data—memorisation and data values, reconstruction size and change sets, prototype size (the size of a condensed-nearest-neighbour set that reproduces the training predictions) and the excess complexity of representations (the variation of a network’s penultimate representation that the class probabilities do not explain)—behave like the complexity measures: on their own they rank backwards or close to zero ( $\bar{\rho}\approx-0.27$ for memorisation, $-0.19$ for the prototype fraction and $0.19$ for reconstruction size on the PMLB tasks; Figure 3 ), and the refit-based ones cost about 0.9 to 1.8 times as much as CV. Added to training error, however, memorisation repairs cross-family selection, because it estimates the gap (Supp. ), and among interpolating candidates it comes close to CV (Section 7.1 ).
+
+To summarise, no measure escapes these three kinds: the bootstrap and the f-CMI by-product match CV only because they are resampling estimates, and the other measures behave like the fit statistics or the complexity measures above.
+
+5.5 How robust are these conclusions?
+
+The conclusions above survive every robustness check we ran (details in the Supplementary Material).
+
+Replication. On the 24 PMLB datasets, family-level mean correlations agree with the original collection ( $\rho=0.95$ across family–measure pairs), and with up to 40 candidates per task they agree with the 12-candidate results ( $\rho=0.93$ ); with every measure group computed on the 40-candidate sets, two further train/test splits and the shift collection, the ordering is unchanged (Supp. and ).
+
+Statistical significance. In a Friedman/Nemenyi analysis of every measure, CV is significantly better than every non-resampling measure within and across families; only resampling estimates (the bootstraps, 2-fold CV, the f-CMI by-product) share its group (Supp. ).
+
+Seeds. Seed-to-seed variation (83,463 additional models) is small for rank correlations (median standard deviation 0.012) and larger for regret: differences below about half a point are within seed noise. Every headline claim holds for each seed separately (Supp. ).
+
+Test noise and covariate shift. Finite test sets cap the achievable $\rho_{\text{test}}$ at 0.87 on average, of which CV attains about 93%; under an extrapolation shift every estimator degrades (CV 0.86 $\to$ 0.64) and CV remains the best (Supp. and ).
+
+Other targets. In regression, classical criteria nearly match CV within families; the gap between regression and classification persists when classifiers are judged by log-loss, Brier score or the area under the ROC curve (AUROC; Supp. ).
+
+To summarise our answer to RQ1: no training-data-only measure matches CV in general; exact shortcuts do, where they exist; a single cheap hold-out beats every other non-resampling measure; and complexity measures, on their own, rank candidates backwards.
+
+6 Why complexity measures rank candidates backwards
+
+In Section 5 we saw that complexity measures track the generalization gap well and yet rank test error backwards. In this section we explain why, show that the explanation also tells us when they will work, and show that this can be detected. The argument rests on the decomposition $T=E+G$ of Eq. ( 1 ).
+
+6.1 An exact threshold
+
+Recall that every candidate’s test error is its training error plus its gap, $T=E+G$ . For any measure $M$ , the Pearson correlations across the candidates of a task therefore obey the identity
+
+$\operatorname{corr}(M,T)=\frac{s_{E}\operatorname{corr}(M,E)+s_{G}\operatorname{corr}(M,G)}{s_{T}},$ (2)
+
+where $s_{E}$ , $s_{G}$ and $s_{T}$ are the standard deviations of training errors, gaps and test errors across the candidates. In plain terms, a measure’s correlation with test error is a weighted sum of its correlation with training error and its correlation with the gap, and the weights are how much training errors and gaps vary across the candidates.
+
+A typical complexity measure satisfies $\operatorname{corr}(M,G)>0$ (more capacity, larger gap) and $\operatorname{corr}(M,E)<0$ (more capacity, lower training error). From Eq. ( 2 ) it ranks test error in the right direction if and only if
+
+$\frac{\operatorname{corr}(M,G)}{-\operatorname{corr}(M,E)}>\frac{s_{E}}{s_{G}}.$ (3)
+
+The identity is exact; its empirical content lies in the magnitudes. We computed both correlations for every complexity measure of the study (58 measures: capacity and degrees of freedom, expressed information, stability and sensitivity, norms, flatness and curvature, f-CMI and the training-data structure measures) on every within-family task of the internal data, 11,178 (task, measure) pairs in all. Of these, 72% have $\operatorname{corr}(M,E)<0$ and 72% have $\operatorname{corr}(M,G)>0$ ; 66% (7,405 pairs) show both, the signature that defines a complexity measure in Eq. ( 3 ), and among them the two correlations have the same mean magnitude ( $-0.73$ and $0.73$ ). The remaining pairs come mostly from measures whose correlation with training error is weak or positive (e.g. the Fisher–Rao norm, change-set sizes, the top Hessian eigenvalue); for them Eq. ( 2 ) alone decides. For pairs with the signature, the left-hand side of Eq. ( 3 ) is close to one, and the condition reduces to $s_{G}>s_{E}$ . In words: a complexity measure ranks candidates in the right direction only if the generalization gap varies more across the candidates than training error does. Equivalently, the gap-variance share
+
+$\text{share}=\frac{s_{G}^{2}}{s_{G}^{2}+s_{E}^{2}}$
+
+must exceed one half. We will call candidate sets with share above one half gap-dominated and the others fit-dominated .
+
+Let us return to Example 1 . For the ten $k$ -NN classifiers on MAGIC, training errors vary more than gaps ( $s_{E}=7.9$ vs. $s_{G}=7.3$ points; share 0.46), so the degrees of freedom $n/k$ —which correlates almost perfectly with the gap (0.98) and negatively with training error ( $-0.91$ )—sits just on the wrong side of the threshold. On twonorm , an easy problem on which every $k$ -NN candidate fits the training data about equally well, training errors hardly vary ( $s_{E}=0.8$ points) while gaps do ( $s_{G}=2.1$ ; share 0.86), and the same measure ranks the same ten models almost perfectly.
+
+Figure 4 confirms the rule: when the share is below one half, complexity measures rank in the right direction in only 8% of pairs (mean $\rho_{\text{test}}=-0.49$ ); above one half, in 82% (mean $\rho_{\text{test}}=0.33$ ). Realistic candidate sets, which span under- and over-fitting, have most of their variation in training error—this is why complexity measures fail there. Conversely, studies that train every network to the same loss collapse $s_{E}$ , which is why complexity measures succeed in them (Section 7 ). The rule also holds for measures that played no part in its derivation; for example, f-CMI (Section 5.4 ) ranks candidates in the right direction in 86% of gap-dominated candidate sets (mean $\rho_{\text{test}}=0.52$ ) but in only 38% of fit-dominated ones ( $-0.15$ ; Supp. ).
+
+Figure 4: Complexity measures against the gap-variance share of the candidate set (7,405 task–measure pairs of 58 complexity measures with $\operatorname{corr}(M,E)<0<\operatorname{corr}(M,G)$ , internal data, five seeds). Left: mean Spearman correlation with test error; right: share of pairs with positive Pearson correlation. The dotted line marks share $=0.5$ , the threshold implied by Eq. ( 3 ) when $|\operatorname{corr}(M,E)|\approx\operatorname{corr}(M,G)$ .
+
+The general threshold and rank correlations.
+
+In general the threshold is $\tau=b^{2}/(a^{2}+b^{2})$ with $a=\operatorname{corr}(M,G)$ and $b=-\operatorname{corr}(M,E)$ ; its median is 0.50, which is why the one-half rule works (it predicts the sign of the Spearman correlation in 86% of the pairs with the signature, the exact threshold in 88%). Under joint Gaussianity the same threshold gives the sign of Spearman’s and Kendall’s correlations, and for Kendall’s $\tau$ under any elliptical distribution (Supp. ).
+
+6.2 When does the gap dominate?
+
+The threshold tells us what to look for; let us now see when to expect it. The simplest case is a single capacity path (e.g. a single hyperparameter controlling complexity, such as $k$ in $k$ -NN).
+
+Let candidates be indexed by a scalar capacity $\kappa_{1},\dots,\kappa_{m}$ with training errors $E_{i}=e(\kappa_{i})$ , gaps $G_{i}=g(\kappa_{i})$ and a measure $M_{i}=h(\kappa_{i})$ , where $e$ is non-increasing, $g$ and $h$ are non-decreasing, and all three are affine on the candidate range. Then $\operatorname{corr}(M,E)=-1$ , $\operatorname{corr}(M,G)=1$ and
+
+$\operatorname{corr}(M,T)=\frac{s_{G}-s_{E}}{s_{T}},$
+
+so $M$ ranks test error in the right direction if and only if $s_{G}>s_{E}$ , i.e. the gap-variance share exceeds one half.
+
+The proof follows by substituting the affine forms into Eq. ( 2 ) (Supp. ). Put differently, on a U-shaped test-error curve a complexity measure helps only if most candidates lie on the over-fitting side of the curve. For nested least squares the gap dominates when noise is high relative to $n$ and the bias decays quickly along the path; simulations confirm the closed form (correlation 0.999 between predicted and simulated share), and the one-half rule (share $>0.5$ ) predicts the sign of the correlation between capacity and test error in 97% of simulated candidate sets (92% for a $k$ -NN path; Supp. ). The model also anticipates the interventions of the next section: injected label noise raises the share, training to a fixed loss collapses $s_{E}$ , and past the interpolation threshold, where $E=0$ for every candidate, test error is the gap ( $T=G$ ), so the share is one by construction and norm, flatness and stability measures can rival CV (Section 7.1 ).
+
+6.3 Detecting the regime
+
+The regime matters only if it can be recognised before test data are seen. We built three detectors (Supp. Table ).
+
+A hold-out detector estimates each candidate’s gap from a single 20% hold-out and computes the share. The estimate correlates $\rho=0.85$ with the true share and reaches AUROC 0.93. Because hold-out errors are noisy, the raw estimate overstates the spread of gaps; subtracting the binomial noise variance (which we show is exactly the bias) and declaring the gap-dominated regime only when a bootstrap lower confidence bound exceeds one half gives a conservative detector: 36 of 392 tasks are flagged, 92% of them truly gap-dominated, and complexity measures rank correctly in 76% of the flagged pairs, against 25% overall.
+
+A validation-free detector , a classifier trained leave-one-dataset-out on training-data-only statistics of the candidate set and the data, reaches AUROC 0.77 and roughly doubles the hit rate of complexity measures (49% of flagged pairs); its strongest predictor is the nearest-neighbour boundary fraction N1.
+
+A finite-sample version of the hold-out detector with a guaranteed error rate exists (Supp. ), but it would need a median of 8,900 held-out points to certify a gap-dominated task (we have 200), so it is of theoretical interest only.
+
+The decomposition also explains why adding a complexity term to training error can work while either alone fails: it re-weights the two terms of Eq. ( 2 ), which, as Section 8 shows, is how learned combinations use complexity measures.
+
+7 RQ2: When does each measure work?
+
+Section 6 identified the variation of training errors and gaps as the key to complexity measures. We now ask which properties of the data and of the candidate set decide whether any measure works, first by association across tasks (with family-controlled partial correlations and multiple-testing correction; Supp. ) and then by intervention.
+
+Label noise disables fit statistics; CV is unaffected.
+
+Between tasks with at most 5% and at least 20% label noise, the mean $\rho_{\text{test}}$ of training error falls from 0.59 to 0.23, while CV stays at 0.78–0.81; controlling for family, label noise is the strongest moderator of every fit statistic (partial $\rho$ $-0.36$ to $-0.50$ , $q\leq 0.04$ ), including mixup and augmentation error (-0.35 and -0.31), while GDF, a gap estimate, improves with noise (0.37; Supp. ). The mechanism is direct: capacity spent fitting noisy labels lowers training error without lowering test error. To test this causally, we flipped 0%, 15% or 30% of the training labels of four datasets, keeping test labels clean (1,089 models). Training error falls from $\bar{\rho}=0.65$ to 0.27 and then 0.03, while 5-fold CV—computed on the same noisy labels—stays at 0.89–0.82, and complexity measures move towards zero (effective dof $-0.34\to 0.02$ ), exactly as the decomposition predicts. f-CMI improves as noise rises ( $\bar{\rho}=0.05\to 0.36$ ), and adding its bound to training error keeps a fit statistic usable ( $0.57\to 0.51$ , against $0.65\to 0.03$ ), but no training-data-only measure comes close to CV at 30% noise (0.82; Supp. ).
+
+Flatness and perturbation measures need the interpolation regime.
+
+When most candidates reach zero training error, training error stops discriminating and perturbation-based measures take over: the prediction flip rate under input noise rises from $-0.20$ to $0.32$ , and, controlling for family, worst-case sharpness improves with the fraction of interpolating candidates (partial $\rho=+0.50$ , $p=0.02$ ; $q=0.10$ after correcting for multiple testing), as do margin-normalised spectral complexity and PAC-Bayes flatness ( $+0.44$ and $+0.43$ ). Exact shortcuts, in turn, improve with sample size, and GP evidence and GCV with class separability.
+
+Training to a fixed loss reverses the verdict on deep-learning measures.
+
+The previous paragraph suggests that measures from the deep-learning literature fail on our candidate sets because these candidates differ in how well they fit. We tested this directly by retraining the MLP candidates of eight datasets until their training cross-entropy reached 0.05, as in Jiang et al. (2020b) , instead of for a fixed number of epochs. The spread of training errors across candidates shrinks from 11.7 to 2.3 points and the picture inverts (Supp. Table ): fit statistics lose almost all signal (training error $0.76\to 0.13$ ), while norm-, curvature- and flatness-based measures turn from negative to positive (product of spectral norms $-0.59\to 0.22$ ). CV also degrades (0.79 $\to$ 0.52), because the remaining differences in test error are small. Among the measures that need no refits, the flip rate ranks best (0.37); the complexity measures that refit each candidate on parts of its training data rank better still—expressed information 0.41, memorisation 0.45, and training error plus the f-CMI bound 0.49—but none reaches CV; only the .632+ bootstrap, itself a resampling estimate, ranks above it (0.58). For CNNs the inversion is stronger: the flip rate (0.60) and the f-CMI bound (0.63) reach or exceed 3-fold CV (0.53), although on only four datasets none of these differences is significant (Supp. ).
+
+This reconciles our results with the literature: the conclusions of earlier deep-learning studies hold within their own protocol, in which all networks reach the same training loss and the candidate set is gap-dominated by construction (fixing the loss collapses $s_{E}$ ), but they do not transfer to selection over candidates trained to different degrees, which is the situation a practitioner faces.
+
+7.1 Under- and over-parameterised candidates
+
+The fixed-loss intervention changes two things at once: it makes every network fit its training data, and it makes the networks over-parameterised relative to that fit. Let us now ask directly whether measures behave differently for under- and over-parameterised candidates, first by splitting the candidate sets we already have, and then with a controlled sweep through the interpolation threshold, where ‘‘double descent’’ is known to occur. 5 5 5 As model size grows, test error first follows the classical U-shape, peaks where models can just fit their training data (the interpolation threshold ), and then falls again ( Belkin et al., 2019 ; Nakkiran et al., 2020 ) .
+
+Splitting existing candidate sets.
+
+In about 130 within-family tasks of the internal and external data, at least four candidates interpolate their training data and at least four do not. We remind the reader that for interpolating candidates test error equals the gap, $T=G$ (Eq. ( 1 )), so the gap-variance share is one by construction (it is 0.22 among the non-interpolating candidates of the same tasks), and a measure that tracks the gap tracks test error itself. Exactly as the decomposition predicts, the measures swap roles. Among interpolating candidates, fit statistics lose most of their signal (training NLL $0.65\to 0.16$ , mean margin $0.69\to 0.18$ , mixup error 0.72 $\to$ 0.36), while the stability and capacity measures that ranked backwards turn weakly positive (input sensitivity $-0.55\to 0.16$ , prediction flip rate $-0.08\to 0.35$ ; for MLPs, Hessian trace $-0.25\to 0.31$ and PAC-Bayes flatness $-0.10\to 0.35$ ; all $p\leq 0.02$ ). The refit-based estimates of the gap profit most: memorisation rises from -0.56 to 0.71, f-CMI from -0.14 to 0.66 and reconstruction size from 0.05 to 0.60, close to CV on the same candidates (0.72; Supp. Table ). CV degrades too ( $0.83\to 0.74$ ) but remains the best. Splitting by parameters per training example gives the same picture in weaker form (Supp. ).
+
+A controlled double-descent sweep.
+
+We also swept two model types through it at $n=400$ , on four PMLB datasets with 0% or 20% injected label noise and five seeds (Supp. ): a random-features classifier (a minimum-norm least-squares readout on $p$ random ReLU features, $p/n$ from 0.05 to 20, threshold at $p=n$ ) and a one-hidden-layer MLP trained by SGD without regularisation (width 1 to 1,024). Supp. Figure shows the mean curves. The random-features models show the classical picture: test error peaks at $p=n$ , 40–45 points above the best candidate, and the candidate sets are strongly gap-dominated (share 0.84). Here the gap-tracking measures work, as Section 6 predicts: the flip rate, input sensitivity, readout norm and readout sharpness rank the whole sweep better than 5-fold CV ( $\bar{\rho}=0.89$ –0.90 vs. 0.84), while training error ranks it backwards ( $-0.57$ ), and the parameter count correlates with test error at $+0.77$ below the threshold and $-0.85$ above it: “penalise capacity” is the right advice only on the way up the peak.
+
+The MLPs show a milder version (a peak of 1 point without noise and 7 points with 20% noise) and the same swap of roles on the over-parameterised side, where CV loses most of its signal ( $\bar{\rho}=0.27$ ) and margins, margin-normalised path norm, input sensitivity and PAC-Bayes flatness rank the candidates clearly better (0.47–0.56), in line with Jiang et al. (2020b) . Two caveats keep this from overturning our earlier conclusions. First, over the whole sweep CV still selects better than any measure (random features: 0.7–0.9 points of regret against 2.1–2.8 for the flip rate), because measures that rank over-parameterised candidates well say nothing about whether an under-parameterised candidate would be better. Second, with label noise the best model was under -parameterised in every sweep, so such a measure can still lead us to the wrong side of the threshold.
+
+A label-free criterion for interpolators.
+
+None of the measures above replaces CV among interpolators, so we tested one criterion designed for them. Nikolaou (2026) show that among interpolators excess risk is controlled by the expressed information of a learner—how much its prediction at a fresh input varies with the training sample—plus a modal-bias term, which plays the role of training error. Their consensus criterion estimates both without held-out labels: two copies of each candidate are trained on disjoint halves of the data, and on unlabelled inputs a candidate is penalised for the disagreement of its copies and of its typical prediction with the plurality vote of the candidates (Supp. ). It costs about a third of 5-fold CV. Among interpolators of different families with clean labels it is not competitive (2.5 points of regret against 0.6 for CV), but with noisy training labels it matches validation: 0.5 against 0.8 points in the label-noise collection, and 0.9 against 1.2 for CV and 1.0 for a clean validation set under boundary-flip poisoning (Section 9.4 ); none of these differences is significant, but it is significantly better than a cost-matched 20% hold-out (1.7 points, $p=0.002$ ). It fails where its assumptions fail: under class flips (2.2 vs. 0.7 points), within a family, whose interpolators are near-copies (6.0 vs. 0.2), and in mixed candidate sets; expressed information alone is misled by kernel machines that interpolate but predict a single class (17–31 points). In other words, among interpolators of several families trained on symmetrically noisy labels, the consensus criterion is a viable, cheaper replacement for CV—the only such scenario we found for a criterion that uses no held-out labels.
+
+To summarise, the over- versus under-parameterised distinction matters exactly as the decomposition predicts: past the interpolation threshold the gap dominates and gap-tracking measures become valid, sometimes rivalling CV; below it they rank backwards.
+
+8 RQ3: Can measures be combined?
+
+So far we have looked at measures one at a time. In Section 6 we saw that a complexity term can help in combination with a fit term, even when it fails on its own. We now ask whether learned combinations exploit this, whether the gains survive on unseen datasets, and whether measures can improve validation itself. Simple combinations—rank averages, greedy selection, pairwise ranking—rarely beat the best single measure chosen on training datasets (Supp. ), so we focus on meta-models over every measure.
+
+8.1 Meta-models: what they gain, and how
+
+A meta-model takes the measures of every candidate in a task as input and predicts the within-task rank of its test error. We trained CART regression trees and gradient-boosted trees (LightGBM) on the within-task ranks of every training-data-only measure (20 measures defined for the candidates of all families across families, about 30 within a family), always leave-one-dataset-out, and in a second version also on the refit-based measures (38 and about 48; Supp. ).
+
+Across families, combinations close much of the gap to CV.
+
+When selecting among all model types on a dataset, the boosted meta-model raises $\bar{\rho}$ from 0.64 (the best single measure in hindsight, augmentation error) to 0.81 and cuts mean regret from 7.6 to 3.01 points; a CART tree reaches 0.74 (CV: 0.91 and 0.85 points; training error 0.54 and 8.79). On the external datasets the gain shrinks (0.69 and 7.58 points, against 0.64 and 10.08 for training error). Within families the gains are modest: the meta-model closes about a third of the gap between the family’s best single measure and CV, significantly so only for SVMs and kernel ridge, and not at all for trees, forests and boosting, where training error, mixup error or the consensus criterion already rank as well as the meta-model (Supp. ).
+
+What the combinations use.
+
+A depth-3 tree, small enough to print, splits first on mixup error—a training error on perturbed inputs—then on training error, augmentation error and the flip rate under augmentation, and recovers about two thirds of the boosted meta-model’s gain over training error across families ( $\bar{\rho}=0.71$ ; Supp. ). In words, models that fit the data and keep their predictions under small input perturbations rank best; memorisers such as 1-NN and unpruned trees fit equally well but fail the stability check. SHAP attributions ( Lundberg and Lee, 2017 ) confirm that the combinations rely on fit statistics and use capacity measures as modifiers of fit, often in reverse: random-label fit, memorisation and f-CMI rank backwards or near zero on their own (marginal $\rho$ with test-error rank $-0.38$ , $-0.22$ and $0.03$ across families) but have clearly positive partial correlations with test error given training error ( $+0.27$ , $+0.42$ and $+0.50$ ; Supp. ). This is exactly the re-weighting of the two terms of Eq. ( 2 ) anticipated in Section 6 .
+
+Refit-based measures.
+
+Adding the refit-based measures helps much more (internally 0.86 and 1.79 points across families, externally 0.79 and 2.05), but they cost about 9 times as much as CV, and CV still wins everywhere (externally 0.89 and 0.86 points). In other words, what makes combinations work is the refitting that CV does more cheaply.
+
+8.2 A pre-registered external test
+
+All results so far were obtained on collections that we also used to develop our analyses, and learned combinations in particular could be tuned to them without our noticing. Before training any model on new data, we therefore froze a printable rule 6 6 6 By “printable rule” we refer to a depth-3 regression tree, small enough to write out in full and apply by hand, with no trained model needed at selection time. It is the most interpretable way we found to combine measures. on the ranks of training error, mean margin and flip rate, a LightGBM meta-model for every setting and the validation-free regime detector, all fitted on the internal data available at the time, and recorded their hashes with eight hypotheses and their internal estimates (Supp. ). The external collection consists of the first 18 PMLB classification datasets, in alphabetical order, that were unused before and satisfy a fixed selection rule; we ran the unchanged pipeline on them (144 within-family tasks) and applied the frozen artefacts once.
+
+Table 4: External test on 18 unseen PMLB datasets: hypotheses evaluated with the frozen artefacts and with every artefact refitted internally with every measure. One-sided Wilcoxon tests over tasks where a $p$ -value is given. Best single measure: training NLL (frozen), augmentation error (every measure, chosen internally). a Significantly negative after Holm adjustment.
+
+Hypothesis artefacts internal external $p$ supported
+
+H1 cross-family: printable rule frozen (3) 0.68 vs 0.53 0.63 vs 0.64 0.567 no
+
+$>$ training error every 0.71 vs 0.54 0.58 vs 0.64 0.791 no
+
+H2 cross-family: meta-model frozen (13) 0.77 vs 0.60 0.68 vs 0.63 0.320 no
+
+$>$ best single measure every 0.81 vs 0.64 0.69 vs 0.65 0.320 no
+
+H3 CV $>$ best training-data-only frozen (13) 0.81 vs 0.48 0.83 vs 0.63 / 0.89 vs 0.64 $<$ 0.001 yes
+
+measure (within/across) every 0.80 vs 0.55 / 0.91 vs 0.64 0.83 vs 0.64 / 0.89 vs 0.65 $<$ 0.001 yes
+
+H4 complexity measures $<0$ frozen (3) $-0.25$ to $-0.51$ $-0.53$ to $-0.33$ $<$ 0.001 yes
+
+within families every (43) 35 of 43; median $-0.14$ 33 of 43; median $-0.24$ 21 of 43 a yes
+
+H5 validation-free detector: AUROC $>0.5$ ; frozen 0.78; 43% vs 20% 0.81; 44% vs 18% – yes
+
+right $\mid$ flagged $>$ not every 0.77; 53% vs 34% 0.76; 51% vs 41% – yes
+
+H6 hold-out detector AUROC $>0.8$ none 0.92 0.97 – yes
+
+H7 complexity right more often frozen 71% vs 10% 73% vs 10% – yes
+
+when gap dominates every (58) 61% vs 31% 72% vs 37% – yes
+
+H8 $k$ -NN LOO, RF OOB within 0.1 of CV fixed within 0.05 0.84 vs 0.81; 0.77 vs 0.73 – yes
+
+Table 4 shows that six of the eight hypotheses hold. CV again beats every training-data-only measure; complexity measures again rank backwards, and correctly far more often when the gap dominates (73% vs. 10% of pairs); both regime detectors work; and the exact shortcuts are as good as CV. The two hypotheses about learned combinations fail: across families, neither the frozen printable rule (0.63) nor the frozen meta-model (0.68) significantly beats training error or training NLL in rank correlation, partly because training error was much stronger externally. In selection regret, which was not pre-registered, the meta-model does help (4.1 vs. 10.1 points for training error; CV 0.9). We also refitted every artefact internally with every measure and applied each once externally (Supp. ); this repetition was specified after the frozen test, but no external data were used to fit anything. Every verdict is unchanged (second rows of Table 4 ). We therefore regard the internal rank-correlation gains of learned combinations as partly dataset-specific, and the decomposition, the detectors, the backward ranking of complexity measures and the superiority of CV and exact shortcuts as externally validated.
+
+8.3 Further combination schemes, and combining measures with validation
+
+The failure of hypotheses H1 and H2 motivated us to try harder. Supp. Table summarises nine further schemes, each evaluated in the same way (internal: leave-one-dataset-out; external: frozen) on every training-data-only measure and, in a second version, with the refit-based measures added. Details are given in Supp. – .
+
+Training-data-only schemes.
+
+Four ideas follow directly from the previous sections. (i) Regime-gated experts , one meta-model trained on fit-dominated and one on gap-dominated tasks, with a hold-out detector routing each new task, lower within-family regret significantly on both collections (1.19 vs. 1.34 points internally, 2.94 vs. 4.01 externally), mostly through the fit expert, which transfers better. (ii) Set-level features describing each candidate’s position on the capacity path of its task help a little internally (across families 2.84 vs. 3.06 points, n.s.) but not externally. (iii) Robust or similarity-weighted meta-learning does not improve transfer; group distributionally robust (group-DRO) reweighting even hurts (within families 1.81 vs. 1.34 points), because the datasets a meta-model fits worst are those where measures carry little signal. (iv) Unsupervised agreement weighting (a spectral meta-learner; Parisi et al. 2014 ) ranks better than training error in two of four settings (across families internally 6.71 vs. 8.92 points) but stays far behind the supervised meta-model, because the dominant direction of agreement among the measures is largely fit. Learning-to-rank objectives do not help significantly (Supp. ). With the refit-based measures added, every supervised scheme improves (e.g. meta-model 1.68 points across families externally) and learning-to-rank lowers the external within-family regret significantly, but none comes close to CV.
+
+f-CMI as a modifier of fit.
+
+The decomposition suggests one more scheme: add a measure of the gap to training error, with a weight learned on other datasets. With f-CMI, the rule $\operatorname{rank}(E)+\lambda\operatorname{rank}(\text{f-CMI})$ is the most accurate training-data-only rule we found across families: it cuts regret from 8.9 to 1.6 points on the internal data and from 10.1 to 1.5 on the external data ( $\bar{\rho}$ 0.53 $\to$ 0.64 and 0.64 $\to$ 0.74), and within families roughly halves the regret of training error (4.9 $\to$ 2.3). The catch is its price: f-CMI costs 2.6 times as much as CV, and CV has lower regret, so the result supports the decomposition rather than offering a way to skip validation.
+
+Measures combined with validation.
+
+A practitioner who validates anyway may ask whether measures can add to validation. We tested stacking (a meta-model whose features are the measures, the validator and the validator’s noise level), tie-breaking (among candidates within one standard error of the best validation score, choose by the meta-model) and shortlisting (validate only the meta-model’s top three candidates). For CV the answer is clear: measures add nothing. The stacker matches CV, and breaking CV’s near-ties by measures makes selection worse, significantly so externally (0.53 vs. 0.39 points), because those near-ties are mostly real ties; with the refit-based measures too, stacking and tie-breaking never beat CV alone by more than 0.01 points. For a single 20% hold-out, measures help a little on the internal data (tie-breaking: 0.94 $\to$ 0.79 points; with the refit-based measures significantly, 0.70), but not externally. Shortlisting never beats the full validator, but recovers most of its benefit at a quarter of the cost within families and 3% across families—which, as Section 9.3 shows, is where measures are most useful.
+
+To summarise our answer to RQ3: learned combinations help, mainly across families and by using complexity as a modifier of fit; their rank-correlation gains are partly dataset-specific; and measures do not improve CV.
+
+9 Beyond the standard protocol
+
+The previous three sections trained candidates from scratch, refit the selected configuration on all data and used clean training data; each choice could favour validation over measures. We now relax them one at a time: we charge every strategy for training the candidates, drop the refit, select among already trained models and let an adversary poison the training data.
+
+9.1 Measures versus multi-fidelity search
+
+A practitioner who selects among many configurations would rarely run full CV on all of them; they would use multi-fidelity search. We therefore retrained every internal candidate on an 80/20 split at training fractions $\tfrac{1}{16},\dots,1$ , timed it, and simulated successive halving ( Jamieson and Talwalkar, 2016 ; Li et al., 2018 ) —the core of Hyperband—with data fraction as the fidelity. Measure-based strategies are now charged for what they require: training every candidate on all data, then computing its measures.
+
+Under this accounting, successive halving reaches 1.3 points of regret at 12% of CV’s cost within families and 1.8 points at 12% across families, and dominates every strategy based on training-data-only measures (Supp. Figure ); a meta-model on every training-data-only measure costs about as much as CV itself, because every candidate must be fully trained and then measured, for about a point of regret within families (Supp. Table ). Only when candidates are already trained do measure-based strategies become cheap, and even then successive halving is as accurate. With 40 candidates per task the dominance of multi-fidelity search is clearer still, and replacing its promotion rule (which, at each fidelity level or “rung”, advances the half or third of the candidates with the lowest hold-out error) by a learned ranker over measures of the partially trained candidates gives no significant gain (Supp. ). In plain terms: if the candidates still have to be trained, the compute is better spent on a search that trains them partially and validates them cheaply.
+
+9.2 When the selected model cannot be refit
+
+We remind the reader that in all analyses so far the deployed model was the candidate trained on all $n$ examples (Section 3.3 ). CV and the hold-out silently assume that the chosen configuration can be retrained on all data. When it cannot—the budget is spent, training is not reproducible, or the candidates arrived already trained—resampling must deploy a model trained on less data, whereas a measure still scores the full-data model. We recorded the test error of what resampling would then deploy: the 80% hold-out model, a single CV fold model, or the ensemble of the $k$ fold models (Supp. Table ).
+
+Without a refit, resampling loses about one point: deploying the 80% hold-out model raises within-family regret from 0.94 to 1.45 points, and a single fold model from 0.52 to 1.22, most for small data. The ensemble of fold models recovers it on average (0.15 points), though for boosting and MLPs on the external data it costs up to about a point (Supp. ). In this regime measures finally overtake resampling in a few places: exact shortcuts beat the no-refit hold-out in 80% of internal and 81% of external tasks, the meta-model on every training-data-only measure beats it on the internal data (69% of tasks), and on the external data training NLL (1.31 vs. 1.79 points, $p=0.002$ ) and, for boosting and networks, the mean training loss (0.90 vs. 2.09) select better than it; on the internal data no other non-resampling measure does (Supp. ). The fold ensemble remains better than training NLL. The verdict of the previous sections is therefore not an artefact of refitting, but without a refit the margin by which resampling wins is small.
+
+9.3 When candidates are already trained: choosing a pretrained model
+
+Sections 9.1 and 9.2 point to the same conclusion: training-data-only measures pay off when the cost of training the candidates is already sunk. The most common such setting is choosing among existing models, e.g. selecting a pretrained feature extractor for a new task. This is also where a separate literature proposes transferability estimators (Section 2 ). We built a CPU-scale model zoo of 66 feature extractors (seven source tasks, three architectures, three checkpoints, plus untrained networks) and evaluated them on 7 target tasks with 100–500 training images, by the test error of a logistic-regression probe on their features (Supp. ).
+
+Three findings stand out. First, exact shortcuts again come closest to CV: the closed-form LOO error of a ridge probe reaches $\bar{\rho}=0.79$ (CV 0.87; regret 2.3 vs. 1.8 points) at 1% of CV’s cost. Second, transferability estimators (LogME 0.79, NCE 0.75) clearly beat the fit statistics of the probe (training error 0.52): richer features fit better but generalize less. Third, a learned combination of training-data-only scores rivals CV here : a ranker trained leave-one-target-out on every training-data-only score reaches $\bar{\rho}=0.90$ with 0.86 points of regret (CV: 0.87 and 1.81), and the Laplace evidence of the probe is the best single score (0.88, 0.81 points). With seven related targets this is an in-domain result, but it is the one setting where a validation-free combination matches CV. Used as a first stage, measures also make CV cheaper: CV on the five extractors with the best LogME gives 1.73 points of regret at 11% of the cost of CV on all of them (1.74 points).
+
+9.4 When the training data are poisoned
+
+Every estimator in this paper sees only the training data. If an adversary has corrupted these data, all of them are compromised, and the question becomes which degrades least; one could hope that measures, which do not rely on held-out labels, would be more robust than CV. We trained the candidates of eight families on 12 PMLB datasets (4,340 models per seed) on four versions of the training set: clean ; boundary flips (the 10% of points closest to the decision boundary of a reference classifier get the label of the closest competing class); class flips (30% of the second-largest class relabelled as the largest); and a backdoor (5% of points receive a trigger pattern and a target label). The target is always the error on a clean test set. As a reference we split off a clean validation set of $0.2n$ points, i.e. what a small trusted validation set would achieve (Supp. , Tables and ).
+
+Label flips erode CV, and nothing detects them.
+
+On clean data, 5-fold CV ranks better than a clean validation set one fifth its size. Label flips remove that advantage: CV’s $\bar{\rho}$ drops from 0.82 to 0.71 and 0.66 and its regret about doubles, while the clean validation set is unaffected; under class flips CV ranks significantly worse than it ( $\bar{\rho}=0.66$ vs. 0.78, $p<0.001$ ) and selects worse models (regret 0.87 vs. 0.67 points). Boundary flips are also stealthy : because the flipped labels follow a smooth decision rule, the poisoned data become more self-consistent, and CV on them underestimates clean test error by 5 points on average (15.9% vs. 20.9%). No quantity computed on the training data reveals the attack: as detectors of a poisoned training set, no measure of the study, CV error included, exceeds an AUROC of 0.70 (class flips), 0.67 (boundary flips) or 0.54 (backdoor).
+
+Measures do not degrade—but do not overtake CV.
+
+Training error and the meta-model keep their ranking quality under attack, so the gap to CV narrows, and under boundary flips the meta-model’s regret is no longer significantly different from CV’s; it is never better, however, and combining measures with the poisoned CV does not repair it (Supp. ). The other measure groups do not change this (Supp. Table ): the .632+ bootstrap behaves like CV at three times its cost, mixup error like training error, and stability and other complexity measures, including f-CMI and expressed information, rank backwards under every attack, as they do on clean data. A backdoor, finally, leaves selection for clean accuracy intact but is learned by nearly every candidate: every model chosen by CV, the hold-outs, the clean validation set or the meta-model has an attack success rate of 0.97–1.00. The one label-free exception concerns boundary flips among interpolators of several families, where the consensus criterion matches CV (Section 7.1 ). Put simply, model selection is no defence against poisoning: label flips call for a trusted validation set, and backdoors for dedicated defences.
+
+10 Discussion and practical recommendations
+
+Let us now step back and ask what the results of Sections 5 – 9 mean for a practitioner who has to choose a model, and for the study of generalization measures more broadly.
+
+Aim for test error rather than generalization gap.
+
+The single most consistent result of this study is that measures designed to bound or predict the generalization gap are poor at choosing models, because test error is training error plus gap (Eq. ( 1 )) and realistic candidate sets vary in both. Evaluating measures by their correlation with the gap overstates their usefulness for selection, and can even invert it. This, in our view, is the main lesson for future evaluations: report correlation with test error and the regret of the selected model, on candidate sets that vary in fit as well as in gap.
+
+A decision guide.
+
+Figure 5 condenses our results into a decision procedure. Its first question is whether the candidates can still be trained; its answers are marked by whether they need held-out data, and the conditions for not skipping validation are listed separately.
+
+Figure 5: When can validation be skipped? A decision guide distilled from Sections 5 – 9 . Regrets are within-family test-error percentage points (pts) (across families for the consensus criterion), averaged over five training seeds.
+
+Recommendations.
+
+In short:
+
+Where an exact shortcut exists (closed-form LOO, OOB error, GP or Laplace evidence), use it: it costs almost nothing and approaches CV.
+
+If any data can be held out, a 20% hold-out or 2-fold CV is the best cheap option; no non-resampling measure beats it, and adding measures to CV does not help.
+
+Among interpolating candidates of several families trained on possibly noisy (but not class-biased) labels, the label-free consensus criterion ( Nikolaou, 2026 ) matches CV at a third of its cost; otherwise CV remains clearly better.
+
+For trees and forests, training error is enough (for regression trees, mixup error); use flatness, stability or margin-normalised norms only among models that all interpolate, and do not trust fit statistics under suspected label noise.
+
+Before trusting a complexity measure, estimate the gap-variance share (Section 6.3 ); if training errors vary more than gaps, it will rank backwards.
+
+If candidates still have to be trained, use multi-fidelity search (and, without a refit, the CV fold ensemble); if they are already trained, use a learned combination of training-data-only scores or a closed-form probe LOO, ideally as a shortlist for CV.
+
+If the training data may be poisoned, keep a small trusted validation set; no measure detects the attack.
+
+Limitations.
+
+(i) Scale. Networks are small and CPU-trained, and the zoo has seven related targets, so its learned-combination result is in-domain; GPU-scale replications ( Jiang et al., 2020a ) are the most important next step. (ii) Randomness. Data splits and configurations were fixed across seeds. (iii) Measure fidelity. Several measures (dof proxies for boosting and networks, the diagonal Laplace approximation, our f-CMI estimate) are simplifications, and tuning their own hyperparameters helps little (Supp. ). (iv) Theory and attacks. For rank correlations the sign results rely on Gaussian or elliptical candidate distributions, and we studied three fixed attacks, not adaptive ones.
+
+11 Conclusion
+
+We ask whether generalization measures can replace validation for model selection. In search of this answer, we make several contributions. We release a selection-centred, cost-aware benchmark of over 100 statistical and deep-learning measures across sixteen model families and 89 datasets. The methods are scored by the test error of the model each measure selects and by its measured cost, against CV, cheap resampling and multi-fidelity search. It is released with per-model records, a datasheet and a scoring script to enable future measure comparisons. In the regression case, we define squared-error versions of seven measures that had none (Appendix A ). We provide an explanation of why complexity measures rank candidates backwards: they help only when generalization gaps vary more across the candidates than training errors do, a condition that can be detected, and we provide a closed-form model with an exact threshold and detectors of the regime (Section 6 ). We examine several moderators and interventions—label noise, training to a fixed loss and a sweep through the interpolation threshold—that change the verdicts as the aforementioned explanation predicts (Section 7 ). We investigate combinations of measures, and of measures with validation, tested on held-out datasets and in a pre-registered external test (repeated with every measure; Section 8 ). We conduct further stress tests against multi-fidelity search, without a refit, for pretrained models and under poisoning (Section 9 ). This all culminates in a detailed decision guide for practitioners (Section 10 ).
+
+Across sixteen model families, 89 datasets and over 102,000 models, we find that a training-data measure rivals CV only in the five situations of Section 5.2 (exact shortcuts, random forests, interpolators, small data or pretrained models, regression trees), and a single small hold-out beats every other non-resampling measure. Learned combinations of measures close part of the gap to CV across families, but partly in a dataset-specific way. Refit-based measures help only at several times the cost of CV. Finally, combining measures with CV does not improve the latter.
+
+So, can we skip validation? Only when we must: when the candidates are already trained and no data can be held out. In every other case a little validation goes a long way.
+
+Supplementary material
+
+Further results and proofs are in the Supplementary Material, available at https://github.com/nnikolaou/can_we_skip_validation .
+
+Declarations
+
+Funding: No funding was received for this work.
+
+Competing interests: The author declares no competing interests.
+
+Ethics approval, consent to participate, consent for publication, materials availability: Not applicable; only public or synthetic data are used.
+
+Data availability: All datasets are public (scikit-learn, UCI ( Dua and Graff, 2019 ) , Fashion-MNIST, PMLB) or generated by the released code; the per-model records are released as the benchmark GenMeasures-Bench (CC BY 4.0), https://doi.org/10.5281/zenodo.24476828 .
+
+Code availability: https://github.com/nnikolaou/can_we_skip_validation (MIT licence), archived at https://doi.org/10.5281/zenodo.24477177 .
+
+Author contributions: Sole author; all roles.
+
+Use of AI tools: Parts of the experiment code, analyses and drafts of this manuscript were produced with the assistance of an AI system (Claude, Anthropic); all content has been verified by the author.
+
+Appendix A Regression versions of seven measures
+
+Most measures carry over to regression directly: hold-out and prequential error, learning-curve extrapolation, GDF and the information criteria are standard regression quantities, and the network measures are defined in their sources for a general loss, so we use the squared loss. Seven measures, however, have no regression version in the literature that we know of. We define them as follows (marked † in the Supplement; results in Supp. ):
+
+Prequential code length : each block is coded with a Gaussian centred at the prediction, whose variance is the mean squared error that the previous model made on the previous block (the first block with $\mathcal{N}(0,1)$ ), so that no block’s own labels are used to code it.
+
+Mixup error : squared error on mixed pairs, with inputs and targets mixed by the same $\lambda\sim U(0.6,0.9)$ (in classification the label of the dominant point is kept).
+
+Augmentation error : squared error under 15% swap noise on the inputs (in classification, the error rate).
+
+Memorisation : for each training point, its out-of-subset minus its in-subset squared error over six half-subset refits (Feldman’s definition uses correctness), averaged over points.
+
+Memorisation fraction : the fraction of points whose memorisation is at least $0.5$ , i.e. half the target variance (in classification, at least $0.5$ in accuracy).
+
+Excess complexity , reference and self versions: the GLMC excess complexity of the penultimate representation of an MLP, measured against the predictions of a ridge regression and against the network’s own scalar predictions (defined for class-probability targets in Nikolaou 2026 ).
+
+References

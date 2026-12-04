@@ -1,0 +1,261 @@
+Scenario- and Value-Aware Model Scaling for Ad Ranking on Heterogeneous Traffic
+
+Scaling up dense parameters has become an effective way to improve industrial ranking models. In advertising, however, a single ranking model often serves highly heterogeneous traffic: in Tencent’s advertising system, over ten thousand ad slots span diverse platforms, scenarios, and media, and the top 20% of requests account for over 80% of revenue. Under such traffic, uniform scaling is both costly, because inference cost grows across all requests while incremental revenue concentrates in a few slots, and less effective, because weakly represented scenario signals are diluted as the model grows. We propose Moira, a framework that co-designs model expressiveness and inference-resource allocation. Its Multi-Scenario Mixer (MoMixer) injects scenario information at tokenization and into every block through scenario-aware gating and token prefixes, and sparsifies token mixing to keep sparse scenario features from being dominated. Moira jointly trains a full and a lite branch over a shared embedding table and routes each request by the commercial value of its ad slot, reserving the full branch’s capacity for high-value requests while serving low-value traffic at low cost. Offline, MoMixer outperforms RankMixer and RankUp at comparable parameters and floating-point operations (FLOPs) and yields token representations of higher effective rank. Online, Moira scales the ranking model to 16.7 times the parameters of the production baseline while increasing total serving resources by only 11.7%, and a 12-day A/B test shows a 1.96% gain in overall gross merchandise value (GMV). Moira is now fully deployed in production.
+
+I Introduction
+
+Inspired by scaling laws in large language models (LLMs), scaling up dense model parameters has emerged as an effective way to improve the accuracy of advertising recommendation models [ 1 , 2 ] . Within this paradigm, token-mixing architectures focus on feature interaction and adopt highly parallel, GPU-friendly designs, yielding consistent gains as compute scales. With minimal pipeline changes, the paradigm can be readily deployed under industrial latency and throughput constraints, and is increasingly favored in practice [ 2 , 3 , 4 ] .
+
+Fig. 1: Heterogeneous advertising traffic: platforms, scenarios and media intersect to form more than ten thousand ad slots.
+
+Existing architectures are largely designed and validated for a single scenario or a group of similar scenarios, such as feed recommendation or search advertising, where requests share similar business formats and relatively homogeneous distributions. Training a larger model to serve all requests is therefore a natural choice.
+In practice, however, as Fig. 1 shows, a single ranking model in such a heterogeneous production environment must simultaneously serve touchscreen mobile/remote-controlled TV platforms, immersive-feed/interruptive-splash scenarios, and news/music apps. Collectively, the platform–scenario–app combinations yield over ten thousand ad slots, each of which is the smallest unit of ad requests and impressions. Such heterogeneity yields substantial cross-slot divergence in user composition, interaction patterns, and commercial value, exposing two limitations of existing scaling-up methods.
+
+First, cost escalation. Traffic value is highly skewed across ad slots: high-value ad slots serving only the top 20% of requests account for over 80% of the revenue. Uniformly scaling up the model assigns identical compute to requests from slots of vastly different value, so inference cost grows with parameter count while incremental revenue concentrates in a few slots, leading to a severely suboptimal return on investment (ROI).
+Second, diminishing returns. Under traffic heterogeneity, scenario signals are critical for accurate prediction, yet existing token-mixing methods treat them as ordinary input features without explicit modeling. Such signals therefore lack a stable, dedicated pathway through the network and receive insufficient representational capacity, undermining the overall benefit of scaling up.
+
+To address these two limitations, we propose Moira 1 1 1 Named after the Greek goddess of allotment. , a framework that co-designs model expressiveness and inference-resource allocation, matching both to the demand of heterogeneous traffic. Our main contributions are summarized as follows:
+
+Value-Tiered Online Routing . To mitigate cost escalation, we jointly train a full and a lite branch within a unified computation graph and reserve the full branch’s compute for high-value requests, allocating compute according to traffic value.
+
+Scenario-Aware MoMixer Architecture . To mitigate diminishing returns, we propose the M ulti-Scenari o Mixer (MoMixer), which injects scenario information at tokenization and into every block via Scenario-Aware Tokenization and Scenario-Aware Token Prefix, and sparsifies token mixing to protect sparse scenario features, preserving fine-grained scenario modeling as dense parameters scale.
+
+Large-Scale Industrial Deployment . We scale the online ranking model to 100M parameters, 16.7 $\times$ the baseline, with only an 11.7% increase in inference resources. MoMixer outperforms RankMixer by 0.03%–0.05% in the area under the ROC curve (AUC) at a comparable parameter count, and online A/B testing shows a 1.96% gain in gross merchandise value (GMV).
+
+II Related Work
+
+Early deep learning recommendation models focused on sparse feature interactions [ 5 , 6 , 7 , 8 , 9 ] . AutoInt [ 10 ] and Hiformer [ 11 ] further learn high-order and heterogeneous feature interactions via self-attention. Recently, research attention has increasingly shifted toward scaling laws in recommender systems. HSTU [ 12 ] reformulates recommendation as a generative sequential task, while Wukong [ 1 ] builds large dense networks by stacking factorization machine (FM) modules. RankMixer [ 2 ] replaces self-attention [ 13 ] with token mixing and uses per-token feed-forward networks (FFNs) to retain independent parameters for distinct feature subspaces, substantially improving model FLOPs utilization (MFU). i.e., the fraction of peak hardware throughput in floating-point operations (FLOPs) actually achieved. OneTrans [ 14 ] and MixFormer [ 15 ] unify sequence modeling and feature interaction within a shared parameter space. A complementary line of work examines parameter utilization as models scale:
+prior studies identify embedding collapse [ 16 ] and characterize representation collapse via effective rank (e.g., RankUp [ 17 ] ), while SSR [ 3 ] and UniMixer [ 4 ] introduce explicit sparsity to mitigate feature competition in dense connections. However, these scaling architectures are predominantly designed and evaluated on homogeneous traffic, treating scenario indicators merely as generic features without explicit modeling.
+
+Multi-task and multi-scenario modeling is essential for industrial recommender systems serving heterogeneous traffic. MMoE [ 18 ] and PLE [ 19 ] use shared and specialized experts to mitigate task conflicts, while HiNet [ 20 ] jointly models task and scenario relationships. PEPNet [ 21 ] modulates embeddings and hidden representations through scenario-aware gates, whereas STAR [ 22 ] combines shared and scenario-specific parameters. For scalable modeling, FAT [ 23 ] employs field-specific parameters and top-k field selection, and MDL [ 24 ] introduces scenario and task tokens for layer-wise cross-attention. Nevertheless, traditional multi-scenario modules are not tailored to high-MFU token-mixing backbones, while attention-based designs such as MDL incur substantial computational overhead. In contrast, MoMixer explicitly integrates scenario signals into tokenization, token mixing, and token prefixes, preserving fine-grained scenario representations as dense capacity scales without additional attention computation.
+
+Adaptive computational resource allocation can improve inference efficiency as recommendation models scale. Sparse mixture-of-experts (MoE) [ 25 ] selectively activates experts for each sample, while DCAF [ 26 ] formulates request-level allocation as a budget-constrained knapsack problem, reducing computation by 20% while maintaining business performance in Taobao display advertising. HAP [ 27 ] applies a lightweight model to all pre-ranking candidates and a stronger model only to hard ones, allocating compute by sample difficulty. However, fine-grained sample- or request-level dynamic routing often introduces scheduling overhead or fragmented execution in high-throughput serving, and rarely accounts for the structural skew across diverse ad slots. In contrast, Moira targets heterogeneous traffic across platforms, scenarios, and media by leveraging value-tiered routing—directing requests between jointly trained full and lite branches based on historical ad slot value to improve system-wide ROI.
+
+III Preliminaries
+
+We consider conversion rate (CVR) prediction in advertising recommendation, where each sample has $F$ heterogeneous input features, including sparse categorical IDs, dense numerical features, and user behavior sequences. Each feature is mapped to a $d$ -dimensional embedding $\mathbf{e}_{i}\in\mathbb{R}^{d}$ , and all embeddings are concatenated into the input vector $\mathbf{e}=[\mathbf{e}_{1};\dots;\mathbf{e}_{F}]\in\mathbb{R}^{d_{in}}$ , where $d_{in}=F\times d$ .
+The model $f_{\theta}(\cdot)$ predicts the conversion rate $\hat{y}=f_{\theta}(\mathbf{e})$ for each optimization objective.
+
+We study how to scale up large recommendation models under an ROI constraint, where the ROI of scaling up is defined as
+
+$\mathrm{ROI}=\frac{\sum_{s\in\mathcal{S}}R_{s}\,\Delta r_{s}}{\sum_{s\in\mathcal{S}}C_{s}\,\Delta c_{s}},$ (1)
+
+where $\mathcal{S}$ is the set of ad slots, $R_{s}$ and $C_{s}$ are the revenue and inference cost of slot $s$ , and $\Delta r_{s}$ and $\Delta c_{s}$ are the relative revenue gain and relative cost increase after scaling up. Because the interaction format and traffic value of an ad slot are relatively stable, the slot is a natural unit for aggregating revenue and cost.
+Since inference cost depends on request volume rather than revenue, total cost escalates across the entire traffic volume under uniform scaling, whereas incremental revenue remains concentrated in a few high-value slots. Meeting the ROI requirement on heterogeneous traffic therefore requires raising $\Delta r_{s}$ where revenue concentrates and confining the added cost $\Delta c_{s}$ to high-value slots.
+
+IV Methodology
+
+Moira consists of value-tiered online routing (Section IV-A ), which allocates compute across ad slots by commercial value to mitigate cost escalation, and MoMixer (Section IV-B ), a scenario-aware network that serves as the backbone of both branches to counter diminishing returns.
+
+IV-A Value-Tiered Online Routing
+
+Value-tiered online routing directs the compute added by scaling up toward higher-value traffic, retaining most of the gain while keeping the rise in inference cost within budget (Fig. 2 ).
+
+Fig. 2: Value-tiered online routing framework.
+
+IV-A 1 Traffic Value Tiering
+
+We cast scaling up as a resource allocation problem, partitioning traffic into tiers by commercial value and concentrating the additional capacity and cost on a small share of high-value traffic:
+
+Value quantification: for each ad slot $s$ , we define the per-request value $v_{s}=R_{s}/Q_{s}$ as the ratio of total revenue $R_{s}$ to total requests $Q_{s}$ over the past $n$ days, which measures the monetization efficiency of the slot.
+
+Value tiering: we rank ad slots by $v_{s}$ in descending order and label the slots covering the top $p\%$ of requests as high-value traffic, and the remainder as low-value traffic.
+
+Value delivery: value labels are updated daily and synchronized to the online routing service, which directs each request to the matching branch.
+
+Tiering at the ad-slot level inherits the stability noted in Section III and simplifies management in production. The window of $n=30$ days yields a stable estimate of slot value, while daily updates keep the estimate timely. To balance gain against cost, we set $p=20$ , a share of requests that covers over 80% of revenue and thereby captures most of the gain at a manageable cost increase. The value of $p$ can be further adjusted as the budget changes.
+
+IV-A 2 Joint Training and Online Routing
+
+Offline stage . We jointly train a full branch and a lite branch within a single model. The two branches share the underlying embeddings and differ only in parameter capacity. More specifically:
+
+Training samples: both branches are trained on the full sample set. Because slot value labels evolve over time, training each branch exclusively on a single tier would induce sample selection bias and a distribution shift upon tier transitions, thereby destabilizing predictions for slots that change tier.
+
+Feature embeddings: the two branches share the underlying feature embeddings and both back-propagate gradients to update them, reducing storage and lookup overhead.
+
+Model structure: the lite branch reduces the full branch’s dimension or token count, so that compute scales with traffic value, and the similar structures ease later upgrades.
+
+Independent models would meet these requirements in principle, but would incur higher training and maintenance costs. Experiments show that joint training matches separate training in prediction quality (Section V-C2 ).
+
+Online stage . We export the full and lite branches as two inference graphs, deploy them independently, and route each request to the branch matching its value tier. This decoupled design is nonintrusive and integrates seamlessly into standard industrial serving pipelines:
+
+Model inference: the full and lite inference graphs are both exported from the same computation graph and deployed to separate online clusters, sharing one embedding service.
+
+Request routing: requests from each slot carry a high or low value label and are routed to the full branch if high-value and to the lite branch otherwise.
+
+IV-B MoMixer
+
+Fig. 3 shows the architecture of MoMixer, which injects scenario information from the bottom up with negligible computational overhead.
+
+Fig. 3: Architecture of MoMixer.
+
+A gating network first modulates the feature embeddings with scenario embeddings before they are projected into $T$ tokens (Scenario-Aware Tokenization); each of the $L$ stacked blocks then regroups token elements by sparse sampling (Sparse Token Mixing), prepends a scenario prefix to every token (Scenario-Aware Token Prefix), and applies a per-token FFN (PFFN).
+
+IV-B 1 Scenario-Aware Tokenization
+
+Existing methods typically map feature embeddings to tokens with fixed weights, ignoring the fact that feature importance varies across scenarios. We therefore modulate the embeddings with scenario information before tokenization. Let $\mathbf{e}_{g}\in\mathbb{R}^{kd}$ denote the concatenated embeddings of $k$ scenario features such as scenario ID, ad slot ID, and in-scenario user behaviors, which are drawn from the same features as $\mathbf{e}$ but embedded through a separate table. We use a gating network to generate weights $\boldsymbol{\delta}\in\mathbb{R}^{d_{\mathrm{in}}}$ from $\mathbf{e}_{g}$ and rescale the original embeddings $\mathbf{e}$ element-wise to obtain the scenario-aware embeddings $\mathbf{e}^{\prime}\in\mathbb{R}^{d_{\mathrm{in}}}$ :
+
+$\boldsymbol{\delta}=\gamma\cdot\mathrm{Sigmoid}\big(\mathrm{ReLU}(\mathbf{e}_{g}\mathbf{W}_{1})\,\mathbf{W}_{2}\big),$ (2)
+
+$\mathbf{e}^{\prime}=\boldsymbol{\delta}\odot\mathbf{e},$ (3)
+
+where $\mathbf{W}_{1}\in\mathbb{R}^{kd\times h}$ and $\mathbf{W}_{2}\in\mathbb{R}^{h\times d_{in}}$ are learnable parameters, and $\gamma=2.0$ scales the sigmoid output so that the weights have a mean of approximately 1.0.
+We then split $\mathbf{e}^{\prime}$ evenly into $T$ segments $\mathbf{e}^{\prime}_{t}\in\mathbb{R}^{d_{in}/T}$ and project each segment into a token $\mathbf{x}_{t}\in\mathbb{R}^{D}$ :
+
+$\mathbf{x}_{t}=\mathrm{Proj}_{t}(\mathbf{e}^{\prime}_{t}),\quad t=1,\dots,T,$ (4)
+
+where $\mathrm{Proj}_{t}(\cdot)$ is a linear layer.
+
+TABLE I: Effectiveness and efficiency of recommendation models
+
+Model Activation Booking Order Efficiency
+
+$\Delta$ AUC $\Delta$ GAUC $\Delta$ AUC $\Delta$ GAUC $\Delta$ AUC $\Delta$ GAUC Params FLOPs
+
+PNN & MLP (base) — — — — — — 6M 12M
+
+RankMixer +0.36% +0.95% +0.57% +1.27% +0.17% +0.56% 55M 132M
+
+RankUp +0.36% +1.02% +0.58% +1.27% +0.17% +0.65% 58M 137M
+
+MoMixer-58M +0.39% +1.07% +0.62% +1.28% +0.21% +0.79% 58M 137M
+
+MoMixer-100M +0.44% +1.17% +0.67% +1.35% +0.26% +1.00% 100M 225M
+
+IV-B 2 Sparse Token Mixing
+
+In standard token mixing, features within a token share PFFN weights, causing the gradients of low-coverage key scenario features to be dominated by high-frequency ones. Inspired by the explicit sparsity of SSR [ 3 ] , we construct each new token by sampling $D_{m}$ elements at fixed random indices from $\mathbf{x}=[\mathbf{x}_{1};\dots;\mathbf{x}_{T}]\in\mathbb{R}^{TD}$ , the concatenation of all tokens of the current sample.
+Formally, the randomly sampled token $\mathbf{x}_{t}^{m}\in\mathbb{R}^{D_{m}}$ is
+
+$\mathbf{x}_{t}^{m}=\mathrm{Sample}_{t}(\mathbf{x},D_{m})\in\mathbb{R}^{D_{m}},\quad t=1,\dots,T,$ (5)
+
+where $\mathrm{Sample}_{t}(\mathbf{v},u)$ draws $u$ elements from vector $\mathbf{v}$ . For each token, its sampling indices are drawn once without replacement at initialization and independently of other tokens, allowing an element to appear across multiple tokens.
+This disperses strong features, curbing their influence on sparse scenario features at no extra cost.
+
+IV-B 3 Scenario-Aware Token Prefix
+
+Conventional methods treat scenario information as an ordinary token that interacts only implicitly, so its signal is easily diluted by token mixing, which weakens the PFFN’s ability to model scenario differences. We therefore prepend to each token a scenario prefix sampled in the same manner from dedicated scenario embeddings $\mathbf{e}_{p}\in\mathbb{R}^{kd}$ to keep the scenario signal explicit throughout the network. Formally, the final token representation $\mathbf{x}^{\prime}_{t}\in\mathbb{R}^{D}$ is:
+
+$\mathbf{x}^{\prime}_{t}=\mathrm{Concat}\big(\mathrm{Sample}_{t}(\mathbf{e}_{p},D_{p}),\,\mathbf{x}_{t}^{m}\big),\quad t=1,\dots,T,$ (6)
+
+where $\mathbf{e}_{p}$ is built from the same features as $\mathbf{e}_{g}$ but a separate embedding table. We set $D_{p}+D_{m}=D$ , so the input dimension and parameter count of the PFFN stay unchanged for a fair comparison.
+
+Each block thus computes $\mathbf{X}\leftarrow\mathrm{LN}(\mathbf{X}+\mathbf{X}^{\prime})$ and $\mathbf{X}\leftarrow\mathrm{LN}(\mathrm{PFFN}(\mathbf{X})+\mathbf{X})$ , where $\mathrm{LN}(\cdot)$ denotes layer normalization, and $\{\mathbf{x}_{t}\}_{t=1}^{T}$ and $\{\mathbf{x}^{\prime}_{t}\}_{t=1}^{T}$ ; the mean-pooled output of the last block feeds the task-specific towers.
+
+V Experiments
+
+V-A Experimental Setup
+
+V-A 1 Dataset
+
+We evaluate the proposed method on an industrial dataset from advertising traffic served by Tencent Ads across hundreds of Tencent’s content and platform products (e.g., Tencent News, Tencent Video, and QQ). We refer to this traffic as PCAD throughout this paper. The dataset comprises user–ad interaction logs from May 2025 to September 2026, with hundreds of millions of daily samples and over 1,000 features. To prevent data leakage, logs are split chronologically into training, validation, and test sets. Our evaluation focuses on conversion rate (CVR) prediction, covering multiple online optimization objectives (e.g., download, activation, booking, and order) within a unified multi-task framework.
+
+V-A 2 Evaluation Metrics
+
+We evaluate predictive performance using AUC and group AUC (GAUC) computed at the ad level.
+Efficiency and scalability are assessed using dense parameter count and forward FLOPs per sample.
+
+V-A 3 Baselines
+
+We compare MoMixer against the online production baseline (PNN [ 7 ] & MLP, featuring 6M dense parameters) as well as two state-of-the-art scaling architectures: RankMixer [ 2 ] and RankUp [ 17 ] .
+All models are implemented in TensorFlow and trained on distributed GPUs, using two blocks, identical inputs and training data, and matched training settings except for the modified modules. The dense part is optimized with follow-the-moving-leader (FTML), and the sparse part with follow-the-regularized-leader (FTRL).
+
+V-B Overall Performance
+
+We evaluate overall performance on three representative conversion tasks from the production system: Activation, Booking, and Order. As shown in Table I , at a comparable parameter scale and computational cost (137M FLOPs), MoMixer-58M consistently outperforms both RankMixer-55M and RankUp-58M in AUC and GAUC across all three tasks—achieving relative AUC gains of 0.03% – 0.05% over RankMixer and 0.03% – 0.04% over RankUp. Scaling MoMixer to 100M dense parameters yields consistent additional gains across every metric (+0.26% – 0.67% in AUC over the production baseline), confirming that our architecture continues to benefit from expanded capacity.
+
+V-C Ablation Study
+
+V-C 1 MoMixer Modules
+
+Table II shows that removing any module reduces AUC on all three tasks relative to MoMixer-58M. Table II shows that removing any module lowers AUC relative to MoMixer-58M. Sparse Token Mixing has the largest and most consistent impact (0.025%–0.028% across all three tasks), highlighting the importance of explicit sparsity in mitigating feature competition across heterogeneous scenarios. Scenario-Aware Token Prefix matters most on Booking, while Scenario-Aware Tokenization mainly benefits Booking and Order and has little effect on Activation.
+
+TABLE II: Ablation of model components on MoMixer-58M ( $\Delta$ AUC, %)
+
+Variant Activation Booking Order
+
+w/o Scenario-Aware Tokenization -0.002 -0.010 -0.016
+
+w/o Sparse Token Mixing -0.025 -0.028 -0.025
+
+w/o Scenario-Aware Token Prefix -0.008 -0.011 -0.025
+
+V-C 2 Embedding Sharing Scheme
+
+We also evaluate different embedding training strategies within our dual-branch framework (using the 58M model as the full branch). Updating the shared embeddings solely via gradients from the full branch (i.e., stopping gradients from the lite branch) reduces the lite branch’s AUC by 0.10%.
+In contrast, maintaining two separate embedding tables for the two branches yields negligible predictive differences compared to joint updates, but increases embedding storage cost by 89% and introduces redundant lookup overhead during online inference.
+
+V-D Scalability Analysis
+
+We assess MoMixer’s scalability by increasing the token count $T$ and the token dimension $D$ . As shown in Fig. 4 , the AUC increases approximately log-linearly with the number of parameters. Scaling $T$ is more effective below 100M, whereas scaling $D$ overtakes it beyond that point, suggesting that further expansion should prioritize per-token capacity $D$ . The deployed 100M full branch uses $T=48$ and $D=384$ , at the crossover of the two curves.
+
+Fig. 4: Effect of model scaling on performance.
+
+Fig. 5: Effective rank distributions of MoMixer-58M, RankMixer-55M and RankUp-58M.
+
+V-E Representation Analysis
+
+We measure representation quality using effective rank (erank) [ 28 ] , where higher values indicate a more balanced representation and lower values suggest representation collapse. For the $t$ -th token matrix $\mathbf{H}_{t}\in\mathbb{R}^{B\times D}$ , let $\sigma_{1},\ldots,\sigma_{r}$ denote its singular values, with $r=\min(B,D)$ . These values are normalized into a probability distribution $p_{i}=\sigma_{i}/\sum_{j=1}^{r}\sigma_{j},\quad i=1,\ldots,r.$ The effective rank of the $t$ -th token matrix is defined as the exponential of the Shannon entropy of this distribution:
+
+$\mathrm{erank}(\mathbf{H}_{t})=\exp\left(-\sum_{i=1}^{r}p_{i}\ln p_{i}\right).$ (7)
+
+For a nonzero representation matrix, erank lies in $[1,r]$ , using the convention $0\ln 0=0$ .
+
+We compare erank across 48 tokens after the second layer. As shown in Fig. 5 , MoMixer-58M achieves a higher mean erank and lower standard deviation (13.4) than RankMixer-55M (25.7) and RankUp-58M (20.4). Its distribution shifts toward higher ranks with a reduced low-rank tail, indicating more balanced dimensional utilization within and across tokens.
+
+V-F Online Serving Cost
+
+Value-tiered routing assigns high-value requests to the 100M-parameter full branch and low-value requests to the 35M-parameter lite branch.
+Let $\rho_{H}$ and $\rho_{L}$ denote their request shares, with $\rho_{H}+\rho_{L}=1$ . For a fixed request volume and comparable hardware, capacity headroom, candidate set sizes, and service-level agreements (SLAs), the required server resources $N$ are approximately inversely proportional to per-instance queries per second (QPS):
+
+$\frac{N_{\mathrm{new}}}{N_{\mathrm{base}}}=\frac{\rho_{H}}{1+\Delta\mathrm{QPS}_{H}}+\frac{\rho_{L}}{1+\Delta\mathrm{QPS}_{L}},$ (8)
+
+where $\Delta\mathrm{QPS}_{H}$ and $\Delta\mathrm{QPS}_{L}$ are the relative changes in per-instance QPS of the full and lite branches with respect to the baseline.
+
+Table III reports the online serving performance and computational cost. Relative to the baseline, the full branch has $16.7\times$ the parameters and $19\times$ the FLOPs, while the lite branch scales both by approximately $6\times$ .
+Enabled by our high-MFU architecture and FP16 mixed-precision inference (over the FP32 baseline), per-instance QPS decreases by $54.18\%$ for the full branch but increases by $17.50\%$ for the lite branch. Consequently, deploying the full branch uniformly across all traffic would require $N_{\text{new}}/N_{\text{base}}\approx 2.182$ (a 118.2% increase in serving resources). In contrast, with our value-tiered request split of $(\rho_{H},\rho_{L})=(0.2,0.8)$ , Moira reduces this ratio to $N_{\text{new}}/N_{\text{base}}\approx 1.117$ , incurring only an 11.7% increase in total serving resources (a $10\times$ reduction in incremental cost) while keeping P99 latency strictly within production SLAs.
+
+TABLE III: Online deployment metrics and cost
+
+Metric Baseline Moira
+
+Full Lite
+
+Request share 100% 20% 80%
+
+Params 6M 100M 35M
+
+FLOPs 12M 225M 71M
+
+$\Delta$ QPS – -54.18% +17.50%
+
+$\Delta$ Resources – +11.7%
+
+V-G Online Performance
+
+We conduct a 12-day online A/B test on production traffic, where our value-tiered routing directs 20% of requests to the full branch and 80% to the lite branch.
+As shown in Table IV , Moira improves AUC and increases overall GMV by 1.96%. The overall gain is diluted because it also covers guaranteed-delivery (GD) contract ads, which are excluded from value tiering. High-value traffic achieves a 2.64% GMV relative gain and contributes most of the overall increase, while low-value traffic also benefits, as the lite branch is itself a 35M-parameter MoMixer, about $6\times$ the baseline.
+
+TABLE IV: Online performance gains
+
+Value tier $\Delta$ AUC $\Delta$ GMV
+
+Activation Booking Order
+
+High-value traffic 0.73% 0.70% 0.38% 2.64%
+
+Low-value traffic 0.40% 0.39% 0.21% 0.64%
+
+Overall † 0.55% 0.51% 0.27% 1.96%
+
+† Also includes GD contract ads, which are not tiered.
+
+VI Conclusion
+
+In this work, we revisit scaling laws in recommender systems from the perspective of heterogeneous advertising traffic. We propose Moira, a framework that co-designs model expressiveness and inference-resource allocation for large-scale ad ranking. MoMixer strengthens scenario signals, while value-tiered routing concentrates additional computation on high-value requests. In Tencent’s PCAD production system, Moira enables the deployment of a 100M-parameter model with only an 11.7% increase in inference resources, achieving a 1.96% improvement in overall GMV. Our experience suggests that, under heterogeneous traffic, where the added capacity is spent matters as much as how much is added: value-tiered routing confines the cost of scaling to the traffic that pays for it, and scenario-aware modeling turns the added capacity into accuracy gains. Since scaling gains also vary across requests within the same tier, future work will replace static value tiering with dynamic tiering based on incremental value.
+
+Acknowledgment
+
+We thank our colleagues at Tencent Ads for their valuable discussions and feedback. We also thank the engineering teams for their support in model training, online experimentation, and the production deployment of Moira. We used large language models to assist with language editing and figure preparation; all content was verified by the authors.
+
+References

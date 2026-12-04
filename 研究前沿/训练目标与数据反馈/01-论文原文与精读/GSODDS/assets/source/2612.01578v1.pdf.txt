@@ -1,0 +1,1086 @@
+Beyond Point-wise Matching: Diversity-Aware Data Selection for
+Instruction Tuning via Gradient Subspace Optimization
+Jiyu Tian1,2, Jiyuan Gan2, Runfa Zhang3, Mingchu Li2
+1Nanyang Technological University,2Dalian University of Technology,3Shanxi University,
+Abstract
+Targeted data selection is crucial for improving
+the performance of instruction tuning. Exist-
+ing gradient-based selection methods can effec-
+tively estimate sample importance, yet they suf-
+fer from either validation gradient distribution
+shift in influence estimation or the point-wise
+ranking strategy that neglects sample diversity.
+To address these issues, we propose GSO-DDS,
+aDiverseDataSelection framework based on
+GradientSubspaceOptimization. Specifically,
+during the influence estimation stage, we con-
+struct an augmented gradient matrix by apply-
+ing controlled perturbations to validation gra-
+dients and obtain a more stable gradient rep-
+resentation to measure the alignment between
+training samples and the target task. Further-
+more, we reformulate traditional point-wise
+ranking as diversity-aware set optimization, in-
+troduce a Facility Location function to measure
+the coverage of candidate data, and adopt a
+greedy algorithm to maximize marginal gains,
+reducing data redundancy while preserving
+high influence. Experiments on multiple bench-
+marks, including MMLU, TyDiQA, and BBH,
+demonstrate that GSO-DDS outperforms ex-
+isting state-of-the-art data selection methods
+under the same data budget. With only 5% of
+the instruction data, GSO-DDS still achieves
+better task performance, demonstrating its ef-
+fectiveness for efficient instruction tuning. We
+will release the Code upon acceptance.
+1 Introduction
+Large Language Models (LLMs) can substantially
+improve their adaptability to downstream tasks
+through instruction tuning (Liu et al., 2024a; Deng
+and Mihalcea, 2025; Zhang et al., 2026). Conven-
+tional instruction tuning typically relies on large
+and diverse datasets to ensure broad task coverage
+(Wei et al., 2022a; Wang et al., 2023a,b). How-
+ever, recent studies indicate that data quality and
+task relevance are more critical than data volume,
+and a small set of high-quality instruction data can
+achieve performance comparable to or even sur-
+pass that of massive unfiltered datasets (Zhou et al.,
+2023; Xia et al., 2024; Gharehhasanloo et al., 2025;
+Chen et al., 2026). Therefore, automatically select-
+ing an effective subset from large instruction data
+has become an important research problem for im-
+proving training efficiency and model performance.
+Targeted data selection methods aim to identify
+the most contributive training samples under lim-
+ited data budgets according to target tasks (Xia
+et al., 2024; Li et al., 2025; Zhang et al., 2026). Due
+to the large parameter scale of LLMs, directly op-
+timizing the training subset is infeasible. Existing
+approaches therefore estimate training sample influ-
+ence on the target task through gradient information
+(Xia et al., 2024; Zhao et al., 2025; Dai et al., 2025;
+Chen et al., 2026; Min et al., 2026). LESS (Xia
+et al., 2024) first introduces gradient alignment to
+measure the relationship between training samples
+and target tasks, enabling large-scale instruction
+data selection. LoGra (Choe et al., 2025) improves
+the scalability of influence estimation by exploit-
+ing gradient structures through efficient projection.
+GIST (Min et al., 2026) extracts a task-specific
+low-rank subspace from validation gradients via
+singular value decomposition (SVD) and performs
+selection in the projected gradient space. Despite
+different gradient transformations, these methods
+still rely on validation gradients to construct task
+representations and select samples based on indi-
+vidual influence scores.
+However, existing data selection methods still
+suffer from two limitations. First, they typically
+assume that a limited validation set accurately rep-
+resents the target distribution (Xie et al., 2023). In
+practice, validation sets are often affected by lim-
+ited scale, templated expressions, and construction
+biases (Gudibande et al., 2024), causing validation
+gradients to contain unstable or task-irrelevant di-
+rections. Consequently, gradient subspaces learned
+from empirical validation distributions may be sen-
+1
+arXiv:2612.01578v1  [cs.LG]  1 Dec 2026
+sitive to gradient distribution shifts, reducing the
+generalization ability of selected data (Xia et al.,
+2024). Moreover, most methods rely on point-
+wise ranking, in which candidate samples are in-
+dependently scored without considering interac-
+tions among samples. When high-influence sam-
+ples share similar semantics or gradient directions,
+such strategies tend to select redundant subsets,
+limiting the coverage of diverse capabilities under
+constrained data budgets (Liu et al., 2024b; Wei
+et al., 2025; Dai et al., 2025).
+To address these limitations, we propose GSO-
+DDS, a robust and diversity-aware data selection
+framework for instruction tuning. Specifically, to
+mitigate validation distribution bias, we introduce
+controlled perturbations to validation gradients and
+optimize a distributionally robust objective to learn
+a stable task-specific gradient subspace, improving
+gradient alignment between training samples and
+target tasks. Furthermore, to reduce redundancy
+from point-wise ranking, we reformulate data se-
+lection as a diversity-aware optimization problem,
+leveraging a Facility Location function to measure
+subset coverage and a greedy algorithm to maxi-
+mize marginal gains, enhancing diversity while pre-
+serving influential samples. We conduct extensive
+experiments on MMLU (Hendrycks et al., 2021),
+TyDiQA (Clark et al., 2020), and BBH (Suzgun
+et al., 2023). Experimental results demonstrate that
+GSO-DDS consistently outperforms state-of-the-
+art (SOTA) data selection methods (Xia et al., 2024;
+Ivison et al., 2025; Min et al., 2026) under the same
+data budget and achieves comparable performance
+to full-data training with only 5% of instruction
+data. Our main contributions are summarized as
+follows.
+1. We reveal the previously overlooked issue of
+validation distribution bias in existing targeted
+data selection methods and propose a gradi-
+ent subspace optimization approach to learn a
+more stable task-specific gradient representa-
+tion.
+2. We identify the data homogeneity caused by
+pointwise selection strategies that ignore in-
+teractions among samples, and develop a set-
+level selection framework based on submod-
+ular maximization to improve data diversity
+while preserving highly influential samples.
+3. We conduct extensive experiments on multiple
+LLMs and benchmarks. Experiment results
+demonstrate the effectiveness and efficiency
+of GSO-DDS and provide a new solution for
+targeted data selection in instruction tuning.
+2 Related Work
+2.1 Instruction Fine-Tuning
+Instruction fine-tuning trains pretrained LLMs on
+instruction-response pairs to improve instruction
+following and task adaptation (Wei et al., 2022a;
+Ouyang et al., 2022; Wang et al., 2026). At the data
+level, FLAN (Wei et al., 2022a) improves general-
+ization to unseen tasks through large-scale multi-
+task instruction tuning. InstructGPT (Ouyang et al.,
+2022) combines supervised fine-tuning with rein-
+forcement learning from human feedback to align
+model outputs with human preferences. LIMA
+(Zhou et al., 2023) further argues that instruction
+tuning mainly teaches interaction formats and be-
+havioral patterns because pretrained models already
+encode substantial knowledge. At the model level,
+the high cost of full-parameter fine-tuning has mo-
+tivated parameter-efficient approaches. LoRA (Hu
+et al., 2022) updates low-rank adaptation matrices
+while achieving performance comparable to full
+fine-tuning, and QLoRA (Dettmers et al., 2023)
+combines LoRA with low-bit quantization to re-
+duce resource requirements. Recent work also
+improves efficiency through gradient optimization.
+LoRA-One (Zhang et al., 2025b) shows its gradient
+updates align with singular subspaces of the one-
+step full gradient, and uses spectral initialization to
+align adapters from the start, whereas LoRA-Pre
+(Wang et al., 2026) compresses momentum matri-
+ces through low-rank decomposition.
+As instruction tuning datasets continue to grow,
+training cost and data utilization become increas-
+ingly important. Therefore, selecting high-value
+instruction data under limited budgets is essential
+for efficient instruction tuning.
+2.2 Target Data Selection
+Targeted data selection aims to identify a compact
+and effective subset from large-scale instruction
+tuning datasets, reducing training costs while im-
+proving model performance (Wang et al., 2023b;
+Zhao et al., 2025; Wei et al., 2025; Zhang et al.,
+2025a; Jiang et al., 2026). LIMA (Zhou et al.,
+2023) first demonstrates that carefully curated
+high-quality data can match or surpass large un-
+filtered datasets. DEITA (Liu et al., 2024b) and
+SCAR (Li et al., 2025) subsequently select data
+2
+through model-based quality assessment, while T-
+SHIRT (Fu et al., 2025) improves scoring robust-
+ness by incorporating token-level information and
+neighborhood consistency. However, these quality-
+based methods do not explicitly model relation-
+ships among samples and may select redundant
+data. Recent work therefore increasingly adopts
+gradient-based selection to improve task relevance.
+LESS (Xia et al., 2024) uses gradient similarity
+to retrieve samples aligned with target gradients.
+BIDS (Dai et al., 2025) reduces bias toward high-
+influence tasks through score normalization and
+iterative selection. MIWV (Jiang et al., 2026) quan-
+tifies the instruction importance via loss difference
+with/without in-context examples, and prioritizes
+challenging samples for fine-tuning. IPROX (Chen
+et al., 2026) improves scalability using influence-
+preserving proxy models with low-rank compres-
+sion and gradient alignment. GIST (Min et al.,
+2026) further extracts task-specific low-rank sub-
+spaces through SVD and performs selection based
+on projected gradient alignment.
+However, existing gradient-based methods rely
+on fixed validation gradients to represent target
+tasks, making them vulnerable to validation distri-
+bution bias. Moreover, point-wise ranking selects
+samples independently and therefore struggles to
+balance subset coverage and diversity.
+3 Problem Formulation
+Let the candidate training dataset be D={z i}|D|i=1
+and the target-task validation set be V={v j}|V|j=1,
+where each sample zi = (x i, yi) consists of an
+instruction and its corresponding response. Given
+a budget k≪ |D|, targeted data selection aims to
+find a subset S ⊆ Dwith |S|=k such that the
+target LLM parameters θS fine-tuned on this subset
+minimize the validation loss:
+S= arg min
+S⊆D,|S|=k
+L(V;θ S)(1)
+However, directly solving this optimization prob-
+lem is infeasible at the scale of LLMs. Existing
+approaches (Xia et al., 2024; Gharehhasanloo et al.,
+2025; Dai et al., 2025; Wei et al., 2025; Choe
+et al., 2025; Chen et al., 2026; Min et al., 2026)
+therefore construct tractable surrogate objectives
+through gradient-based influence estimation. Let
+gi =∇ θℓ(zi;θ) and gvj =∇ θℓ(vj;θ) denote the
+gradients of training sample zi and validation sam-
+ple vj, respectively. A common point-wise influ-
+ence score wi and the corresponding subset S ∗ are
+defined as:
+S ∗ = arg max
+S⊆D,|S|=k
+X
+zi∈S
+wi, wi = maxvj ∈V cos(gi, gvj )
+(2)
+where cos(·,·) denotes cosine similarity, and the
+final subset S ∗ consists of the k samples with the
+high quality. Our goal is to identify S ∗ with |S ∗|=
+kthat best improves LLM performance onV.
+4 Methodology
+4.1 Gradient Subspace Optimization
+Existing gradient-based methods construct target-
+task representations from validation gradients, ei-
+ther directly or through gradient transformations,
+implicitly assuming that the validation distribution
+PV represents the true task distribution Ptask. How-
+ever, validation bias may cause these representa-
+tions to capture superficial directions. To address
+this issue, we introduce GSO into task-specific sub-
+space construction. GSO assumes that the true task
+distribution may deviate from the empirical valida-
+tion distribution within a bounded neighborhood
+and simulates such shifts to extract stable gradient
+directions.
+4.1.1 Perturbed Validation Gradients
+We first warm up the model and use it (Xia et al.,
+2024) to compute the gradient vector gvj for each
+sample, forming the validation gradient matrix
+GV ∈R |V|×d θ, whered θ is the dimension of train-
+able parameters. Considering the potential devi-
+ation between the true task distribution and the
+empirical validation distribution, we assume that
+the true distribution lies within a Wasserstein ball
+of radius ρ centered at the empirical distribution
+ˆPV, i.e., Ptask ∈ Bρ(ˆPV ), where ρ controls the al-
+lowable degree of gradient variation. Wasserstein
+ball can be viewed as an uncertainty region in the
+space of probability distributions, with the current
+validation distribution as the center and the radius
+reflecting the tolerance for its reliability (Sinha
+et al., 2018). While the true distribution may not
+exactly match the validation set, we assume that its
+deviation is bounded. To simulate possible varia-
+tions of the validation distribution within this re-
+gion, we add T sets of independent Gaussian noise
+to GV, constructing multiple slightly shifted vali-
+dation gradients:
+3
+High-Quality Data
+for Instruction Tuning
+Validation Data
+Training Data
+Model 
+Warmup
+ Target LLM
+LoRA
+LoRA Params
+Gradient Subspace Optimization (GSO)
+SVD
+Gaussian
+Perturbation
+Gradients
+Augmented Gradients
+Projection Set
+Robust
+Projection
+Matrix 
+Top
+ r 
+Right
+Singular
+Vectors
+Diverse-Aware Data Selection (DSS)
+Training Scores
+Val Representation
+Training Representation
+Set-Level Objective
+Facility Location
+Coverage
+Influence Reward
+Task Relevance
+Greedy Selection
+Max Marginal Gain
+Top-K
+Project
+Representation
+Influence 
+Scores
+Overall GSO-DDS Framework
+Target
+LLM
+Instruction 
+TuningHigh-Quality 
+Instruction 
+Data
+Influence 
+Scores
+Project
+Representation
+Perturbed Validation 
+Gradients Construction
+Robust Principal 
+Component Extraction
+Stable 
+Gradient 
+Subspace
+Set-Level Objective Function
+Greedy 
+Optimization
+Data 
+Selection
+DRO DSS
+Figure 1: Overview of the GSO-DDS approach.Step 1:theGSOaugments validation gradients with Gaussian
+perturbations and applies SVD to construct a stable influence score and project representation.Step 2:theDDS
+combines robust influence scores and representation with a Facility Location objective and greedily selects samples
+with the largest marginal gains. Finally, the generated high-quality subset is used for instruction tuning.
+G(t)V =G V +ϵ t, t= 1,2, . . . ,T(3)
+where Gaussian noise ϵt ∈R |V|×d θ and ϵt,j ∼
+N(0, σ2Idθ ) denotes the perturbation applied to
+the j-th validation gradient. By replicating the orig-
+inal validation gradients and adding small noise,
+we generate multiple validation gradient sets with
+slight distributional deviations to approximate po-
+tential changes in the true task distribution. No-
+tably, instead of solving a Wasserstein distribution-
+ally robust optimization objective directly, we ap-
+proximate validation uncertainty via perturbation-
+augmented gradient subspaces, capturing stable
+directions under distribution shifts (Sinha et al.,
+2018).
+4.1.2 Robust Principal Component Extraction
+We concatenate the original validation gradient ma-
+trix with the T perturbed validation gradient matri-
+ces to construct the augmented matrix:
+˜GV = GV ;G (1)V ;. . .;G (T)V  ∈R (T+1)|V|×d θ
+(4)
+Here, each G(t)V represents a perturbed valida-
+tion gradient set generated from the original vali-
+dation set. Therefore, ˜GV aggregates the original
+gradients and T perturbed versions, representing
+multiple plausible validation gradient distributions.
+The augmented matrix ˜GV incorporates multiple
+possible validation distribution states, thereby re-
+ducing the influence of bias from a single empirical
+validation distribution. To overcome the geometric
+limitation of the diagonal approximation in LESS
+(Xia et al., 2024), GIST (Min et al., 2026) extracts
+coupled principal directions from validation gra-
+dients via SVD while reducing storage overhead
+through single-checkpoint computation. We there-
+fore perform SVD on the augmented matrix:
+˜GV = ˜U ˜Σ ˜V⊤ (5)
+By sorting the singular values in descending or-
+der, we retain the right singular vectors correspond-
+ing to the r largest singular values to form the
+robust projection matrix, and the directions remain
+stable across different perturbed validation distri-
+butions and serve as the basis of the robust task
+subspace. Unlike the original GIST that directly
+extracts principal components from a single valida-
+tion set, our approach seeks stable directions shared
+across multiple plausible validation distributions,
+thereby reducing the influence of dataset-specific
+bias and enhancing the robustness of the subspace.
+4.1.3 Stable Gradient Subspace
+Given the ˜GV, we construct the robust projection
+matrix ˜Π = ˜V ⊤:,1:r ∈R r×dθ using the first r right
+singular vectors, where the matrix ˜Π projects the
+original high-dimensional gradients into the robust
+task-specific subspace. For each candidate train-
+ing sample zi and validation sample vj, we obtain
+the low-dimensional representations ˜hi = ˜Πgi and
+˜hvj = ˜Πgvj. We then compute the gradient influ-
+ence matching score between training and valida-
+tion samples in this stabilized feature space:
+˜wi = maxvj ∈V cos(˜hi, ˜hvj )(6)
+4
+Since the influence matching is performed in
+the subspace composed of robust principal compo-
+nents, training samples are no longer selected based
+on format features of the validation set, but rather
+on task-relevant gradient directions that remain
+stable across perturbed distributions, achieving a
+transformation from original features to perturbed
+augmentation, then to robust principal components,
+and finally to stabilized matching. Therefore, the
+GSO module outputs both the robust projected
+representation ˜hi and the corresponding influence
+score ˜wi for each candidate sample. Since match-
+ing is performed in a subspace learned from the
+original and perturbed validation gradients, these
+outputs are less sensitive to validation-specific bias
+and provide more stable task-relevance signals for
+subsequent diversity-aware selection.
+4.2 Diversity-Aware Data Selection
+Existing gradient-based data selection methods typ-
+ically estimate the contribution of each candidate
+sample independently and perform Top-k selection
+based on individual scores. However, such point-
+wise selection strategies fail to model the inter-
+actions among samples. When the candidate pool
+contains a large number of semantically or gradient-
+wise similar samples, these strategies tend to se-
+lect homogeneous data, leading to over-coverage
+of high-influence directions while excluding sam-
+ples with complementary information but relatively
+lower influence scores, ultimately reducing the di-
+versity of the selected subset and harming model
+generalization. To address this issue, we reformu-
+late data selection as a set-level optimization prob-
+lem that explicitly accounts for the interactions
+among samples.
+4.2.1 Set-Level Objective Function.
+In the robust gradient subspace ˜Π, each train-
+ing sample is represented as a stabilized low-
+dimensional feature ˜hi, with its corresponding in-
+fluence score denoted as ˜wi. We define the follow-
+ing set-level objective function:
+F(S) =
+X
+i∈S
+˜wi +λ
+X
+p∈D
+max
+i∈S
+cos(˜hp, ˜hi)(7)
+where λ >0 is a balancing coefficient, the first
+term is a facility location function that measures
+the coverage of the selected subset S over the can-
+didate data pool and the second term preserves
+the influence information between training samples
+and the target task. Since the facility location term
+is monotone submodular and the influence term
+is modular, their weighted sum remains monotone
+submodular (Kothawade et al., 2021). Maximizing
+F(S) is equivalent to selecting a training subset
+that simultaneously achieves high task relevance,
+strong coverage, and low redundancy.
+4.2.2 Greedy Optimization for
+Diversity-aware Selection
+Maximizing a monotone submodular function is
+NP-hard (Bhatt et al., 2024). We adopt the stan-
+dard greedy algorithm (Badanidiyuru and V ondrák,
+2014) to optimize the objective, which starts with
+an empty set and iteratively selects the candidate
+sample that provides the largest marginal gain.
+Given the current selected set S, the marginal gain
+of adding sampleiis defined as:
+∆(i| S) =F(S ∪ {i})− F(S)
+= ˜wi +λ
+X
+p∈D
+max
+
+0,cos( ˜hp, ˜hi)
+−max
+j∈S
+cos(˜hp, ˜hj)
+
+(8)
+where the first term ˜wi represents the modular
+influence score of the candidate sample, and the sec-
+ond term governed by λ represents the additional
+spatial coverage gain brought by adding it. When
+the candidate sample is highly similar to samples al-
+ready in the selected setS, its marginal contribution
+to the coverage term approaches zero, effectively
+reducing the diversity reward and preventing the
+selection of redundant samples. However, directly
+computing Eq. (8) requires recalculating the simi-
+larities between candidate samples and all selected
+samples in each iteration, incurring high compu-
+tational cost. To improve efficiency, we maintain
+the maximum similarity between each candidate
+sample and the current selected set, and update
+it incrementally to avoid redundant computation.
+Based on this strategy, the marginal gain can be
+equivalently expressed as:
+∆(i| S) = ˜wi +λ
+X
+p∈D
+max(0,cos( ˜hp, ˜hi)−M p)
+(9)
+Here, Mp denotes the maximum similarity be-
+tween candidate sample p and the current selected
+set. In each iteration, we select the sample with the
+largest marginal gain and update only the similarity
+5
+statistics affected by the newly added sample. The
+complete selection process starts with an empty set
+and iteratively computes marginal gains and selects
+the best candidate until the data budget |S|=k
+is met. Since F(S) is monotone submodular, the
+greedy algorithm enjoys the classical approxima-
+tion guarantee:
+F(S greedy)≥(1− 1e )F(S ∗)(10)
+where S ∗ denotes the optimal subset. This opti-
+mization strategy preserves high-influence training
+samples while reducing data redundancy, improv-
+ing both coverage and diversity of the selected in-
+struction tuning subset.
+4.3 Overall Pipeline
+GSO-DDS mainly comprises two stages: the gra-
+dient subspace optimization stage that constructs a
+stable task-specific gradient subspace, followed by
+the diversity-aware selection stage that leverages
+the resulting robust representations to select the
+final training subset.
+In the first stage, we perform warmup on the
+validation set V using the target model θwarm, col-
+lect the gradients gvj, and form the gradient matrix
+GV, where dθ denotes the trainable parameter di-
+mension. Given the noise standard deviation σ and
+augmentation number T, we generate independent
+perturbation matrices ϵt to augment the gradients.
+We then perform SVD on the augmented gradient
+matrix, and construct the robust projection matrix
+˜Π from the first r right singular vectors. For each
+candidate sample zi, we compute its gradientgi and
+obtain its robust representation ˜hi, and the original
+validation gradients are similarly projected as ˜hvj.
+Note that the perturbed gradients are used only to
+learn ˜Π, while the influence score estimation ˜wi
+relies entirely on the original validation samples.
+In the second stage, the robust representations ˜hi
+and influence scores ˜wi are used to optimize the
+set-level objective F(S) . Starting from an empty
+set, the greedy algorithm repeatedly selects the can-
+didate sample with the largest marginal gain until
+the data budget |S|=k is reached, yielding the
+final selected subsetS greedy for instruction tuning.
+5 Experiments
+5.1 Datasets
+Training Dataset.Following (Xia et al., 2024;
+Min et al., 2026), we use a training pool of approxi-
+mately 270,000 instruction-response pairs collected
+from diverse public instruction-tuning datasets,
+which cover diverse task types, data formats, and
+reasoning capabilities. Specifically, the training
+data consist of FLAN V2 (Longpre et al., 2023),
+Chain-of-Thought data (Wei et al., 2022b), DOLLY
+(Conover et al., 2023), and OpenAssistant (Köpf
+et al., 2023), providing broad task coverage and
+substantial data diversity. We exclude domain-
+specific data directly associated with the target
+tasks. Thus, the model must select effective sub-
+sets from large-scale general instruction data to
+improve specific target capabilities.
+Validation Dataset.We evaluate data selection
+methods on MMLU (Hendrycks et al., 2021), Ty-
+DiQA (Clark et al., 2020) (Suzgun et al., 2023), and
+BBH. MMLU measures general knowledge across
+domains including mathematics, history, computer
+science, and law. TyDiQA evaluates cross-lingual
+generalization through multilingual question an-
+swering across diverse languages and linguistic
+structures. BBH contains challenging reasoning
+tasks from BIG-Bench and evaluates complex rea-
+soning ability. Each benchmark includes multiple
+subtasks and a small set of few-shot examples for
+constructing the validation set. See Appendix A
+for more details.
+5.2 Baselines
+To evaluate the data selection capability of GSO-
+DDS for targeted instruction tuning, we compare it
+with several representative methods. We conduct
+experiments on three base models with different
+scales, including Qwen2.5-1.5B, Llama3.2-3B, and
+Llama2-7B. Compared methods include Base, Full,
+Rand, RDS+ (Ivison et al., 2025), LESS (Xia et al.,
+2024), and GIST (Min et al., 2026). Base denotes
+the pretrained model without instruction tuning,
+while Full denotes the model trained on the com-
+plete instruction dataset. Rand randomly samples
+training examples, and RDS+ performs selection
+based on representation similarity. LESS and GIST
+are targeted data selection methods based on influ-
+ence estimation and gradient subspace alignment,
+respectively. All methods are evaluated under the
+same data budget.
+5.3 Experimental Setup
+All experiments are conducted on a workstation
+with eight NVIDIA L40 GPUs with 48 GB mem-
+ory each, an Intel Xeon Gold 6326 CPU, and 503
+GB RAM. The software environment uses Ubuntu
+6
+Model Dataset Base Full Rand RDS+ LESS GIST GSO-DDS
+Qwen2.5-1.5B
+MMLU 62.0 62.3 61.5±0.3 62.4±0.2 62.2±0.2 62.9±0.6 63.5±0.7
+TyDiQA 57.8 59.9 55.6±0.3 56.2±0.3 61.4±0.8 61.2±0.5 61.3±0.3
+BBH 43.8 44.0 43.0±0.4 39.0±0.6 43.2±0.5 44.1±0.4 45.5±0.4
+Avg.∆ +0.0 +0.9 -1.2 -2.0 +1.1 +1.5 +2.2
+Llama3.2-3B
+MMLU 53.9 55.2 53.2±0.4 51.9±0.2 56.5±0.6 56.1±0.4 58.8±0.8
+TyDiQA 60.4 66.6 64.1±0.4 62.6±0.5 67.1±0.8 69.2±0.3 68.6±0.3
+BBH 45.5 47.8 45.1±0.2 45.1±0.4 46.1±0.7 48.0±0.5 49.5±0.6
+Avg.∆ +0.0 +3.3 +0.9 -0.1 +3.3 +4.5 +5.7
+Llama2-7B
+MMLU 45.6 51.6 46.5±0.5 46.1±0.6 50.2±0.5 51.2±0.7 51.8±0.7
+TyDiQA 46.4 54.0 52.7±0.4 51.0±0.3 56.2±0.7 55.8±0.6 56.2±0.5
+BBH 38.3 43.2 38.9±0.5 39.0±0.7 41.5±0.6 41.8±0.8 42.5±0.5
+Avg.∆ +0.0 +6.2 +2.6 +1.9 +5.9 +6.2 +6.7
+Table 1: Performance Comparison of Different Data Selection Methods.
+22.04, CUDA 12.6, Python 3.9.21, and PyTorch
+2.6.0. We fine-tune all models with LoRA for four
+epochs using a batch size of 128, linear warmup
+followed by cosine decay, and a peak learning rate
+of 2×10 −5. We set the LoRA rank to 128,α to 512,
+and dropout to 0.1. Each experiment is repeated
+three times for stability. Full details are provided
+in Appendix B.
+5.4 Main Results
+Table 1 evaluates GSO-DDS for targeted instruc-
+tion data selection. GSO-DDS achieves the largest
+average gains over Base across all models, improv-
+ing performance by 6.7 points on Llama2-7B, 5.7
+on Llama3.2-3B, and 2.2 on Qwen2.5-1.5B, which
+demonstrates consistent effectiveness across differ-
+ent model scales.
+Full generally improves over Base but does not
+always outperform carefully selected subsets. For
+example, on BBH with Llama3.2-3B, Full obtains
+47.8, compared with 48.0 for GIST and 49.5 for
+GSO-DDS, suggesting that using all data may in-
+troduce redundancy or noise. Rand exhibits un-
+stable performance and usually trails Full, high-
+lighting the importance of selection quality. RDS+,
+which relies on representation similarity, performs
+weakly overall. On BBH with Qwen2.5-1.5B, it
+achieves only 39.0, substantially below Rand at
+43.0, indicating that semantic similarity does not
+necessarily reflect training utility. LESS gener-
+ally outperforms Rand and RDS+ but varies across
+tasks. Furthermore, LESS obtains 43.2 on BBH
+with Qwen2.5-1.5B, close to Rand at 43.0, while
+performing strongly on MMLU with Llama3.2-
+3B. GIST improves performance in most settings
+through low-rank gradient alignment, but remains
+below LESS on TyDiQA with Qwen2.5-1.5B and
+Llama2-7B. In contrast, GSO-DDS achieves the
+best or nearly best results across all settings, with
+
+'LYHUVLW\3HQDOW\&RHIILFLHQW
+
+
+
+
+
+$FFXUDF\
+6HQVLWLYLW\$QDO\VLVRI
+   
+1XPEHURI&KHFNSRLQWV1
+
+
+
+
+
+$FFXUDF\
+6HQVLWLYLW\$QDO\VLVRI1
+00/8 7<',4$ %%+ $YHUDJH
+Figure 2: Sensitivity analysis on Llama3.2-3B under
+different diversity coefficients λ and checkpoint num-
+bers N. Average accuracy is computed over MMLU,
+TyDiQA, and BBH.
+Methods Metric Warmup Grad. Feat. Selection
+LESS Time 11.1 h 75.4 h <1minCompl.O(|D| ·N)O(|D| ·N)O(|D| · |V|)
+GIST Time 2.8 h 21.6 h 1.4 minCompl.O(|D|)O(|D|)O(|D| ·r)
+GSO-DDS Time 2.8 h 25.8 h 2.5 minCompl.O(|D|)O(|D| ·T)O(|D| ·r·k)
+Table 2: Efficiency comparison of different data selec-
+tion methods.
+particularly clear improvements on MMLU and
+BBH.
+5.5 Sensitivity Analysis
+We evaluate the sensitivity of GSO-DDS to the di-
+versity coefficient λ and the number of checkpoints
+N. As shown in Figure 2, GSO-DDS remains sta-
+ble across different configurations. See Appendix
+C for details.
+For λ, the best average performance of 59.0 is
+achieved at 0.15, with balanced results across all
+tasks and the highest scores on TyDiQA and BBH.
+Setting λ to 0.10 yields the highest MMLU score
+of 59.2 but slightly reduces TyDiQA and BBH
+performance. Increasing λ to 0.20 decreases the
+average score to 58.0, while reducing it to 0.05 low-
+7
+Component Qwen2.5-1.5B Llama3.2-3B Llama2-7B
+MMLU TyDiQA BBH MMLU TyDiQA BBH MMLU TyDiQA BBH
+Baseline 62.9±0.6 61.2±0.5 44.1±0.4 56.1±0.4 69.2±0.3 48.0±0.5 51.2±0.7 55.8±0.6 41.8±0.8
+w/o GSO 63.0±0.5 60.7±0.5 43.8±0.6 56.5±0.5 68.7±0.6 47.6±0.7 51.7±0.5 55.3±0.5 41.5±0.6
+w/o DDS 63.3±0.5 61.1±0.6 45.6±0.5 58.3±0.4 69.0±0.6 49.2±0.4 51.9±0.5 55.9±0.7 42.8±0.4
+Proposed 63.5±0.7 61.3±0.3 45.5±0.4 58.8±0.8 68.6±0.3 49.5±0.6 51.8±0.7 56.2±0.7 42.5±0.5
+Table 3: Ablation study of GSO and DDS components on Qwen2.5-1.5B, Llama3.2-3B, and Llama2-7B across
+TyDiQA, BBH, and MMLU benchmarks.
+ers BBH to 47.2, indicating insufficient diversity
+control. For N, one checkpoint achieves the best
+average score of 59.0. Performance gradually de-
+creases as more checkpoints are used, reaching 58.1
+with four checkpoints. This suggests that the initial
+checkpoint already captures the essential gradient
+features, whereas later checkpoints may introduce
+redundant information.
+5.6 Efficiency Analysis
+Table 2 compares computational efficiency under
+the same hardware environment. GSO-DDS is sub-
+stantially faster than LESS and incurs only mod-
+erate overhead over GIST, demonstrating practical
+scalability.
+LESS has the highest runtime because gradient
+feature extraction requires 75.4 hours with com-
+plexity O(|D| ·N), where N is the number of
+checkpoints. Accumulating gradients across multi-
+ple checkpoints improves influence estimation but
+introduces considerable overhead. GIST uses one
+checkpoint and reduces this stage to 21.6 hours
+with complexity O(|D|). Its low-rank decomposi-
+tion of validation gradients avoids multi-checkpoint
+accumulation. LESS and GIST complete selection
+in less than one minute and 1.4 minutes, with com-
+plexities O(|D| · |V|)and O(|D| ·r), respectively.
+GSO-DDS requires 25.8 hours for gradient fea-
+ture extraction, slightly more than GIST but far
+less than LESS. The additional cost comes from
+perturbation-augmented robust subspace learning,
+whose complexity is O(|D| ·T). These pertur-
+bations mitigate validation distribution bias with
+limited computational overhead. Submodular selec-
+tion takes 2.5 minutes with complexityO(|D|·r·k) ,
+where k is the number of greedy iterations. Al-
+though slower than point-wise selection, its abso-
+lute runtime remains practical for large-scale in-
+struction tuning.
+5.7 Ablation Study
+Table 3 evaluates the contributions of the GSO
+and DDS modules across three models and three
+benchmarks. Here, Baseline denotes the original
+GIST (Min et al., 2026) selection strategy without
+the proposed GSO and DSS modules, which selects
+examples independently according to their gradient
+alignment scores. On Llama3.2-3B, the full GSO-
+DDS method achieves the highest average score of
+59.0, outperforming the baseline and both ablated
+variants.
+Removing GSO leaves only the DDS module.
+On Llama3.2-3B, DDS improves MMLU from
+56.1 to 56.5 but decreases TyDiQA and BBH to
+68.7 and 47.6, respectively, resulting in an aver-
+age score of 57.6, below the baseline score of 57.8.
+These results indicate that diversity-aware selection
+alone cannot fully address unreliable task represen-
+tations caused by validation distribution bias. Re-
+moving DDS retains only the GSO module, which
+improves MMLU and BBH to 58.3 and 49.2 while
+achieving 69.0 on TyDiQA. However, without ex-
+plicit set-level optimization, the selected subset
+may still contain redundant samples.
+Results on Qwen2.5-1.5B and Llama2-7B fur-
+ther demonstrate the generality of the proposed
+method. GSO-DDS improves over the baseline
+in eight of the nine model–benchmark settings
+and increases the model-wise average from 56.1
+to 56.8 on Qwen2.5-1.5B and from 49.6 to 50.2
+on Llama2-7B. Across all nine settings, the full
+method achieves the highest overall average score
+of 55.3, compared with 55.2 for w/o DDS, 54.3 for
+w/o GSO, and 54.5 for the baseline.
+Overall, GSO improves the robustness of task-
+specific gradient representations, while DDS en-
+hances subset coverage and reduces redundancy.
+6 Conclusion
+In this work, we propose a task-specific gradient
+subspace optimization and diversity-aware data
+8
+selection framework to improve targeted instruc-
+tion data selection from two perspectives: gradient
+representation learning and set-level optimization.
+Specifically, GSO-DDS constructs perturbation-
+augmented validation gradients through gradient
+subspace optimization and learns a more stable
+task-specific gradient subspace to mitigate the im-
+pact of validation distribution bias. Furthermore,
+GSO-DDS combines gradient influence with a Fa-
+cility Location coverage objective and selects di-
+verse training subsets through submodular opti-
+mization. Extensive experiments demonstrate that
+GSO-DDS consistently outperforms existing data
+selection methods across multiple base language
+models and targeted instruction tuning benchmarks.
+In the future, we will further explore dynamic data
+selection strategies and efficient scaling methods
+for larger language models.
+References
+Ashwinkumar Badanidiyuru and Jan V ondrák. 2014.
+Fast algorithms for maximizing submodular func-
+tions. InProceedings of the Twenty-Fifth An-
+nual ACM-SIAM Symposium on Discrete Algorithms,
+SODA ’14, page 1497–1514, USA. Society for In-
+dustrial and Applied Mathematics.
+Gantavya Bhatt, Arnav M. Das, and Jeffrey A. Bilmes.
+2024. Deep submodular peripteral networks. In
+Advances in Neural Information Processing Systems,
+volume 37, pages 56552–56587. Curran Associates,
+Inc.
+Sirui Chen, Yunzhe Qi, Mengting Ai, Yifan Sun,
+Ruizhong Qiu, Jiaru Zou, and Jingrui He. 2026.
+Influence-preserving proxies for gradient-based data
+selection in LLM finetuning. InThe Fourteenth Inter-
+national Conference on Learning Representations.
+Sang Keun Choe, Hwijeen Ahn, Juhan Bae, Kewen
+Zhao, Youngseog Chung, Adithya Pratapa, Willie
+Neiswanger, Emma Strubell, Teruko Mitamura, Jeff
+Schneider, Eduard Hovy, Roger Baker Grosse, and
+Eric P. Xing. 2025. What is your data worth to GPT?
+LLM-scale data valuation with influence functions.
+InThe Thirty-ninth Annual Conference on Neural
+Information Processing Systems.
+Jonathan H. Clark, Eunsol Choi, Michael Collins, Dan
+Garrette, Tom Kwiatkowski, Vitaly Nikolaev, and
+Jennimaria Palomaki. 2020. TyDi QA: A benchmark
+for information-seeking question answering in typo-
+logically diverse languages.Transactions of the As-
+sociation for Computational Linguistics, 8:454–470.
+Mike Conover, Matt Hayes, Ankit Mathur, Jian-
+wei Xie, Jun Wan, Sam Shah, Ali Ghodsi,
+Patrick Wendell, Matei Zaharia, and Reynold
+Xin. 2023. Free dolly: Introducing the
+world’s first truly open instruction-tuned LLM.
+https://www.databricks.com/blog/2023/04/12/dolly-
+first-open-commercially-viable-instruction-tuned-
+llm. Accessed: 2023-06-30.
+Qirun Dai, Dylan Zhang, Jiaqi W. Ma, and Hao Peng.
+2025. Improving influence-based instruction tuning
+data selection for balanced learning of diverse capa-
+bilities. InFindings of the Association for Computa-
+tional Linguistics: EMNLP 2025, pages 7079–7102,
+Suzhou, China. Association for Computational Lin-
+guistics.
+Naihao Deng and Rada Mihalcea. 2025. Rethinking
+table instruction tuning. InFindings of the Asso-
+ciation for Computational Linguistics: ACL 2025,
+pages 21757–21780, Vienna, Austria. Association
+for Computational Linguistics.
+Tim Dettmers, Artidoro Pagnoni, Ari Holtzman, and
+Luke Zettlemoyer. 2023. Qlora: Efficient finetuning
+of quantized llms. InAdvances in Neural Information
+Processing Systems, volume 36, pages 10088–10115.
+Curran Associates, Inc.
+Yanjun Fu, Faisal Hamman, and Sanghamitra Dutta.
+2025. T-SHIRT: Token-selective hierarchical data
+selection for instruction tuning. InThe Thirty-ninth
+Annual Conference on Neural Information Process-
+ing Systems.
+Mohammad Gharehhasanloo, Yueting Chen, Nick
+Koudas, and Xiaohui Yu. 2025. Approximating
+gradient-based influence for scalable instruction data
+selection. InProceedings of the 34th ACM Interna-
+tional Conference on Information and Knowledge
+Management, CIKM ’25, page 4733–4737, New
+York, NY , USA. Association for Computing Machin-
+ery.
+Arnav Gudibande, Eric Wallace, Charlie Victor Snell,
+Xinyang Geng, Hao Liu, Pieter Abbeel, Sergey
+Levine, and Dawn Song. 2024. The false promise
+of imitating proprietary language models. InThe
+Twelfth International Conference on Learning Repre-
+sentations.
+Dan Hendrycks, Collin Burns, Steven Basart, Andy Zou,
+Mantas Mazeika, Dawn Song, and Jacob Steinhardt.
+2021. Measuring massive multitask language under-
+standing. InInternational Conference on Learning
+Representations.
+Edward J Hu, yelong shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu
+Chen. 2022. LoRA: Low-rank adaptation of large
+language models. InInternational Conference on
+Learning Representations.
+Hamish Ivison, Muru Zhang, Faeze Brahman, Pang Wei
+Koh, and Pradeep Dasigi. 2025. Large-scale
+data selection for instruction tuning.Preprint,
+arXiv:2503.01807.
+Tingyu Jiang, Shen Li, Yiyao Song, Lan Zhang, Hualei
+Zhu, Yuan Zhao, Xiaohang Xu, Kenjiro Taura, and
+9
+Hao Henry Wang. 2026. Importance-aware data se-
+lection for efficient llm instruction tuning.Proceed-
+ings of the AAAI Conference on Artificial Intelligence,
+40(37):31328–31336.
+Andreas Köpf, Yannic Kilcher, Dimitri von Rütte,
+Sotiris Anagnostidis, Zhi Rui Tam, Keith Stevens,
+Abdullah Barhoum, Duc Nguyen, Oliver Stan-
+ley, Richárd Nagyfi, Shahul ES, Sameer Suri,
+David Glushkov, Arnav Dantuluri, Andrew Maguire,
+Christoph Schuhmann, Huu Nguyen, and Alexan-
+der Mattick. 2023. Openassistant conversations -
+democratizing large language model alignment. In
+Advances in Neural Information Processing Systems,
+volume 36, pages 47669–47681. Curran Associates,
+Inc.
+Suraj Kothawade, Nathan Beck, Krishnateja Killam-
+setty, and Rishabh Iyer. 2021. Similar: Submodular
+information measures based active learning in real-
+istic scenarios. InAdvances in Neural Information
+Processing Systems, volume 34, pages 18685–18697.
+Curran Associates, Inc.
+Zhuang Li, Yuncheng Hua, Thuy-Trang Vu, Haolan
+Zhan, Lizhen Qu, and Gholamreza Haffari. 2025.
+SCAR: Data selection via style consistency-aware
+response ranking for efficient instruction-tuning of
+large language models. InProceedings of the 63rd
+Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 12756–
+12790, Vienna, Austria. Association for Computa-
+tional Linguistics.
+Liangxin Liu, Xuebo Liu, Derek Wong, Dongfang Li,
+Ziyi Wang, Baotian Hu, and Min Zhang. 2024a.
+Selectit: Selective instruction tuning for llms via
+uncertainty-aware self-reflection. InAdvances in
+Neural Information Processing Systems, volume 37,
+pages 97800–97825. Curran Associates, Inc.
+Wei Liu, Weihao Zeng, Keqing He, Yong Jiang, and
+Junxian He. 2024b. What makes good data for align-
+ment? a comprehensive study of automatic data se-
+lection in instruction tuning. InThe Twelfth Interna-
+tional Conference on Learning Representations.
+Shayne Longpre, Le Hou, Tu Vu, Albert Webson,
+Hyung Won Chung, Yi Tay, Denny Zhou, Quoc V Le,
+Barret Zoph, Jason Wei, and Adam Roberts. 2023.
+The flan collection: Designing data and methods for
+effective instruction tuning. InProceedings of the
+40th International Conference on Machine Learning,
+volume 202 ofProceedings of Machine Learning
+Research, pages 22631–22648. PMLR.
+Guanghui Min, Tianhao Huang, Ke Wan, and Chen
+Chen. 2026. Gist: Targeted data selection for in-
+struction tuning via coupled optimization geometry.
+Forty-Third International Conference on Machine
+Learning (ICML).
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida,
+Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, John
+Schulman, Jacob Hilton, Fraser Kelton, Luke Miller,
+Maddie Simens, Amanda Askell, Peter Welinder,
+Paul F Christiano, Jan Leike, and Ryan Lowe. 2022.
+Training language models to follow instructions with
+human feedback. InAdvances in Neural Information
+Processing Systems, volume 35, pages 27730–27744.
+Curran Associates, Inc.
+Aman Sinha, Hongseok Namkoong, and John Duchi.
+2018. Certifiable distributional robustness with prin-
+cipled adversarial training. InInternational Confer-
+ence on Learning Representations.
+Mirac Suzgun, Nathan Scales, Nathanael Schärli, Se-
+bastian Gehrmann, Yi Tay, Hyung Won Chung,
+Aakanksha Chowdhery, Quoc Le, Ed Chi, Denny
+Zhou, and Jason Wei. 2023. Challenging BIG-bench
+tasks and whether chain-of-thought can solve them.
+InFindings of the Association for Computational Lin-
+guistics: ACL 2023, pages 13003–13051, Toronto,
+Canada. Association for Computational Linguistics.
+Yizhong Wang, Hamish Ivison, Pradeep Dasigi, Jack
+Hessel, Tushar Khot, Khyathi Chandu, David Wad-
+den, Kelsey MacMillan, Noah A. Smith, Iz Beltagy,
+and Hannaneh Hajishirzi. 2023a. How far can camels
+go? exploring the state of instruction tuning on open
+resources. InThirty-seventh Conference on Neural
+Information Processing Systems Datasets and Bench-
+marks Track.
+Yizhong Wang, Yeganeh Kordi, Swaroop Mishra, Alisa
+Liu, Noah A. Smith, Daniel Khashabi, and Hannaneh
+Hajishirzi. 2023b. Self-instruct: Aligning language
+models with self-generated instructions. InProceed-
+ings of the 61st Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 13484–13508, Toronto, Canada. Association
+for Computational Linguistics.
+Zhengbo Wang, Jian Liang, Ran He, Zilei Wang, and
+Tieniu Tan. 2026. Taming momentum: Rethinking
+optimizer states through low-rank approximation. In
+The Fourteenth International Conference on Learn-
+ing Representations.
+Jason Wei, Maarten Bosma, Vincent Zhao, Kelvin Guu,
+Adams Wei Yu, Brian Lester, Nan Du, Andrew M.
+Dai, and Quoc V Le. 2022a. Finetuned language
+models are zero-shot learners. InInternational Con-
+ference on Learning Representations.
+Jason Wei, Xuezhi Wang, Dale Schuurmans, Maarten
+Bosma, brian ichter, Fei Xia, Ed Chi, Quoc V Le,
+and Denny Zhou. 2022b. Chain-of-thought prompt-
+ing elicits reasoning in large language models. In
+Advances in Neural Information Processing Systems,
+volume 35, pages 24824–24837. Curran Associates,
+Inc.
+Jingyu Wei, Bo Liu, Tianjiao Wan, Baoyun Peng,
+Xingkong Ma, and Mengmeng Guo. 2025. J i2S:
+Joint Influence-Aware instruction data selection for
+efficient Fine-Tuning. InProceedings of the 2025
+10
+Conference on Empirical Methods in Natural Lan-
+guage Processing, pages 514–527, Suzhou, China.
+Association for Computational Linguistics.
+Mengzhou Xia, Sadhika Malladi, Suchin Gururangan,
+Sanjeev Arora, and Danqi Chen. 2024. LESS: Se-
+lecting influential data for targeted instruction tuning.
+InInternational Conference on Machine Learning
+(ICML).
+Sang Michael Xie, Shibani Santurkar, Tengyu Ma, and
+Percy S Liang. 2023. Data selection for language
+models via importance resampling. InAdvances in
+Neural Information Processing Systems, volume 36,
+pages 34201–34227. Curran Associates, Inc.
+Dylan Zhang, Qirun Dai, and Hao Peng. 2025a. The
+best instruction-tuning data are those that fit. InAd-
+vances in Neural Information Processing Systems,
+volume 38, pages 141172–141208. Curran Asso-
+ciates, Inc.
+Shengyu Zhang, Linfeng Dong, Xiaoya Li, Sen Zhang,
+Xiaofei Sun, Shuhe Wang, Jiwei Li, Runyi Hu, Tian-
+wei Zhang, Guoyin Wang, and Fei Wu. 2026. In-
+struction tuning for large language models: A survey.
+ACM Comput. Surv., 58(7).
+Yuanhe Zhang, Fanghui Liu, and Yudong Chen. 2025b.
+LoRA-one: One-step full gradient could suffice for
+fine-tuning large language models, provably and effi-
+ciently. InForty-second International Conference on
+Machine Learning.
+Yang Zhao, Li Du, Xiao Ding, Yangou Ouyang, Hep-
+eng Wang, Kai Xiong, Jinglong Gao, Zhouhao Sun,
+Dongliang Xu, Qing Yang, Dongchen Li, Bing Qin,
+and Ting Liu. 2025. Beyond similarity: A gradient-
+based graph method for instruction tuning data selec-
+tion. InProceedings of the 63rd Annual Meeting of
+the Association for Computational Linguistics (Vol-
+ume 1: Long Papers), pages 24391–24404, Vienna,
+Austria. Association for Computational Linguistics.
+Chunting Zhou, Pengfei Liu, Puxin Xu, Srinivasan Iyer,
+Jiao Sun, Yuning Mao, Xuezhe Ma, Avia Efrat, Ping
+Yu, LILI YU, Susan Zhang, Gargi Ghosh, Mike
+Lewis, Luke Zettlemoyer, and Omer Levy. 2023.
+Lima: Less is more for alignment. InAdvances in
+Neural Information Processing Systems, volume 36,
+pages 55006–55021. Curran Associates, Inc.
+11

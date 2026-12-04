@@ -1,0 +1,2009 @@
+[PDF page 1]
+Rethinking On-Policy Distillation in Diffusion
+Models: Phenomenology and Insights
+Wei Chow1,XiuYu Zhang 1,Yuxiang Wei 2,Bo Chen 8,Yingshuo Wang 3,Xian Sun 4,Yifei Dong 5,
+Xuan Zhang 1,Meng Chu 6,Pengyu Li 1,Xin Li 10,Dongyue Lu 1,Alan Liang 1,Ce Zhang 7,Feng Cheng 9,
+Jason Li 10,Lingdong Kong 1,Leigang Qu 1,†,Tat-Seng Chua 1
+1National University of Singapore,2The Hong Kong Polytechnic University,3University of California,
+Berkeley, 4Duke University, 5University of Washington,6The Hong Kong University of Science and
+Technology, 7Carnegie Mellon University, 8Independent Research, 9The University of North Carolina at
+Chapel Hill, 10Nanyang Technological University,† Corresponding author
+Project Page:https://worldbench.github.io/Rethinking-OPD-DM/
+GitHub Repo:https://github.com/worldbench/Rethinking-OPD-DM
+Model Card:https://huggingface.co/WeiChow/Rethink-Model
+Training Data:https://huggingface.co/datasets/WeiChow/Rethink-Train
+Benchmark:https://huggingface.co/datasets/WeiChow/Rethink-Bench
+Abstract
+On-policy distillation combines diffusion specialists into one student by supervising
+the student’s own denoising trajectories. Yet its transfer mechanisms remain unclear,
+leaving open what transfers, what governs transfer, and when it is worthwhile. We
+study existing on-policy distillation methods across text-to-image generation, image
+editing, and multi-image composition through budget-controlled comparisons, held-out
+evaluation, trajectory interventions, temporal supervision, teacher-source experiments,
+and direct joint reinforcement learning. Transfer is selective, and neither teacher scores
+nor teacher resemblance consistently tracks student task gains. Sparse methods lead
+at equal training time whereas dense methods lead at equal condition exposure, with
+query count per trajectory explaining83.0%of the equal-data lead. Along trajectories,
+early high-noise steps already capture80.2%of the final edit direction in image editing,
+whereas5 .75× wider late solver steps favor low-noise supervision in generation. Narrow
+single-route reinforcement learning without cross-route regularization increases teacher
+target scores by up to28.2%yet reduces student held-out editing by up to42.5%,
+whereas joint reinforcement learning preserves a broader task profile with online rewards.
+Grounded in these mechanisms, we propose PrefixOPD, an efficient on-policy distillation
+method that aligns supervision with task-specific trajectory dynamics. PrefixOPD
+pairs low-noise generation queries with step-1prefix editing rollouts and initialization-
+referenced target extrapolation, skipping81.8%of editing forwards while preserving
+the full-rollout stop-gradient update. Over full-rollout distillation, PrefixOPD reduces
+active training time by44.5%while improving text-to-image generation by3.7%, overall
+eight-route editing by9.3%, and the three-route editing diagnostic suite by15.5%, and
+outperforms equal-compute baselines by up to17.4%across backbones and mixtures,
+surpassing equal-data extrapolation at nearly half the cost. We hope these findings
+and PrefixOPD inspire efficient multi-teacher post-training for generative models.
+1
+arXiv:2611.39838v1  [cs.CV]  29 Nov 2026
+[PDF page 2]
+T2I
+I2I
+MI2I
+T2I
+I2I
+MI2I
+−3 −2 −1 0 +1
+Δ score, RL − SFT teacher
+mean -1.63
+16 12 8
+Active GPU-hours
+1.0
+1.5
+2.03-route editing
+editing mean +15.5%
+structure +23.6%
+editing min +28.7%
+DanceOPD PrefixOPD
+(a) Budget flips the winner
+DanceOPD Flow-OPD DiffusionOPD
+Equal
+time data
+wins 26 11 15 19 11 22
+winner flips (17/52)
+(b) Late steps carry transfer
+error early; solver step and update late
+5.75× step |Δ¾k|
+1.48× update Δz
+3.62× velocity MSE
+(c) Unreg. single-route RL
+own ↑ 10/12  ·  held-out I2I ↓ 12/12
+SD3.5-MZ-Image
+(d) PrefixOPD
+−44.5% GPU-h, editing up
+Figure 1 Overview of diffusion on-policy distillation.(a) Changing the budget reverses method rankings. (b)
+Wider late solver steps amplify low-noise updates. (c) Narrow single-route reinforcement teachers degrade
+held-out editing, whereas (d) PrefixOPD improves editing at lower cost.
+1 Introduction
+Diffusionmodelsincreasinglysupporttext-to-imagegeneration, imageediting, andmulti-imagecomposition
+together (Ho et al., 2020; Rombach et al., 2022; Xiao et al., 2025), including instruction-guided and
+iterative editing (Brooks et al., 2023; Chow et al., 2026a,b). However, supervised fine-tuning (SFT) and
+reinforcement learning (RL) improve individual routes while degrading others, motivating multi-teacher
+distillation into a shared student (Hinton et al., 2015; Agarwal et al., 2024). Diffusion on-policy distillation
+(OPD) supervises student trajectories by matching sparse velocity predictions (Zhou et al., 2026b), dense
+transition means (Li et al., 2026d), or regularized stochastic transitions (Fang et al., 2026).
+However, what diffusion on-policy distillation transfers and what governs student gains remain largely
+unexplored. Specifically, a specialist’s own score does not determine what a shared student learns, and
+teacher resemblance need not imply stronger task behavior (Tiapkin et al., 2025). Prior studies analyze
+capacity gaps in static distillation (Cho & Hariharan, 2019; Mirzadeh et al., 2020; Busbridge et al., 2025; Li
+et al., 2025) and student-relative evaluation under controlled cost in language models (Li et al., 2026e; Xie
+et al., 2026). In diffusion models, trajectory supervision further interacts with continuous noise schedules,
+numerical ODE solvers, and clean source conditioning, yet standard multi-teacher pipelines typically
+query generation and editing symmetrically across full rollouts—and even phase-selective skipping (Yan
+et al., 2026) does not align query timing with the opposing trajectory dynamics of generation versus
+editing—while selecting teachers by target score alone. Accordingly, we study what on-policy distillation
+transfers, what determines transfer at student-visited states, and when distillation complements joint
+reinforcement learning in Figures 1 and 2.
+Experiments across backbones and mixtures show that on-policy distillation transfers specialist strengths
+selectively rather than uniformly. First, sparse methods lead at equal time whereas dense methods lead at
+equal condition exposure in Figure 1(a), with query count driving83.0%of the equal-data lead. Internally,
+representation changes remain localized in middle and late decoding blocks, while students exceed routed
+teachers in72 .2%of held-out comparisons. Second, transfer depends on query timing and teacher choice,
+as early high-noise steps capture80.2%of the final edit direction in image editing whereas5.75× wider
+late solver steps favor low-noise supervision in generation in Figure 1(b). Meanwhile, narrow single-route
+reinforcement learning without cross-route regularization increases teacher target scores by up to28.2%
+yet reduces student held-out editing by up to42.5%once supervised teachers exceed initialization in
+Figure 1(c). Third, direct joint reinforcement learning preserves a broader profile with online rewards,
+whereas distillation excels at modular recovery from frozen teachers.
+Grounded in these findings, PrefixOPD aligns on-policy distillation with asymmetric generation and
+editing dynamics. Specifically, PrefixOPD keeps generation queries at late low-noise steps where wider
+solver intervals amplify updates, and places editing queries at the first step after pure noise where edit
+direction forms. Because causal detached velocity matching with suffix-independent queries depends only
+on states up to the last query, PrefixOPD truncates each rollout there, skipping81.8%of editing forwards
+while exactly preserving the full-rollout stop-gradient update. It adds25%initialization-referenced target
+extrapolation on early editing queries while leaving generation unchanged.
+Across generation, editing, and composition benchmarks in Figure 1(d), PrefixOPD reduces active training
+time by44 .5%over existing full-rollout distillation while improving text-to-image generation by3.7%,
+overall eight-route editing by9.3%, and the three-route editing diagnostic suite by15.5%. PrefixOPD
+2
+[PDF page 3]
+(a)Specialist teachers
+one frozen teacher per condition
+prompt T2I
+I2I
+MI2I
+𝑟
+route
+keep if own route > 𝑆0
+and non-target retained
+(b)On-policy transfer
+the frozen teacher grades the student's own state 𝑧𝑘
+𝑧0 𝑧𝐾
+student rollout, 𝑘 = 0…9
+Student 𝑣𝜃
+Frozen teacher 𝑢
+query
+at 𝑧𝑘
+at 𝑧𝑘
+𝑢𝑘
+𝑣𝜃,𝑘
+Δ𝑧𝑘
+𝑢𝑘
+Δ𝑧𝑘 = Δ𝜎𝑘 [ 𝑢𝑘−𝑣𝜃,𝑘 ] ℒOPD
+update 𝜃
+(c)PreﬁxOPD
+timing, truncation & extrapolation
+T2I
+I2I
+0 9step 𝑘
+1 late step: |Δ𝜎𝑘|5.75×
+8 sufﬁx steps (−81.8% fwd)at 𝑧𝑘
+Teacher 𝑢
+Ref 𝑆0(𝑏)
+𝑢𝑘
+𝑏𝑘
+𝑏𝑘
+𝑢𝑘
+𝑢̃𝑘
+𝑢̃𝑘 = 𝑢𝑘 + 𝛼 [ 𝑢𝑘−𝑏𝑘 ]
+GPU-hours 3-rt Edit
+DanceOPD 15.5h 1.81
+PrefixOPD 8.6h  −45% 2.09
+student rollout frozen query loss / update frozen trainable queried step skipped step
+Figure 2 Overview of multi-teacher distillation and PrefixOPD.(a) Teachers are filtered by target gain and
+route preservation, (b) routed teachers supervise student states, and (c) PrefixOPD combines asymmetric
+timing, prefix rollout, and target extrapolation.
+already surpasses full-budget baseline editing by9.4%in roughly a quarter of the training time, and at
+equal compute it outperforms existing baselines by up to17.4%on editing and8 .4%on generation while
+surpassing equal-data full-rollout extrapolation at nearly half the cost. We hope our mechanistic findings
+and PrefixOPD inspire efficient multi-teacher post-training across generative models.
+We summarize our main contributions below.
+• Method.We propose PrefixOPD, an asymmetric on-policy distillation method coupling task-specific
+query timing, prefix rollout truncation, and initialization-referenced target extrapolation.
+• Results.PrefixOPD reduces active training time by44 .5%over existing full-rollout distillation
+while improving generation by3.7%, overall eight-route editing by9.3%, and the three-route editing
+diagnostic suite by15.5%, exceeding equal-compute baselines by up to17.4%.
+• Analysis.Controlled experiments clarify what on-policy distillation transfers, how query timing and
+teacher choice govern student gains, and how distillation complements joint reinforcement learning.
+2 Problem Formulation
+This section formulates multi-teacher on-policy distillation: Section 2.1 defines routed trajectories,
+Section 2.2 specifies the distillation objectives, target extrapolation, and prefix truncation, and Section 2.3
+states our evaluation, noise-schedule, and diagnostic conventions.
+2.1 Notation
+Let x = (p, Isrc, Iref ) ∼ Ddenote a condition, wherep is an instruction,I src is an optional source image,
+andI ref is an ordered tuple of labeled reference images. Missing image inputs are represented by∅, and R
+denotes the set of specialist training routes. For each trajectory, the routing ruler(x) ∈ Rassigns one
+frozen teacher Tr(x) acquired through supervised fine-tuning or reinforcement learning (Zheng et al., 2026;
+Black et al., 2024; Prabhudesai et al., 2023).
+Let Sθ be the student with trainable parametersθ and fixed initialization S0. Under method m, the
+current student generates a denoising trajectory
+τ= (z 0, . . . , zK)∼p (m)θ (· |x),(1)
+across decreasing noise levelsσ0 >· · ·> σK, where zk stores the target latent and any solver history
+required by methodm, and p(m)θ captures initial Gaussian noise and sampler stochasticity. At each visited
+statez k fork∈ {0, . . . , K−1}, student and teacher velocity predictions are
+vθ,k :=v θ(zk, σk, x), u k :=v Tr(x) (zk, σk, x),(2)
+whererabbreviatesr(x). Both predictions act on the same target latent at statezk.
+3
+[PDF page 4]
+2.2 On-Policy Distillation
+MethodmqueriesT r at step indicesIm(τ, x)⊆ {0, . . . , K−1}and minimizes
+L(m)OPD(θ) =E x∼D
+τ∼p (m)θ (·|x)
+[ℓm(θ;τ, x,{(k, uk)|k∈ I m(τ, x)})],(3)
+where random query selection enters the expectation andℓm keeps native weighting and regularization.
+All methods supervise states visited by the current student (Ross et al., 2011).
+Three representative methods instantiate Equation 3 differently (abbreviating its expectation and query
+set by method). Specifically, DanceOPD matches velocities viaMSE(vθ,k, uk) := D−1∥vθ,k −u k∥22 over
+D-dimensional target latents at sparse states (Zhou et al., 2026b) as
+L(Dance)OPD (θ) =E Dance
+" X
+k∈IDance
+ak MSE(vθ,k, uk)
+#
+,(4)
+with native query weightsak ≥ 0. In contrast, DiffusionOPD matches transition meansµθ,k and µTr(x),k
+across dense queries with weightsωk ≥0(Li et al., 2026d), formulated as
+L(Diffusion)OPD (θ) =E Diffusion
+" X
+k∈IDiffusion
+ωk
+µθ,k(zk, x)−µTr(x),k(zk, x)22
+#
+.(5)
+Meanwhile, Flow-OPD combines stochastic student transitions with clipped policy ratios and manifold-
+anchoring regularization towardS0 (Fang et al., 2026).
+Target extrapolation and prefix rollout truncation.At state zk, let Br be a frozen reference for router
+with velocity br,k := vBr (zk, σk, x), writing ur,k := uk (shown as bk, uk,euk in Figure 2(c)). Under target
+extrapolation (Yang et al., 2026; Lin et al., 2026a; Wei et al., 2026a), the transformed target is
+eur,k(λr) = (1−λ r)br,k +λ rur,k =u r,k +α r(ur,k −b r,k), α r =λ r −1,(6)
+where0 < λr < 1interpolates toward Br, λr = 1matches the teacher at αr = 0, and λr > 1extrapolates
+ur,k −b r,k. For a causal rollout solver whose query setIr ⊆ {0, . . . , K−1} and targets eur,k are independent
+of suffix statesk > kmax = maxI r, truncating rollouts afterkmax omits unused suffix forwards under
+Lvel(θ) =E x∼D
+τ≤kmax ∼pθ(·|x)
+"
+1
+|Ir|
+X
+k∈Ir
+MSE(vθ(sg(zk), σk, x),sg(eur,k))
+#
+,(7)
+where sg(·)holds visited states, targets eur,k := eur,k(λr), and pθ fixed during differentiation; truncation
+thus exactly preserves the full-rollout stop-gradient update without differentiating throughpθ.
+2.3 Evaluation And Time Conventions
+A teacher’s score on its own outputs measures endpoint behavior rather than usefulness to the student.
+Therefore, we evaluate transfer relative toS0 across13routes covering5text-to-image (T2I),4image
+editing (I2I), and4multi-image composition (MI2I) routes, including held-out I2I and MI2I suites. We
+further validate our primary evaluator against an open-source vision-language judge in Appendix G,
+treating gains over initialization, gains over the teacher, and teacher resemblance as distinct quantities.
+We distinguish noise levelσ from denoising progress ρk under zσ = (1 −σ )zclean + σϵ for σ∈ [0, 1],
+clean target latentzclean, and Gaussian noiseϵ. Along a K-step rollout with intervals∆σk := σk+1 −σ k,
+denoising progress isρk := k/K. Evaluating σ(η) = sη/(1 + (s− 1)η)at ηk = 1 −ρ k with shift s≥ 1
+advances from σ0 = 1to σK = 0. Consequently, early high-noise steps have small ρk, whereas late
+low-noise steps have wider|∆σk| when s >1(with a small terminal residual at the final step on SD3.5-M,
+yielding5 .75× wider active intervals from stepk = 1to k = 8at s = 3). An inference intervention alters
+one fixed trajectory, whereas a training query updates the student for subsequent trajectories.
+For one solver stepΦk(zk, v)under velocity v, replacing zk+1 = Φk(zk, vθ,k)with uk injects the correction
+∆zk := Φk(zk, uk)−Φk(zk, vθ,k)with norm ∥∆zk∥RMS := D−1/2∥∆zk∥2, and velocity disagreement isdk :=
+∥vθ,k −u k∥2. We measure teacher resemblance via∆CKA := CKA(Sθ, Tr) −CKA (S0, Tr)(Kornblith et al.,
+2019), and measure patch direction alignment on decoded one-step clean imagesˆIk via cos(∆ϕk, ∆ϕK−1 )
+with source-subtracted DINOv2 patch feature shifts∆ϕk := ϕ( ˆIk) −ϕ (I src)(Oquab et al., 2024). Unlike
+progressive step reduction (Salimans & Ho, 2022; Song et al., 2023), we hold inference schedules fixed,
+with related work and protocols in Appendices A, B.3, and C.
+4
+[PDF page 5]
+Change vs. init. (%)
+≤ -20 0 ≥ +20
+0.88Best OPD per budget
+ Equal time
+ Equal data
+T2I I2I MI2I
+Setting BudgetMethodGeneral Text PortraitDesignRealismLocal Global TextHeld-outIdentityComp.SpatialHeld-out
+Wins
+of 13
+Above init.
+of 13
+0.730.180.570.690.905.166.550.630.604.074.551.233.20 - -
+0.810.320.640.640.965.446.810.610.524.294.451.263.06 7 8
+0.790.220.570.750.935.416.650.670.684.134.531.163.12 4 9
+0.800.150.600.740.965.256.500.680.544.084.531.103.08 2 7
+0.810.320.640.640.965.446.810.610.524.294.451.263.06 4 8
+0.730.240.550.670.955.586.700.680.584.214.401.183.10 3 7
+0.790.360.700.770.985.246.680.630.564.164.481.223.21 6 9
+SD3.5-M
+T2I + I2I
+Student init.
+Dance*
+Flow
+Diffusion
+Dance*
+Flow
+Diffusion
+0.820.270.650.661.005.196.430.770.784.954.982.513.50 - -
+0.880.270.640.801.025.526.740.890.605.225.344.184.50 4 11
+0.820.330.640.761.005.676.611.000.945.165.164.124.52 3 11
+0.880.370.700.721.025.906.540.820.505.155.164.504.47 6 12
+0.880.270.640.801.025.526.740.890.605.225.344.184.50 5 11
+0.830.340.630.730.955.486.360.980.985.115.224.304.29 2 10
+0.870.450.700.691.025.696.720.790.565.265.234.544.42 6 12
+SD3.5-M
+T2I + I2I
++ MI2I
+Student init.
+Dance*
+Flow
+Diffusion
+Dance*
+Flow
+Diffusion
+0.960.800.810.860.976.757.844.434.145.314.972.464.46 - -
+1.010.950.920.981.036.657.833.734.195.495.132.474.67 8 10
+0.940.820.760.830.996.907.824.364.125.284.912.514.56 2 5
+1.020.830.840.921.017.047.954.334.105.194.852.464.59 3 8
+1.010.950.920.981.036.657.833.734.195.495.132.474.67 4 10
+0.970.770.770.851.006.897.874.414.185.284.972.504.58 2 8
+1.030.820.891.001.057.108.034.394.285.425.052.494.72 7 12
+Z-Image
+T2I + I2I
+Student init.
+Dance*
+Flow
+Diffusion
+Dance*
+Flow
+Diffusion
+1.011.020.840.850.977.037.743.834.436.505.864.635.27 - -
+1.021.010.940.921.047.168.044.044.226.285.524.695.05 7 8
+1.020.930.810.901.016.997.783.744.376.495.814.605.25 2 4
+1.040.960.870.841.057.097.904.004.466.515.784.625.15 4 8
+1.021.010.940.921.047.168.044.044.226.285.524.695.05 6 8
+1.030.940.880.851.046.957.753.634.346.495.774.645.13 4 6
+1.020.900.920.911.117.107.994.094.396.495.664.525.03 3 7
+Z-Image
+T2I + I2I
++ MI2I
+Student init.
+Dance*
+Flow
+Diffusion
+Dance*
+Flow
+Diffusion
+*Dance: shared budget ref.
+Table 1 Comparison of on-policy distillation methods across routes and backbones.Matching condition exposure rather
+than training time reverses route winners and shifts the lead from DanceOPD to DiffusionOPD, with DanceOPD
+anchoring both budgets as the shared reference (two-decimal ties broken by unrounded scores).
+3 What Does On-Policy Distillation Transfer?
+The first question is what on-policy distillation transfers across routes and interfaces. We first compare
+student task profiles under equal-time and equal-data budgets in Section 3.1. After that, Section 3.2
+separates held-out task gains from teacher resemblance.
+3.1 Budget-Dependent Transfer
+We audit paired supervised fine-tuning and reinforcement learning teachers in Appendix B.4, and then
+compare DanceOPD, DiffusionOPD, and Flow-OPD on two mixtures across SD3.5-M and Z-Image (Zhou
+et al., 2026b; Li et al., 2026d; Fang et al., 2026). Specifically, TI combines general T2I and general I2I
+routes, whereas TIM adds MI2I composition. Equal-time runs match elapsed training time and equal-data
+runs match condition exposure under shared protocols in Appendix B.3 and Table 1.
+Specialist performance does not establish transfer.Evaluating multi-teacher distillation requires measuring
+the full student profile rather than teacher target scores. In Table 4, narrow single-route reinforcement
+learning improves the optimized route in72.7%of paired comparisons (77.3%non-decreasing at two-decimal
+precision), yet nearly every specialist degrades other routes when deployed alone.
+The training budget changes the winning method via query count.Matching condition exposure rather than
+elapsed training time reverses the leading distillation family across mixtures. Specifically, DanceOPD
+wins the most routes in3of4equal-time settings, whereas DiffusionOPD leads in3of4equal-data
+settings, changing winners in32.7%of matched route comparisons in Figure 8(a). Moreover, matching
+condition exposure increases DiffusionOPD’s mean gain over initialization by up to11.8percentage points,
+improving T2I Mean by10.7%on SD3.5-M TI and eight-route Editing Mean by2.4%on Z-Image TI.
+Crossing1versus4queries per trajectory with velocity versus transition targets in Figure 8(b) isolates
+query count. Increasing velocity queries halves updates per hour and reduces equal-time gain by80.0%, yet
+increases equal-data gain to10.9%and accounts for83 .0%of DiffusionOPD’s lead. Conversely, reducing
+transition matching to1query restores a6 .5%equal-time gain while reducing equal-data gain by41.9%.
+On-policy distillation transfers specialist gains selectively.Distilled students acquire specialist strengths
+5
+[PDF page 6]
+20 50 80
+0
+.5
+1
+Mean ΔQ
+T2I
+20 50 80
+0
+.5
+1
+I2I
+20 50 80
+0
+.1
+.2
+.3
+MI2I
+20 50 80
+0
+10
+20Mean reduction
+T2I
+20 50 80
+I2I
+20 50 80
+MI2I
+−1 0 1 2 3
+Fixed-early gain
+−1
+0
+1
+2
+3Oracle gain
+Early vs. oracle
+9
+4
+4
+5
+0 1 3 6 9
+Step index k
+0
+.5
+1.0Zero-base Δφ cos.
+Src Δφ = 0
+T2I .30
+Edit-dir. Δφ lock
+Edit .70 / GT .63
+Loc. Glob. Geo. GT
+I2I family & GT
+0
+.5
+1.0Edit-dir. Δφ cos. .61 .65
+.85
+.63
+Step k=1 Δφ cos.
+T2I .30
+(a) Task-score gain (b) Latent-dist. reduction (c) Timing & edit-dir. lock (d) Zero-base k=1 Δφ
+Denoising progress %
+Equal-norm random 1 teacher step 3 teacher steps Early Mid Late Model Δφ GT mask Δφ
+Figure 3 Trajectory interventions and edit direction.Teacher steps exceed random controls on (a) task gain
+and (b) latent distance, while (c) early steps match the oracle and lock edit direction (cosine0.70to final
+shift,0.63in masks, and80.2%of final ground-truth alignment at step1) across (d) edit families.
+selectively, shaped by initialization headroom and schedule curvature. In Table 1, DiffusionOPD improves
+12of13routes over initialization on SD3.5-M TIM at both budgets and lifts held-out I2I by3.4%and
+held-out MI2I by5.8%on Z-Image TI at equal data. Meanwhile, on SD3.5-M TIM, DanceOPD improves
+trained MI2I composition by7 .2%and held-out MI2I by28 .6%, while Flow-OPD improves held-out
+MI2I by29 .1%under equal time. In contrast, Z-Image starts nearly7× higher on held-out I2I, leaving
+less headroom where DanceOPD leads TIM wins and Flow-OPD’s manifold regularization preserves
+multi-image routes at equal data, whereas SD3.5-M’s steeper schedule favors dense supervision.
+3.2 Held-Out Behavior Beyond Teacher Resemblance
+Students often exceed routed teachers on combined held-out constraints.Evaluating each image’s weakest
+rubric criterion highlights consistency across multiple constraints on held-out tasks. In Appendix D,
+students exceed their routed teachers in72.2%of held-out comparisons under the per-image minimum
+score, reversing the held-out ordering between DanceOPD and DiffusionOPD.
+Teacher representation alignment concentrates in middle and late blocks.Representation changes remain
+localized rather than copying teacher features across all layers. For TI, initialization is itself reused as the
+editing teacher to anchor editing preservation while distilling T2I; therefore, CKA relative to initialization
+directly tracks representation preservation. In contrast, for TIM,30.6%of CKA changes are positive and
+concentrate in deeper decoding blocks (most prominently at early high-noise step1in Figure 10), whereas
+raw feature discrepancy peaks broadly at early steps and deep blocks (Lin et al., 2026b).
+Patch correspondence does not reproduce held-out task rankings.Static patch similarity fails to track task
+rankings across distilled students. Across held-out evaluations, static DINOv2 correspondence varies
+narrowly across methods and disagrees with held-out rubric scores because unedited backgrounds dominate
+patch matching, motivating our trajectory analysis next.
+4 What Determines Transfer?
+The second question is what determines transfer at states visited by the student. We first test correction
+direction, dose, and edit direction on frozen trajectories in Section 4.1. Section 4.2 then analyzes temporal
+supervision and solver step sizes, and Section 4.3 examines paired teacher sources.
+4.1 Correction And Continuation On Frozen Trajectories
+Following Section 2.3, we inject the routed teacher prediction at20%,50%, or80%denoising progress and
+continue all later steps with the student. At each stage, we compare random controls of equal norm,1
+teacher step, and windows of3teacher steps in Appendix E.2.
+Correction direction matters.Directed single teacher steps yield larger mean task gains than random
+controls of equal norm across all three task families. In Figure 3(a), single teacher steps double the T2I
+gain of random controls (2.04×) and increase mean gains by41.0%on I2I and57 .3%on MI2I. Moreover,
+teacher corrections consistently move final latents closer to the teacher trajectory in Figure 3(b), whereas
+random controls yield nearly zero reduction.
+6
+[PDF page 7]
+TG TT TP TD TR IL IG IT IH MI MC MS MH
+Low noise
+Low damped
+Uniform Δσ
+Middle
+High noise
+Uniform
+3 1 5 1 1 1 1 1 1 5 1 1 1
+6 5 6 5 4 6 5 6 5 6 5 5 5
+5 3 3 3 5 5 4 5 4 4 4 3 4
+2 6 1 6 3 3 6 4 3 2 6 6 3
+1 2 2 2 6 2 3 2 2 1 2 2 2
+4 4 4 4 2 4 2 3 6 3 3 4 6
+(a) Fixed-schedule rank
+Low
+damped
+Uniform
+Δσ
+Middle High
+noise
+Uniform0
+2
+4
+6
+8Low-noise gain · %
++5.9
++5.0 +5.1
++3.2
++4.3
++6.3
++5.5
++6.1
++2.5
++5.4
+(b) Low-noise lead over controls
+T2I Mean Editing Mean
+Figure 4 Temporal supervision across benchmark routes.(a) Low-noise supervision leads fixed schedules
+on10of13routes (T2I: TG/TT/TP/TD/TR; I2I: IL/IG/IT/IH; MI2I: MI/MC/MS/MH for Gen-
+eral/Text/Portrait/Design/Realism, Local/Global/Text/Held-out, and Identity/Comp./Spatial/Held-out)
+whereas solver-damped controls win none, and (b) low-noise supervision consistently outperforms alterna-
+tive schedules and solver controls on both T2I Mean and eight-route Editing Mean.
+Early steps at high noise establish target edit direction in image editing.Early interventions produce the largest
+gains, with2 .28× higher I2I gains at20%than at80%progress under three-step windows in Figure 3(a)
+(and up to3.45× on the expanded32-condition I2I audit in Appendix E.2). Specifically, widening an early
+intervention from1to3steps increases early I2I gain by91 .3%in Figure 3(a) (44.8%across all stages,
+and36 .4%on the expanded I2I audit) while leaving overall T2I mean within1.8%, as local and text edits
+peak under1early step whereas global and geometric edits benefit from wider windows. In Figures 3(c)
+and 3(d), DINOv2 direction similarity on edited I2I patches reaches69.6%after1step, exceeding T2I
+by2 .30×. Inside external ground-truth masks, trajectory alignment with the final masked prediction
+reaches63 .4%after1step in Figure 3(c), while alignment with the external ground-truth shift∆ ¯ϕgt
+(Appendix B.3) reaches80.2%of its final value at step1and91.5%by step3.
+Fixed early intervention matches disagreement selection.Choosing the state with maximum velocity
+disagreement selects the early position in91.7%of cases and matches the best timing in68.8%, identical
+to fixed early placement in Figure 3(c). Additionally, fixed early placement matches disagreement selection
+across task families and slightly exceeds it in overall mean gain (0.490versus0 .486), confirming that fixed
+early queries capture the benefit of adaptive timing selection without extra teacher evaluations.
+4.2 Temporal Supervision And Solver Step Amplification
+Whereas an intervention changes one fixed trajectory, training updates the student velocity field across
+AdamW steps. Under fixed SD3.5-M initialization, teachers, and data, we compare low, middle, high, and
+uniform noise schedules alongside step-damped and uniform-step solver controls.
+Supervision at low noise leads symmetric training across routes.Standard supervision at low noise ranks first
+on10of13routes in Figure 4(a) and Table 5, exceeding alternative schedules and solver controls by up
+to5 .9%on T2I Mean (5.8%at two-decimal table precision) and6.3%on eight-route Editing Mean in
+Figure 4(b). In contrast, removing late step expansion eliminates all10wins, reducing route averages by
+5.6%to5.9%under damped weighting and4.8%to5.2%under uniform solver steps.
+Wider late solver steps amplify updates at low noise under shifted schedules.Initial velocity MSE is3 .62×
+higher at high noise and early relative velocity disagreement is3.07× higher median in Figures 5(a)
+and 5(d). Nevertheless, the5.75× wider late solver step in Figure 5(b) yields1.48× larger DPM-2 state
+updates in Figure 5(c). Across midpoint, Euler, and Heun-2 solvers in Figure 5(f) (alongside the1.48×
+rollout ratio in Figure 5(c)), shifted queries at low noise yield1.43× to1 .75× larger state updates than at
+high noise. Conversely, removing the schedule shift (s = 1.0) reduces the Euler update ratio by53.5%
+to0 .73×, flipping update magnitude toward high noise (consistent with the1.9%unshifted T2I timing
+reversal in Table 8). In Figure 5(e), damped weighting rotates AdamW updates away from late steps and
+reduces trajectory error reduction by33.6%, while squared step weighting on fixed states yields3.89× the
+error reduction of inverse weighting. Together, early edit formation in I2I and late step amplification in
+shifted T2I generation motivate keeping T2I queries at low noise while moving I2I queries to step1.
+4.3 Teacher Transferability
+We next hold DanceOPD training fixed while swapping supervised fine-tuning and reinforcement learning
+teachers on Z-Image T2I design, Z-Image I2I text editing, SD3.5-M I2I local editing, and SD3.5-M MI2I
+composition in Figure 6(a) and Table 6.
+7
+[PDF page 8]
+0 2 4 6 8 9
+Step index k
+0.00
+0.07
+0.14
+0.21
+Velocity MSE
+High / low
+3.62×
+(a) Step-0 velocity MSE
+0 2 4 6 8 9
+Step index k
+0.0
+0.1
+0.2
+0.3|Δσk|
+k=8 / k=1
+5.75×
+(b) Solver step |Δσk|
+0 2 4 6 8 9
+Step index k
+0.000
+0.012
+0.024
+0.036State RMS Δz
+Low / high
+1.48×
+(c) One-step state RMS Δz
+1 3 5 7 9
+High / low rel. Δv
+SD T2I
+SD I2I
+SD MI2I
+Z T2I
+Z I2I
+Z MI2I
+44/44 > 1
+med. 3.07×
+(d) 44-teacher velocity ratio
+SFT
+RL
+0 10 20 30
+AdamW traj. Δz reduction %
+B(2,5) high
+B(5,2) damped
+B(5,2) std.
+{1,4,8} 1/Δσ²
+{1,4,8} unif.
+{1,4,8} |Δσ|²
+8.6%
+10.1%
+15.2%
+6.5%
+18.3%
+25.3%
+(e) Fixed-state & AdamW audit
+0.0 0.5 1.0 1.5 2.0
+Low / high state Δz ratio
+Unif. Δσ, s=1.0
+Euler, s=1.5
+Euler, s=2.0
+Euler, s=3.0
+Heun-2, s=3.0
+Midpt-2, s=3.0
+(f) Solvers & schedules
+0.73×
+0.94×
+1.17×
+1.57×
+1.43×
+1.75×
+Figure 5 Solver step amplification and schedule generality.Despite higher early error in (a) rollouts and
+(d) teachers, (b) wider late steps yield (c) larger updates and (e) stronger AdamW error reduction under
+low-noise Beta(5, 2)versus high-noise Beta(2, 5)sampling, holding across (f) shifted solvers and schedules.
+−15 0 +15 +30
+RL over SFT (%)
+Z-Img
+T2I Design
+Z-Img
+I2I Text
+SD3.5-M
+I2I Local
+SD3.5-M
+MI2I Comp.
++6.1%
+−2.9%
++28.2%
+−9.1%
++6.0%
+−2.7%
++12.4%
++13.6%
+Teacher Student (drop) Student (gain)
+SFT > S₀: RL hurts student
+SFT < S₀
+(headroom)
+−3 −2 −1 0 +1
+Δ score (RL − SFT teacher)
+Global
+Local
+Text
+Comp.
+Identity
+Spatial
+Global
+Local
+Text
+Comp.
+Identity
+Spatial
+SD3.5-M
+Z-Image
+Own route ↑ (10/12) Held-out I2I ↓ (12/12) 95% simul. CI
+mean −1.63
+Share (%)
+99%
+100%
+99%
+96%
+99%
+93%
+84%
+71%
+57%
+65%
+63%
+63%
+RL < SFT
+0% 100%
+(a) Teacher vs. student RL-over-SFT shift (b) Narrow single-route RL retention (12 pairs)
+Figure 6 Teacher-source transfer and cross-route retention.(a) Teacher and student rankings diverge across
+four SFT-versus-RL pairs; (b) narrow single-route RL teachers improve10of12target routes yet degrade
+held-out editing in all12pairs (right bars show held-out shares with RL below SFT).
+A stronger teacher can produce a weaker student.Once a supervised teacher exceeds student initialization,
+narrow single-route reinforcement learning without cross-route regularization degrades preservation across
+routes and weakens the student. In T2I design, the reinforcement teacher scores6.1%higher on its
+own route yet yields a student2.9%below the student of the supervised teacher. Similarly, in Z-Image
+text editing, reinforcement learning increases teacher target score by28.2%while reducing held-out
+editing by8 .9%, leaving its student9.1%lower on text editing and4.4%lower on held-out editing. On
+SD3.5-M local editing, where supervised fine-tuning exceeds initialization by3.8%, reinforcement learning
+increases teacher local editing by6.0%while reducing text editing by65.9%and held-out I2I by84 .9%.
+Consequently, its student scores2.7%lower on local editing and42.5%lower on held-out I2I.
+The preferred teacher reverses when supervised fine-tuning lacks headroom.In SD3.5-M MI2I composition,
+the supervised teacher falls5.7%below initialization in Table 6. Reinforcement learning restores a6.0%
+composition lead and a27.1%held-out MI2I lead over initialization (+12.4%over the supervised teacher
+in Figure 6(a)). Therefore, its student outperforms the student of the supervised teacher by13.6%on
+composition and47.5%on held-out MI2I.
+Target improvement and preservation across routes guide teacher selection.Across all12paired editing
+specialists in Figure 6(b), narrow single-route reinforcement learning improves83.3%of target routes yet
+reduces held-out I2I in100%of pairs, while velocity disagreement fails to separate good and bad teachers.
+These results support two validation checks before multi-teacher distillation.
+8
+[PDF page 9]
+Change vs. student init. (%) ≤ -20 0 ≥ +20 Bold = column best
+Model
+UnifiedReward 2B
+Rewards Task scores
+T2I I2I T2I I2I Held
+3.23 15.49 0.73 6.55 0.60
+3.34 13.51 0.66 6.19 0.63
+3.19 19.81 0.75 7.01 0.87
+3.31 18.65 0.75 6.93 0.95
+3.32 18.66 0.77 6.98 1.16
+3.33 18.52 0.63 7.05 0.72
+3.32 18.96 0.65 7.03 0.82
+3.34 19.22 0.64 7.16 0.88
+CLIPScore + EditScore-4B
+Rewards Task scores
+T2I I2I T2I I2I Held
+0.83 4.83 0.73 6.55 0.60
+0.83 2.78 0.49 4.92 0.59
+0.81 5.73 0.71 6.91 0.87
+0.82 4.86 0.71 6.18 0.75
+0.83 6.06 0.73 7.03 1.03
+0.83 5.58 0.60 6.82 0.95
+0.83 5.48 0.58 7.11 0.74
+0.83 5.54 0.61 6.91 0.87
+Student init.
+T2I teacher
+I2I teacher
+Model merge
+Direct joint RL
+DanceOPD
+Diffusion ET
+Diffusion ED
+Table 2 Cross-interface distillation and joint reinforcement learning.Direct joint reinforcement learning leads held-out
+preservation with online rewards, whereas equal-data DiffusionOPD leads recovery from frozen teachers.
+1. Rule 1 on target improvement.A candidate teacher should exceed student initialization on its target
+validation split, motivating reinforcement or joint training when supervised fine-tuning falls short.
+2. Rule 2 on preservation across routes.Among candidates meeting Rule 1, checkpoints preserving other
+routes transfer more reliably than narrow specialists across Tables 6 and 8.
+5 When Is Distillation Worthwhile And How Can It Be Improved?
+Sections 5.1 and 5.2 examine when distillation is worthwhile relative to parameter merging and joint
+reinforcement learning, and Section 5.3 introduces PrefixOPD.
+5.1 Within-Interface Reward Transfer
+Starting from shared general T2I initialization, we compare PickScore, CLIPScore, and HPSv2.1 spe-
+cialists (Kirstain et al., 2023; Hessel et al., 2021; Wu et al., 2023) across single-teacher distillation, joint
+distillation, and direct joint reinforcement learning. Specifically, single-teacher DanceOPD and Diffu-
+sionOPD transfer positive gains on each optimized target reward. However, standalone HPSv2.1 tuning
+reduces general T2I quality by30.6%(31.3%at two-decimal precision). In contrast, joint DiffusionOPD
+across all3teachers limits this drop to9 .6%and exceeds direct joint reinforcement learning by8.2%on
+general T2I quality (8.7%at two-decimal precision).
+5.2 Multi-Teacher Distillation Across Interfaces
+We next combine T2I generation and I2I editing under UnifiedReward (Wang et al., 2025b; UnifiedReward
+Team, 2025) and CLIPScore with EditScore-4B (Luo et al., 2026). In Table 2, each suite compares
+initialization, route teachers, midpoint merging (Wortsman et al., 2022; Ilharco et al., 2023), direct joint
+reinforcement learning, DanceOPD, and DiffusionOPD under equal-time and equal-data budgets.
+Online joint reinforcement learning and distillation from frozen teachers complement each other.With online
+rewards, direct joint reinforcement learning preserves the broadest task profile. Under UnifiedReward, it
+improves general T2I, general I2I, and held-out I2I by5.5%,6 .6%, and93 .3%. Similarly, under CLIPScore
+with EditScore-4B, it keeps general T2I unchanged while improving general I2I, EditScore, and held-out I2I
+by7 .3%,25 .5%, and71 .7%. Conversely, without online rewards, equal-data DiffusionOPD leads combined
+T2I reward, I2I reward, and general I2I under UnifiedReward, exceeding direct joint reinforcement learning
+by2 .6%on general I2I, and achieves the strongest frozen-teacher target reward combination across both
+suites. Meanwhile, midpoint merging works under UnifiedReward where teachers share one reward family,
+yet degrades general T2I and I2I under heterogeneous teachers. Notably, because standalone single-reward
+T2I teachers in Table 2 score below initialization on general T2I (0.66and0 .49versus0 .73), their T2I
+transfer reflects Rule 1, while equal-data DiffusionOPD still leads frozen-teacher editing recovery (7.16)
+and combined target reward transfer. Unlike aligned merging (Matena & Raffel, 2022; Wu et al., 2026a),
+distillation combines heterogeneous frozen checkpoints directly in Figure 13.
+9
+[PDF page 10]
+0.75 1 1.5 2
+Target coefficient λ
+−0.08
+0.00
+0.10
+0.20
+Δ Editing mean
++0.22
++0.09
+Flow
+Dance
+Diffusion
+Flow
+0 0.25
+I2I extrapolation α
+1.45
+1.65
+1.85
+2.05Editing score
+Dance 1.81
+Mean k=1
+Struct k=1
+Mean k=3
+Struct k=3
++0.26 Struct
+k=1 vs. k=3
+4 8.6 13 16.5
+Active GPU-hours
+1.70
+1.85
+2.00
+2.10Editing mean
+PrefixOPD
+4.3h
+Dance λ=2
+Diff. λ=1
+Dance λ=1
+PrefixOPD
+Dance λ=2
+Diff. λ=1
+Dre eq.
+STEP eq.
+Dance λ=1
+8 11 14 16
+Active GPU-hours
+3.40
+3.58
+3.768-route mean
+Dance · 15.5h
+Diff. eq. · 8.6h
+k=3
+α=0
++9.3% Edit
+−44.5% GPUh
+PrefixOPD
+3-seed
+Dance
+Diff. eq.
+PrefixOPD 3.76
+(a) Target strength λ (b) Timing & target α (c) Editing cost frontier (d) 8-route Editing mean
+Figure 7 Target extrapolation and PrefixOPD results.(a) Extrapolation improves deterministic hosts while
+Flow-OPD stays flat, and (b) early queries drive most gains on (c) the cost frontier and (d) overall editing.
+5.3 Asymmetric Prefix On-Policy Distillation With PrefixOPD
+Existing pipelines apply symmetric queries at low noise in DanceOPD (Zhou et al., 2026b), dense
+transition queries in DiffusionOPD (Li et al., 2026d), phase-selective skipping within a shared regime in
+PhaseOPD (Yan et al., 2026), or full-rollout extrapolation and block alignment in GOPD, DreOPD, and
+STEP-OPD (Yang et al., 2026; Lin et al., 2026a; Wei et al., 2026a). Section 4 shows that symmetric
+supervision mismatches generation-editing timing, runs redundant suffix steps, and under-utilizes early
+teacher updates. PrefixOPD therefore pairs three components via Equations 6 and 7:
+1. Task-asymmetric query placement.PrefixOPD keeps T2I queries at low-noise steps where solver
+intervals expand by5.75×, and places I2I queries at step1where edit direction forms.
+2. Prefix rollout truncation.Because our causal ODE solver, suffix-independent query sets Ir, and
+detached targets do not depend on stepsk > kmax, terminating each rollout afterkmax exactly
+preserves the corresponding full-rollout stop-gradient update in Equation 7 (holdingpθ and visited
+states fixed), cutting I2I student forwards by81.8%(from10 + 1to1 + 1rollout/gradient forwards,
+skipping8suffix steps and the detachedk= 1forward, i.e.,9of11).
+3. Initialization-referenced target extrapolation.Using student initialization directly as the frozen editing
+reference in Equation 6, PrefixOPD keeps T2I targets unchanged and applies25%extrapolation to
+amplify specialist updates on early I2I queries.
+We evaluate PrefixOPD on SD3.5-M with the T2I specialist and UnifiedReward-Edit (which satisfies Rules
+1 and 2, exceeding initialization by7.0%on general I2I and45 .0%on held-out I2I) across all13routes
+and the three-route editing diagnostic suite (Appendices C.1, F, and G).
+Target extrapolation benefits deterministic hosts but not clipped stochastic distillation.In Figure 7(a) and
+Table 9,λ = 2lifts Editing Mean by12 .4%on DanceOPD and4 .8%on DiffusionOPD while λ <1lowers
+Editing Min. Flow-OPD stays within1.1%across λ as shifted targets conflict with ratio clipping and
+initialization anchoring, and 8-bit quantized references match float16 within0.7%.
+Early editing queries drive most gains and generalize across settings.In Figures 7(b) and 7(c) and Table 8,
+truncating DanceOPD after its last query reduces active time by14.8%within0 .3%score difference.
+Relative to this truncated control, PrefixOPD reduces active time by a further34.8%while improving
+Editing Mean by15.1%and T2I Mean by3 .8%, with three-seed means confirming+15.5%Editing Mean
+and+2 .6%T2I Mean gains over DanceOPD. Moreover, querying I2I at step1without extrapolation alone
+reduces active time by49.3%over DanceOPD and improves Editing Mean by13.0%, Editing Structure by
+16.2%, and Editing Min by20.7%. This single timing shift accounts for83.9%of PrefixOPD’s editing gain,
+whereas later or denser early queries reduce Editing Structure by up to15.0%. Conversely, moving T2I
+queries to step1under the shifted schedule reduces T2I Mean by5.6%, while uniform T2I steps reverse
+preference toward step1by1 .9%with editing gains intact. Swapping teachers in Tables 6 and 8 further
+confirms Rules 1 and 2, as local supervised fine-tuning exceeds local reinforcement learning by5.6%,
+UnifiedReward-Edit exceeds local supervised fine-tuning by7.5%, and EditScore-4B improves Editing
+Mean by14 .0%under PrefixOPD. Additionally, PrefixOPD retains14.8%and15 .5%Editing Mean leads
+across unguided and guided inference and reduces active time by40.8%with a10 .1%Editing Mean gain
+10
+[PDF page 11]
+Comparison vs. each setting’s full-rollout DanceOPD baseline
+ Better
+ Worse
+Configuration GPU-h ↓Edit (3-rt) Structure Edit Min T2I Mean
+SD3.5-M TI (2-teacher consolidation: T2I + I2I)
+15.5 1.811 1.423 0.870 0.694
+13.2 1.816 1.428 0.870 0.693
+8.6 1.781 1.408 0.850 0.663
+8.6 1.862 1.458 0.910 0.688
+8.6 1.884 1.465 0.920 0.676
+8.6 1.895 1.472 0.930 0.678
+8.6 2.091 1.759 1.120 0.719
+DanceOPD (full rollout)
+DanceOPD, prefix truncated
+DiffusionOPD, equal compute
+STEP-OPD, equal compute
+DreOPD, equal compute
+DanceOPD (λ = 2), equal compute
+PrefixOPD (ours)
+SD3.5-M TIM (3-teacher consolidation: T2I + I2I + MI2I)
+23.3 3.191 2.864 1.790 0.722
+13.8 3.512 3.248 2.090 0.741
+DanceOPD (full rollout)
+PrefixOPD (ours)
+Z-Image TI (cross-backbone consolidation: T2I + I2I)
+17.8 3.623 3.184 2.110 0.978
+9.9 3.714 3.246 2.160 0.916
+9.9 4.052 3.772 2.570 0.989
+DanceOPD (full rollout)
+DiffusionOPD, equal compute
+PrefixOPD (ours)
+Table 3 Three-route editing diagnostic suite and generation benchmarks.PrefixOPD leads Edit (3-rt), structure, worst-
+case, and T2I scores at lower cost across mixtures and backbones, surpassing equal-data full-rollout extrapolation
+in Table 9 (2.035DanceOPDλ= 2,16.4GPU-h;2.025DiffusionOPDλ= 2) at2.091(8.6GPU-h).
+on SD3.5-M TIM. On Z-Image TI, PrefixOPD similarly reduces active time by44.4%while outperforming
+DanceOPD by11.8%and DiffusionOPD at equal compute by9.1%.
+PrefixOPD establishes a superior quality-efficiency frontier across benchmarks and evaluators.In Table 3,
+PrefixOPD reduces active training time by44.5%over DanceOPD while improving Editing Mean by
+15.5%, Editing Structure by23.6%, and Editing Min by28.7%. At half budget in Figure 7(c), PrefixOPD
+already exceeds full-rollout DanceOPD by9.4%in roughly a quarter of the time. At equal compute,
+PrefixOPD outperforms extrapolated DanceOPD, DreOPD, STEP-OPD, and DiffusionOPD by up to
+17.4%on Editing Mean and8.4%on T2I Mean; even against equal-data full-rolloutλ = 2extrapolation in
+Table 9 (2.035DanceOPD at16 .4GPU-hours;2 .025DiffusionOPD), PrefixOPD (2.091,8 .6GPU-hours)
+leads Editing Mean (+2.8%to+3 .3%) and Editing Min (+8.7%to+14 .3%) at nearly half the cost.
+Across all13routes in Figure 7(d) and Appendix F.2, PrefixOPD improves T2I Mean by3.7%(3 .6%
+at three-decimal table precision;+2.6%across three seeds in Table 8), trained I2I Mean by16.2%, and
+overall eight-route Editing Mean by9.3%. These gains yield a66.5%win rate in Figure 14, plus55.6%
+higher T2I text over initialization and a2.2%TIM composition lead. Appendix G confirms85.9%pairwise
+winner agreement with InternVL2.5-8B across all32endpoints (84.1%on the six-endpoint audit).
+6 Conclusion
+Diffusion on-policy distillation transfers specialist strengths selectively rather than copying teachers
+uniformly. Across budgets and trajectories, query count drives83.0%of equal-data gains, early high-noise
+steps capture80 .2%of the final edit direction, and5.75× wider late solver steps favor low-noise generation
+queries. Moreover, narrow single-route reinforcement learning teachers without cross-route regularization
+degrade student held-out editing despite higher target scores, whereas joint reinforcement learning
+and frozen-teacher distillation serve complementary reward settings. Grounded in these mechanisms,
+PrefixOPD reduces active training time by44.5%while improving text-to-image generation by3 .7%,
+overall eight-route editing by9.3%, and the three-route editing diagnostic suite by15.5%, exceeding
+equal-compute baselines by up to17.4%. We hope our mechanistic findings and PrefixOPD inspire efficient
+multi-teacher post-training across visual and multimodal generative models.
+11
+[PDF page 12]
+Appendix Contents
+A Related Work 12
+B Training And Evaluation Protocols 13
+B.1 Supervised Fine-Tuning . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13
+B.2 Reinforcement Learning . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13
+B.3 Common On-Policy Distillation Design And Diagnostics . . . . . . . . . . . . . . . . . . . 13
+B.4 Teacher Performance And Reward Protocols . . . . . . . . . . . . . . . . . . . . . . . . . . 14
+C Evaluation 14
+C.1 Benchmark And Shared Evaluation Protocol . . . . . . . . . . . . . . . . . . . . . . . . . 14
+D Detailed Results 14
+E More Results 14
+E.1 Budget Transitions And Representation Examples . . . . . . . . . . . . . . . . . . . . . . 14
+E.2 Trajectory Interventions And Temporal Training . . . . . . . . . . . . . . . . . . . . . . . 14
+E.3 Teacher-Source And Reward Outputs . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 17
+F PrefixOPD Protocol And Complete Ablations 19
+F.1 Training Configuration And Inference Schedule Transfer . . . . . . . . . . . . . . . . . . . 19
+F.2 Component Ablations And Route-Level Gains . . . . . . . . . . . . . . . . . . . . . . . . . 19
+G Cross-Method Target Strength And Evaluator Audit 19
+A Related Work
+On-policy distillation in diffusion models.On-policy distillation supervises a student at states visited along
+its own denoising trajectories, whereas earlier diffusion distillation targeted faster sampling via trajectory
+imitation or distribution matching (Luo et al., 2023; Garrepalli et al., 2024). In multi-teacher distillation,
+Flow-OPD combines routed supervision with manifold regularization, DiffusionOPD matches transition
+means, and DanceOPD matches sparse velocities, alongside multi-task LoRA and 3D distillation (Wu
+et al., 2026b; Ning et al., 2026). Other studies match continuous trajectories in FlowCTS (Ye et al.,
+2026a), extrapolate targets in GOPD and DreOPD, or align blockwise feature changes in STEP-OPD.
+Related methods select query phases and skip rollout steps in PhaseOPD (Yan et al., 2026), or distill
+trajectories and residual proxies for few-step generation inπ-Flow, SMD, and StepX-OPD (Chen et al.,
+2026c; Zhang et al., 2026b; Wang et al., 2026a). Complementary rollout methods match score or moment
+distributions (Yin et al., 2024b,a; Zhou et al., 2024, 2025) or enforce self-consistency across video and
+flow models (Huang et al., 2025; Gu et al., 2026; Qin et al., 2026). Self-distillation variants use privileged
+conditioning or reward updates (Jiang et al., 2026a; Wang et al., 2026b; Zhang et al., 2026c; Jiang et al.,
+2026b), while hybrid methods couple distribution matching with reward gradients (Chen et al., 2026a;
+Dong et al., 2026; Jacq et al., 2026). Further analyses study guidance branch errors (Li et al., 2026a;
+Zhang et al., 2026d) or bridge heterogeneous latent spaces (Fu et al., 2026b,a). Meanwhile, diffusion
+reinforcement learning spans policy optimization (Fan et al., 2023; Liu et al., 2025a; Xue et al., 2025; Ye
+et al., 2025a), differentiable or temporal credit assignment (Clark et al., 2024; He et al., 2026; Li et al.,
+2026b), and reward regularization (Hong et al., 2026; Zhu et al., 2026; Golan et al., 2026). Building on
+student-state velocity matching and target extrapolation under fixed inference schedules, we establish how
+query count, asymmetric timing, and teacher preservation govern multi-teacher transfer in PrefixOPD.
+Knowledge transfer across teachers and students.How teacher behaviors transfer has been studied from
+classic model compression to modern generative distillation. Self-distillation demonstrates that equal-
+capacity students can surpass their teachers (Furlanello et al., 2018), while theoretical and empirical
+analyses show that distillation absorbs complementary multi-view ensemble features (Allen-Zhu & Li,
+2023), that student generalization often diverges from teacher fidelity (Stanton et al., 2021), and that
+training consistency and schedule budget strongly govern transfer (Beyer et al., 2022). Because stronger
+teachers can widen optimization or capacity gaps (Cho & Hariharan, 2019; Busbridge et al., 2025; Li
+et al., 2025), prior work introduces teacher assistants (Mirzadeh et al., 2020) and temporally adaptive
+12
+[PDF page 13]
+target interpolation (Shing et al., 2025). In autoregressive language models, reverse-KL and adaptive
+on-policy objectives reduce exposure bias (Gu et al., 2024; Ko et al., 2024), while recent analyses examine
+teacher hacking (Tiapkin et al., 2025), state coverage and data-versus-algorithm dynamics (Li et al.,
+2026e), and multi-teacher capability consolidation (Xie et al., 2026). In multi-teacher diffusion distillation,
+FocusOPD (Lin et al., 2026b) finds that raw feature discrepancy peaks at early high-noise steps and deep
+blocks. Under output-level trajectory distillation, we separate raw feature discrepancy from localized
+CKA shifts over initialization, solver-amplified low-noise updates, and cross-route teacher preservation.
+B Training And Evaluation Protocols
+B.1 Supervised Fine-Tuning
+Backbones and optimization.We train supervised fine-tuning specialists from SD3.5-M (Stability AI,
+2024; Esser et al., 2024) and Z-Image (Z-Image Team et al., 2025) at512× 512resolution on8NVIDIA
+H100-80GB GPUs using batch size32, rank-32LoRA, frozen encoders, and AdamW with learning rate
+10−4, weight decay10−4, gradient clip1.0, and100warm-up steps. Z-Image uses uniform flow timesteps,
+sequence length512, and attention LoRA, evaluated at50steps with classifier-free guidance (CFG)4.0.
+SD3.5-M uses logit-normal timesteps, CLIP-L, CLIP-G, and T5 encoders at length256, joint and context
+attention LoRA, and learned edit embeddings, evaluated at40steps with guidance4.5.
+T2I, I2I, and MI2I specialists.The5T2I routes draw100 ,000deduplicated examples each from Fine-
+T2I (Ma et al., 2026) and TextGround4M (Mao et al., 2026), trained for1epoch of3,125updates. The
+I2I pool curates1.95Mtriplets from GPT-Image-Edit, Pico-Banana, and Nano-consistent-150k (Wang
+et al., 2025c; Qian et al., 2026; Yejy53, 2025) together with ShareGPT-4o-Image, ScaleEdit-12M, and
+UnicEdit-10M (Chen et al., 2025, 2026b; Ye et al., 2026b), training a general parent before warm-starting
+local, global, and text specialists with loss only on the target latent. The MI2I pool draws510Kexamples
+from MACRO, Echo-4o, and MICo-150K (Chen et al., 2026d; Ye et al., 2025b; Wei et al., 2026b) plus
+OmniRef (Huang et al., 2026), training spatial, identity, and composition specialists with up to10clean
+role-labeled references under a5122 pixel budget.
+B.2 Reinforcement Learning
+Each single-route reinforcement specialist starts from its supervised counterpart and optimizes one per-
+route reward from frozen InternVL3.5-38B (Wang et al., 2025a) (without cross-route regularization) using
+on-policy diffusion policy updates (Zhou et al., 2026a); the same vision-language model (Chow et al.,
+2025) partitions unlabeled editing pairs during curation. Updates draw100conditions andNcand = 6
+candidates over10steps at CFG1 .0via AdamW (learning rate3 × 10−4), maximizing bRexp = P5c=1 c πc
+withπ c = exp(lc)P5
+h=1 exp(lh) for score-token logitslc, selecting peak validation reward on a disjoint split.
+B.3 Common On-Policy Distillation Design And Diagnostics
+Mixtures and shared controls.TI combines general T2I and general I2I over3,000conditions per route for
+188updates starting from S0 initialized at the global I2I reinforcement endpoint, while TIM adds MI2I
+composition for282updates from an equal-weight merge of the global I2I and composition endpoints.
+Initializing S0 from post-trained specialist checkpoints models practical post-training consolidation where
+high-reward endpoints exhibit cross-route forgetting on unoptimized text and held-out routes, evaluating
+multi-teacher recovery without retraining from base backbones. DanceOPD, DiffusionOPD, and Flow-OPD
+share data,S 0, rank-32LoRA withα LoRA = 64, optimizer, and10-step unguided rollouts.
+Behavioral, CKA, and DINOv2 diagnostics.For model f on held-out routee with ne = 100examples and
+Je rubric scores qe,i,j(f ), the per-image minimum score isMe(f ) := 1ne Pnei=1 min1≤j≤Je qe,i,j(f ). LinearCKA evaluates32general and held-out I2I conditions at sampler steps1,5, and9across6uniform
+transformer depths. Using frozen DINOv2 ViT-B/14 with registers at518pixels, we compute patch shifts
+∆ϕk := ϕ( ˆIk) −ϕ (I src)and mask-pooled shifts∆ ¯ϕk := ¯ϕ( ˆIk) − ¯ϕ(I src)relative to∆ ¯ϕgt := ¯ϕ(I gt) − ¯ϕ(I src)
+on top-25%divergent maskM gt for ¯ϕ(·) := 1|M gt| Pt∈M gt ϕt(·)and ground-truth imageI gt.
+13
+[PDF page 14]
+T2I
+Equal time Equal data
+11
+1
+8
+8
+1
+11
+I2I
+Equal time Equal data
+7
+4
+5
+4
+6
+6
+MI2I
+Equal time Equal data
+8
+6
+2
+7
+4
+5
+Sparse v
+|I|=1
+Dense v
+|I|=4
+Sparse μ
+|I|=1
+Dense μ
+|I|=4
+0
+5
+10
+15Mean gain vs. init · %
++7.0
++1.4
++6.5
+-0.1
++7.0
++10.9
++6.8
++11.7
+(b) Density vs. target on SD3.5-M TI
+Equal time Equal data
+(a) Route-winner transitions from equal time to equal data
+DanceOPD Flow-OPD DiffusionOPD
+Figure 8 Budget winner transitions and query-density ablation.(a) Winner shifts from equal time to equal
+data, and (b) isolation of query count per trajectory.
+B.4 Teacher Performance And Reward Protocols
+Table 4 reports all44paired supervised and reinforcement specialists across the13routes. Within
+T2I, PickScore, CLIPScore, and HPSv2.1 teachers are compared with single-teacher distillation, joint
+distillation, and normalized direct reinforcement learning. Cross-interface suites pair UnifiedReward-2.0-2B
+with UnifiedReward-Edit-2B and CLIPScore with EditScore-4B on disjoint test splits.
+C Evaluation
+C.1 Benchmark And Shared Evaluation Protocol
+Each of the5T2I,4I2I, and4MI2I routes evaluates100fixed test conditions disjoint from training
+and validation. T2I routes use Qwen-Image-Bench (Li et al., 2026c) scored by Q-Judger at temperature
+0. Complementing human-preference edit reward data (Wu et al., 2026c; Bai et al., 2024; Yu et al.,
+2025), local and global I2I use GEdit-Bench (Liu et al., 2025b), text I2I uses WeEdit (Zhang et al.,
+2026a), identity and spatial MI2I use MACRO, composition uses MultiBanana (Oshima et al., 2026), and
+held-out I2I and MI2I each use100unseen multi-family conditions scored by GPT-5.5 at temperature
+0on[0 , 10]with condition mean qe,i = 1Je PJej=1 qe,i,j. On the three representative editing routesP={I2I-Text,MI2I-Spatial,MI2I-Held-out}with structural criteriaS e ⊂ {1, . . . , Je}, we report
+Editing Mean = 1|P| Xe∈P 1ne neXi=1 qe,i,Editing Min = 1|P| Xe∈P 1ne neXi=1 min1≤j≤Je qe,i,j,
+Editing Structure = 1|P| Xe∈P 1ne neXi=1 1|Se| Xj∈Se qe,i,j.
+D Detailed Results
+Across the36held-out comparisons under the per-image minimum scoreMe(f ), students exceed their
+routed teachers in72.2%of cells, with positive rates of91.7%for Flow-OPD,66 .7%for DanceOPD, and
+58.3%for DiffusionOPD, reversing the individual-criterion ordering of DanceOPD and DiffusionOPD.
+E More Results
+E.1 Budget Transitions And Representation Examples
+Figure 8 reports all budget winner transitions and the query-density ablation, and Figure 9 shows matched
+outputs across initialization, specialists, and equal-data students. Figure 10 summarizes CKA profiles
+across sampler states and depths, while static DINOv2 reference-patch similarity remains dominated by
+unedited background tokens across distilled students.
+E.2 Trajectory Interventions And Temporal Training
+To complement the48stratified cases in Section 4.1 and Figure 3, we evaluate32additional I2I conditions
+where20%interventions yield2 .18× and3 .45× the gains of50%and80%interventions. Early single
+14
+[PDF page 15]
+Table 4 Specialist performance across benchmark routes.Paired supervised and reinforcement teachers are evaluated
+across generation, editing, and multi-image routes.
+T2I I2I MI2I
+General Text PortraitDesignRealismLocal Global Text Held-outIdentityComp.SpatialHeld-outStage
+SD3.5-M
+0.85 0.39 0.65 0.85 1.00 n/a n/a n/a n/a n/a n/a n/a n/a
+0.83 0.41 0.67 0.84 0.99 n/a n/a n/a n/a n/a n/a n/a n/a
+0.76 0.41 0.64 0.68 0.95 n/a n/a n/a n/a n/a n/a n/a n/a
+0.73 0.43 0.57 0.67 0.85 n/a n/a n/a n/a n/a n/a n/a n/a
+0.80 0.44 0.69 0.81 0.92 n/a n/a n/a n/a n/a n/a n/a n/a
+0.79 0.46 0.64 0.74 0.94 n/a n/a n/a n/a n/a n/a n/a n/a
+0.79 0.32 0.69 0.83 0.97 n/a n/a n/a n/a n/a n/a n/a n/a
+0.83 0.39 0.64 0.77 0.99 n/a n/a n/a n/a n/a n/a n/a n/a
+0.80 0.21 0.68 0.69 1.01 n/a n/a n/a n/a n/a n/a n/a n/a
+0.77 0.29 0.65 0.79 0.92 n/a n/a n/a n/a n/a n/a n/a n/a
+0.77 0.23 0.67 0.58 0.91 5.47 6.08 2.17 2.78 3.84 4.20 1.51 3.41
+0.80 0.22 0.61 0.70 0.87 5.80 6.54 0.74 0.42 4.21 4.52 1.42 3.34
+0.74 0.32 0.57 0.66 0.89 5.21 6.45 2.29 3.33 4.08 4.22 1.17 3.09
+0.73 0.18 0.57 0.69 0.90 5.16 6.55 0.63 0.60 4.07 4.55 1.23 3.20
+0.46 0.09 0.49 0.36 0.53 4.32 5.70 3.58 4.28 2.91 2.75 1.32 2.17
+0.60 0.14 0.48 0.49 0.60 5.11 6.38 1.08 1.09 3.19 3.05 1.02 2.05
+0.76 0.28 0.69 0.64 0.94 4.15 4.93 1.73 3.27 6.10 5.66 4.63 4.28
+0.83 0.28 0.68 0.69 0.87 4.49 6.00 0.95 0.98 6.42 5.92 4.44 4.64
+0.76 0.21 0.60 0.59 0.87 4.17 4.65 1.53 3.01 5.77 5.00 3.93 3.38
+0.87 0.32 0.65 0.67 0.88 4.93 5.68 0.84 1.09 5.78 5.62 3.97 4.31
+0.80 0.27 0.58 0.65 0.92 4.29 4.82 1.63 3.02 5.68 5.28 4.24 3.77
+0.80 0.25 0.57 0.62 0.92 4.85 5.95 0.88 0.89 5.84 5.18 4.72 3.89
+T2I General SFT
+RL
+T2I Text SFT
+RL
+T2I Portrait SFT
+RL
+T2I Design SFT
+RL
+T2I Realism SFT
+RL
+I2I Local SFT
+RL
+I2I Global SFT
+RL
+I2I Text SFT
+RL
+MI2I Identity SFT
+RL
+MI2I Comp. SFT
+RL
+MI2I Spatial SFT
+RL
+Z-Image
+0.99 0.96 0.92 1.01 1.11 n/a n/a n/a n/a n/a n/a n/a n/a
+1.02 0.97 0.91 1.06 1.09 n/a n/a n/a n/a n/a n/a n/a n/a
+0.97 0.65 0.88 0.89 1.02 n/a n/a n/a n/a n/a n/a n/a n/a
+0.95 0.69 0.84 0.91 1.01 n/a n/a n/a n/a n/a n/a n/a n/a
+0.96 0.99 0.94 1.02 1.01 n/a n/a n/a n/a n/a n/a n/a n/a
+1.02 1.01 0.94 1.02 1.05 n/a n/a n/a n/a n/a n/a n/a n/a
+1.00 0.97 0.91 0.98 1.08 n/a n/a n/a n/a n/a n/a n/a n/a
+1.02 1.03 0.93 1.04 1.10 n/a n/a n/a n/a n/a n/a n/a n/a
+0.91 0.75 0.88 0.84 1.10 n/a n/a n/a n/a n/a n/a n/a n/a
+0.91 0.79 0.86 0.75 1.12 n/a n/a n/a n/a n/a n/a n/a n/a
+0.98 0.69 0.85 0.83 0.98 5.83 6.72 3.33 5.05 5.20 5.02 2.43 4.82
+0.99 0.76 0.84 0.86 1.01 6.31 7.16 3.49 4.14 5.11 5.02 2.49 4.95
+0.94 0.80 0.77 0.87 0.99 6.11 7.21 3.90 5.47 5.20 4.89 2.45 4.63
+0.96 0.80 0.81 0.86 0.97 6.75 7.84 4.43 4.14 5.31 4.97 2.46 4.46
+0.95 0.64 0.80 0.70 0.96 6.19 6.49 4.01 4.49 4.95 4.50 1.75 4.05
+0.97 0.66 0.81 0.69 1.00 6.83 7.14 5.14 4.09 4.97 4.58 1.74 4.09
+1.03 0.95 0.88 0.88 1.07 5.85 7.14 3.27 5.08 7.08 6.34 5.70 5.38
+1.02 0.89 0.87 0.91 1.02 6.52 7.73 3.15 4.43 7.17 6.45 5.64 5.45
+0.93 0.91 0.89 0.81 1.07 6.00 7.15 3.28 5.48 6.92 6.17 5.82 5.23
+0.93 0.96 0.87 0.80 1.03 6.67 7.69 3.02 4.50 6.84 6.17 5.74 5.22
+1.02 0.81 0.90 0.85 1.06 6.21 7.16 3.41 5.19 6.89 6.21 5.82 5.20
+0.98 0.81 0.86 0.85 1.07 6.76 7.76 3.45 4.49 6.84 6.12 5.87 5.01
+T2I General SFT
+RL
+T2I Text SFT
+RL
+T2I Portrait SFT
+RL
+T2I Design SFT
+RL
+T2I Realism SFT
+RL
+I2I Local SFT
+RL
+I2I Global SFT
+RL
+I2I Text SFT
+RL
+MI2I Identity SFT
+RL
+MI2I Comp. SFT
+RL
+MI2I Spatial SFT
+RL
+RL change vs. paired SFT (%)
+≤ -20 0 ≥ +20
+Table 5 Temporal supervision across all13routes.Fixed query schedules and solver-step controls.
+Change vs. uniform (%)
+≤ -20 0 ≥ +20
+0.88Best per route
+T2I I2I MI2I
+General Text PortraitDesignRealismLocal Global Text Held-outIdentityComp.SpatialHeld-outRun / schedule
+Fixed noise-window schedules
+0.78 0.32 0.56 0.68 0.92 5.51 6.84 1.00 0.93 4.07 4.70 1.55 4.28
+0.77 0.25 0.56 0.62 0.88 5.29 6.46 0.89 0.76 4.05 4.49 1.38 3.84
+0.77 0.26 0.57 0.63 0.87 5.31 6.50 0.90 0.79 4.08 4.52 1.41 3.87
+0.78 0.21 0.61 0.60 0.89 5.37 6.33 0.91 0.82 4.15 4.40 1.25 4.01
+0.78 0.28 0.57 0.66 0.87 5.39 6.54 0.93 0.90 4.22 4.65 1.47 4.08
+0.77 0.26 0.56 0.63 0.90 5.32 6.55 0.92 0.75 4.09 4.56 1.40 3.81
+Low noise
+Low noise, step-damped
+Low noise, uniform Δσ
+Middle noise
+High noise
+Uniform
+15
+[PDF page 16]
+Table 6 Teacher-source transfer across routes and backbones.Initialization, paired teachers, and DanceOPD students.
+Change vs. init. (%)
+≤ -20 0 ≥ +20
+0.88 Best OPD: own / held-out
+T2I I2I MI2I
+General Text Portrait Design Realism Local Global Text Held-out Identity Comp. Spatial Held-outSetting / backbone Role
+0.99 0.72 0.85 0.86 1.01 n/a n/a n/a n/a n/a n/a n/a n/a
+1.00 0.97 0.91 0.98 1.08 n/a n/a n/a n/a n/a n/a n/a n/a
+1.02 1.03 0.93 1.04 1.10 n/a n/a n/a n/a n/a n/a n/a n/a
+1.03 0.99 0.90 1.04 1.11 n/a n/a n/a n/a n/a n/a n/a n/a
+1.02 0.84 0.92 1.01 1.13 n/a n/a n/a n/a n/a n/a n/a n/a
+T2I Design
+Z-Image
+Init
+SFT teacher
+RL teacher
+SFT → OPD
+RL → OPD
+0.93 0.70 0.82 0.79 1.00 5.94 6.90 3.35 5.05 5.17 4.98 2.34 4.71
+0.95 0.64 0.80 0.70 0.96 6.19 6.49 4.01 4.49 4.95 4.50 1.75 4.05
+0.97 0.66 0.81 0.69 1.00 6.83 7.14 5.14 4.09 4.97 4.58 1.74 4.09
+0.97 0.83 0.84 0.80 1.01 6.98 7.60 5.05 3.38 4.67 4.45 1.72 4.09
+1.00 0.70 0.80 0.74 1.01 6.96 7.60 4.59 3.23 4.75 4.55 1.71 4.01
+I2I Text
+Z-Image
+Init
+SFT teacher
+RL teacher
+SFT → OPD
+RL → OPD
+0.74 0.18 0.62 0.52 0.94 5.27 6.07 2.12 2.67 3.65 3.91 1.54 3.49
+0.77 0.23 0.67 0.58 0.91 5.47 6.08 2.17 2.78 3.84 4.20 1.51 3.41
+0.80 0.22 0.61 0.70 0.87 5.80 6.54 0.74 0.42 4.21 4.52 1.42 3.34
+0.76 0.22 0.65 0.57 0.92 5.56 6.24 2.08 2.54 3.79 4.12 1.52 3.44
+0.78 0.21 0.62 0.64 0.89 5.41 6.32 1.18 1.46 3.92 4.28 1.45 3.36
+I2I Local
+SD3.5-M
+Init
+SFT teacher
+RL teacher
+SFT → OPD
+RL → OPD
+0.82 0.18 0.61 0.60 0.97 3.92 4.36 1.39 2.69 5.75 5.30 4.39 3.39
+0.76 0.21 0.60 0.59 0.87 4.17 4.65 1.53 3.01 5.77 5.00 3.93 3.38
+0.87 0.32 0.65 0.67 0.88 4.93 5.68 0.84 1.09 5.78 5.62 3.97 4.31
+0.78 0.21 0.66 0.59 0.98 3.80 3.85 0.50 0.40 5.53 4.84 4.27 3.05
+0.79 0.33 0.64 0.69 0.97 4.95 5.80 0.81 1.11 5.66 5.50 4.15 4.50
+MI2I Comp.
+SD3.5-M
+Init
+SFT teacher
+RL teacher
+SFT → OPD
+RL → OPD
+Input Initialstudent Specialist DanceOPD Flow-OPD DiffusionOPD
+Dark Star Breakout 
+ﬁlm poster
+Mechanical temple 
+with copper-robed 
+monks
+Reconstruct the complete wildlife camera station
+Evidence 1
+ Evidence 2
+Evidence 3
+Combine the sparrow, metallic text and reference font
+Text
+ Sparrow
+Font
+Figure 9 Qualitative comparison of multi-teacher distillation.Matched SD3.5-M TIM cases across initializa-
+tion, specialists, and equal-data students.
+16
+[PDF page 17]
+1 5 9
+step
+1
+2
+3
+4
+5
+6 depth
+−0.7 −0.1 0
+−0.6 −0.2 −0.1
+−2.5 −0.9 −1.0
+−5.8 −2.8 −0.7
+−7.0 −3.9 −2.6
+−15.6 −2.1 −1.2
+TI
+1 5 9
+step
+−3.0 −0.2 0
+−5.1 −0.7 −0.1
+−0.9 −4.4 −4.3
+−4.1 −2.5 −3.3
++0.9 −1.4 −6.1
+−4.4 −1.0 −1.2
+TIM
+−.10 −.05 0 +.05
+ΔCKA vs. initialization
+1
+2
+3
+4
+5
+6 depth
+step 1
+step 5
+step 9
+5–95%
+IQR
+median
+−.10 −.05 0 +.05
+ΔCKA vs. initialization
+(a) 1000 × median ΔCKA (b) TI by depth (c) TIM by depth 30.6% of cells > 0
+Figure 10 Representation resemblance across states and depth.(a) Median CKA profiles on (b) TI and (c)
+TIM show localized positive alignment in deeper decoding blocks (notably at step1).
+steps exceed late steps by66.7%on local edits and2 .75× on text edits and close over76%of large-gap
+spatial failures, while edited-patch DINOv2 alignment exceeds T2I by2.81× initially and2 .30× at step1.
+Low-, middle-, and high-noise schedules in Table 5 sample progress from Beta distributionsBeta(5, 2),
+Beta(5, 5), and Beta(2, 5). In Figures 5(c) and 5(f), shifted schedules keep low-to-high update ratios at
+1.75× on midpoint,1 .57× on Euler,1 .43× on Heun-2, and1.48× on the rollout solver; damped weighting
+reduces low-noise AdamW cosine by41.9%and error reduction by33 .6%, whereas squared step weighting
+on fixed states raises late-step AdamW cosine by12.8×and error reduction by3.89×.
+E.3 Teacher-Source And Reward Outputs
+Figure 11 shows matched multi-image composition outputs across supervised and reinforcement teachers
+and their DanceOPD students, complementing Table 6 where early relative velocity disagreement exceeds
+late disagreement by up to8.66× across all44specialists. Figures 12 and 13 present matched T2I and I2I
+outputs across initialization, reward specialists, parameter merging, direct joint reinforcement learning,
+DanceOPD, and DiffusionOPD under cross-interface reward suites.
+Input SFT teacher RL teacher SFT sourcestudent RL sourcestudent
+SD3.5 Medium     Place the referenced man and woman in the forest
+Subject 1
+ Subject 2
+Background
+SD3.5 Medium     Place the woman and graffiti cube before the ruins
+Subject 1
+ Subject 2
+Background
+SD3.5 Medium     Place the couch and stool before the grand hall
+Subject 1
+ Subject 2
+Background
+Figure 11 Qualitative effects of teacher source.Matched multi-image composition outputs from supervised
+and reinforcement teachers and their DanceOPD students.
+17
+[PDF page 18]
+T2I teacher Edit teacher Model merge Direct joint RL DanceOPD DiffusionOPD
+UnifiedReward 2B Rusted pickup, crow and desert sunset
+UnifiedReward 2B Blue Period street performers
+UnifiedReward 2B Archaeologist brushing Maya pottery
+CLIPScore + EditScore-4BA bee collecting nectar on a sunflower
+CLIPScore + EditScore-4BFrost Knight with distinct metal and ice materials
+Figure 12 Text-to-image outputs under cross-interface reward suites.Matched prompts across initialization,
+reward teachers, parameter merging, joint reinforcement learning, DanceOPD, and DiffusionOPD.
+Input T2I teacher Edit teacher Model merge Direct joint RL DanceOPD DiffusionOPD
+UnifiedReward 2B
+Change the background to a snowy ﬁeld
+CLIPScore + EditScore-4B
+Change the bird to tan
+Figure 13 Image-editing outputs under cross-interface reward suites.Matched editing cases across reward
+teachers, parameter merging, joint reinforcement learning, DanceOPD, and DiffusionOPD.
+18
+[PDF page 19]
+Displayed scores relative to DanceOPD under each inference schedule Higher Lower
+Inference schedule
+Schedule
+|Δσ| ratio
+DanceOPD (15.5h)
+Edit Mean T2I Mean
+Diff. eq. (8.6h)
+Edit Mean T2I Mean
+PrefixOPD (8.6h)
+Edit Mean T2I Mean
+5.75× 1.462 0.548 1.438 0.524 1.678 0.571
+5.75× 1.694 0.661 1.665 0.633 1.951 0.686
+5.56× 1.778 0.684 1.749 0.654 2.052 0.710
+5.48× 1.811 0.694 1.781 0.663 2.091 0.719
+10 steps, CFG 1.0 (train)
+10 steps, CFG 4.5
+20 steps, CFG 4.5
+40 steps, CFG 4.5 (eval)
+Table 7 Transfer across inference step counts and guidance scales.PrefixOPD preserves its generation and editing lead
+across unguided and multi-step guided sampling.
+F PrefixOPD Protocol And Complete Ablations
+F.1 Training Configuration And Inference Schedule Transfer
+On SD3.5-M from the editing initialization, PrefixOPD combines the T2I specialist and UnifiedReward-Edit
+over3,000T2I and3,000I2I conditions for188updates using rank-32LoRA, with student initialization
+serving as the frozen editing reference in Equation 6. Training runs10-step ODE rollouts at guidance1.0
+and standard evaluation runs40steps at guidance4 .5, preserving late-to-early step ratios above5.48×
+and maintaining Editing Mean leads up to15.5%across step counts in Table 7. Synchronized active
+GPU-hours across8NVIDIA H100-80GB GPUs average8 .63GPU-hours for PrefixOPD on SD3.5-M
+TI, reducing active time by44.5%over DanceOPD and47 .5%over DanceOPD (λ = 2), alongside40 .8%
+reduction on SD3.5-M TIM and44.4%reduction on Z-Image TI.
+F.2 Component Ablations And Route-Level Gains
+Table 8 reports component ablations where three-seed Editing Mean standard deviations stay below0.3%of
+the mean on the fixed100-condition-per-route test splits, and where initialization-referenced extrapolation
+(α = 0.25) further stabilizes shared LoRA updates against cross-route T2I drift relative to unextrapolated
+step-1editing ( α = 0). All equal-compute baselines share the same S0, data stream, rank-32LoRA,
+and8 .63GPU-hour budget (with per-channel 8-bit quantized-reference target extrapolation for DreOPD
+and six-block feature alignment for STEP-OPD); at equal8.63GPU-hours, PrefixOPD outperforms
+equal-compute DanceOPD (λ = 2) by10 .3%, quantized DreOPD by11.0%, six-block STEP-OPD by
+12.3%, and DiffusionOPD by17.4%on Editing Mean while leading T2I Mean by up to8.4%, and still
+surpasses equal-dataλ = 2extrapolation in Table 9 (2.035for DanceOPD at16 .4GPU-hours and2 .025for
+DiffusionOPD). UnifiedReward-Edit improves ground-truth DINOv2 alignment by14.8%and background
+preservation by17.8%over local reinforcement learning, while EditScore-4B improves Editing Mean by
+14.0%and Editing Structure by15.9%.
+Across10 ,000paired bootstrap draws over all13routes, PrefixOPD reaches a67 .7%non-tie win rate on
+the three-route editing diagnostic suite and66.5%over all800editing conditions, improving held-out I2I
+by44 .3%, I2I text by34.4%, MI2I spatial by18.8%, local I2I by17.3%, global I2I by9.6%, and held-out
+MI2I by8 .4%over DanceOPD in Figure 14. Versus equal-compute DiffusionOPD, PrefixOPD lifts T2I
+Mean by8 .4%and overall eight-route Editing Mean by10.2%, winning all5T2I and7of8editing routes.
+G Cross-Method Target Strength And Evaluator Audit
+Table 9 reports the18-configuration target-strength matrix across DanceOPD, DiffusionOPD, and Flow-
+OPD plus per-channel 8-bit quantized references, which match float16 within0.7%on Editing Mean. In
+Figure 15, GPT-5.5 and InternVL2.5-8B reach0.928Pearson correlation on Editing Structure and0.921
+on Editing Mean with85.9%pairwise winner agreement across all32distillation and ablation endpoints
+(84.1%pairwise agreement and r = 0.92OLS correlation on the six-endpoint96-condition audit across the
+three diagnostic editing routes in Figure 15(b)), with PrefixOPD ranking first under both judges.
+19
+[PDF page 20]
+Displayed scores relative to each setting’s DanceOPD baseline Higher Lower
+Configuration Edit Mean Structure Edit Min T2I Mean
+Method, recent OPD baselines, and 3-seed stability controls
+1.811 1.423 0.870 0.694
+1.809±.003 1.422±.004 0.867±.006 0.693±.001
+1.816 1.428 0.870 0.693
+1.895 1.472 0.930 0.678
+1.781 1.408 0.850 0.663
+1.884 1.465 0.920 0.676
+1.862 1.458 0.910 0.688
+2.046 1.653 1.050 0.674
+2.091 1.759 1.120 0.719
+2.089±.002 1.754±.006 1.110±.010 0.711±.011
+DanceOPD
+DanceOPD, 3-seed mean
+DanceOPD, prefix truncated
+DanceOPD, λ=2, equal GPU-hours
+DiffusionOPD, equal GPU-hours
+DreOPD, equal GPU-hours
+STEP-OPD, equal GPU-hours
+PrefixOPD, α=0
+PrefixOPD
+PrefixOPD, 3-seed mean
+Alternative I2I teacher sources and independent EditScore-4B check
+1.842 1.441 0.880 0.691
+1.946 1.568 0.980 0.704
+1.742 1.396 0.840 0.692
+1.986 1.618 1.010 0.714
+Narrow I2I Local RL teacher, PrefixOPD
+Narrow I2I Local SFT teacher, PrefixOPD
+EditScore-4B I2I teacher, DanceOPD
+EditScore-4B I2I teacher, PrefixOPD
+I2I query timing and target extrapolation
+2.032 1.641 1.030 0.684
+1.911 1.478 0.940 0.690
+1.934 1.495 0.960 0.691
+2.002 1.629 1.010 0.696
+1.912 1.512 0.950 0.695
+Earlier I2I query, k=0
+Later I2I query, k=3, α=0
+Later I2I query, k=3
+Three I2I queries, k=1,2,3
+Low-noise I2I query
+T2I query timing, reference anchor, and schedule-shift boundary
+2.052 1.681 1.060 0.679
+2.066 1.663 1.070 0.706
+2.074 1.741 1.100 0.682
+2.068 1.735 1.090 0.695
+Early T2I query, k=1
+T2I SFT reference, α=0.25
+Unshifted T2I (s=1.0), late T2I
+Unshifted T2I (s=1.0), early k=1
+Cross-mixture SD3.5-M TIM 3-teacher consolidation
+3.191 2.864 1.790 0.722
+3.512 3.248 2.090 0.741
+TIM DanceOPD, 23.3h
+TIM PrefixOPD, 13.8h
+Cross-backbone Z-Image TI equal-compute and timing
+3.623 3.184 2.110 0.978
+3.714 3.246 2.160 0.916
+3.796 3.318 2.240 0.976
+4.052 3.772 2.570 0.989
+Z-Image DanceOPD, 17.8h
+Z-Image DiffusionOPD, 9.9h
+Z-Image later I2I query, k=3
+Z-Image PrefixOPD, 9.9h
+Table 8 Component ablations of PrefixOPD.Controlled comparisons across truncations, equal-compute baselines,
+teachers, schedules, mixtures, and backbones.
+Displayed scores relative to each λ = 1 baseline Higher Lower
+Target setting
+DanceOPD
+Mean Min
+DiffusionOPD
+Mean Min
+Flow-OPD
+Mean Min
+1.818 0.820 1.862 0.860 1.625 0.680
+1.811 0.870 1.933 0.890 1.620 0.690
+1.871 0.900 1.926 0.900 1.638 0.690
+1.979 0.980 2.014 0.960 1.635 0.700
+2.035 1.030 2.025 0.980 1.610 0.640
+1.858 0.880 1.912 0.900 1.631 0.670
+λ = 0.75
+λ = 1
+λ = 1.25
+λ = 1.5
+λ = 2
+Quantized ref., λ = 1.25
+Table 9 Equal-data target-strength matrix across base hosts.Extrapolation improves DanceOPD and DiffusionOPD
+across target strengths while leaving Flow-OPD nearly unchanged.
+20
+[PDF page 21]
+Conditioning Input
+Source / refs + prompt
+Student Init S0
+Pre-OPD baseline
+DanceOPD
+Full rollout · 15.5h
+DiffusionOPD eq.
+Equal budget · 8.6h
+PrefixOPD
+Asym. preﬁx · 8.6h
+I2I
+Local
+Remove the pizza.
+ Score 2.25/10
+ Score 2.50/10
+ Score 2.75/10
+ Score 7.75/10
+I2I
+Global
+Enhance it to super high quality.
+ Score 3.75/10
+ Score 4.00/10
+ Score 4.75/10
+ Score 8.25/10
+I2I
+Text
+Change 'FAMILY THRIFT STORE'
+from cyan to bright red.
+ Score 2.50/10
+ Score 4.50/10
+ Score 4.25/10
+ Score 6.75/10
+Figure 14 Qualitative comparison of PrefixOPD and distillation baselines.Matched examples across local
+object removal, text editing, and global restoration (showing[0,10]editing scores).
+.60 .70 .80 .90 1.0
+Correlation (GPT-5.5 vs. InternVL2.5-8B)
+Editing Min
+Editing Mean
+Structure
+≥0.80
+0.88
+0.83
+0.92
+0.88
+0.93
+0.90
+1.50 1.65 1.80 1.92
+GPT-5.5 editing mean (96-cond. audit)
+2.7
+3.1
+3.5
+3.9InternVL2.5-8B
+Flow-OPD
+Diff. eq.
+DiffusionOPD
+DanceOPD
+Dance λ=2
+PrefixOPD
+(a) Cross-judge agreement (32 endpoints)
+Pearson r   Spearman ρ   ·  85.9% pair agr.
+(b) Cross-judge ranking (6 endpoints)
+96-cond. audit agr. 84.1%  ·  OLS r = 0.92 (±1 SE)
+Figure 15 Cross-judge agreement audit.(a) Cross-judge Pearson and Spearman correlations between
+GPT-5.5 and InternVL2.5-8B across all32evaluated endpoints (85 .9%pairwise agreement), and (b)
+six-endpoint96-condition audit with OLS linear fit (±1SE band,r= 0.92,84.1%pairwise agreement).
+21
+[PDF page 22]
+References
+Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr Stanczyk, Sabela Ramos Garea, Matthieu Geist, and Olivier
+Bachem. On-Policy Distillation of Language Models: Learning from Self-Generated Mistakes. InInternational
+Conference on Learning Representations, pp. 21246–21263, 2024. arXiv:https://arxiv.org/abs/2306.13649.
+Zeyuan Allen-Zhu and Yuanzhi Li. Towards Understanding Ensemble, Knowledge Distillation and Self-Distillation
+in Deep Learning. InInternational Conference on Learning Representations, 2023. arXiv:https://arxiv.org/
+abs/2012.09816.
+Jinbin Bai, Wei Chow, Ling Yang, Xiangtai Li, Juncheng Li, Hanwang Zhang, and Shuicheng Yan. HumanEdit: A
+High-Quality Human-Rewarded Dataset for Instruction-based Image Editing.arXiv preprint arXiv:2412.04280,
+2024. Presented at the AI for Content Creation Workshop, IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 2025. arXiv:https://arxiv.org/abs/2412.04280.
+Lucas Beyer, Xiaohua Zhai, Amélie Royer, Larisa Markeeva, Rohan Anil, and Alexander Kolesnikov. Knowledge
+Distillation: A Good Teacher is Patient and Consistent. InIEEE/CVF Conference on Computer Vision
+and Pattern Recognition, pp. 10915–10924. IEEE, 2022. doi: 10.1109/cvpr52688.2022.01065. arXiv:https:
+//arxiv.org/abs/2106.05237.
+Kevin Black, Michael Janner, Yilun Du, Ilya Kostrikov, and Sergey Levine. Training Diffusion Models with
+Reinforcement Learning. InInternational Conference on Learning Representations, pp. 4965–4987, 2024. arXiv:
+https://arxiv.org/abs/2305.13301.
+Tim Brooks, Aleksander Holynski, and Alexei A. Efros. InstructPix2Pix: Learning To Follow Image Editing
+Instructions. InIEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 18392–18402. IEEE,
+2023. doi: 10.1109/cvpr52729.2023.01764. arXiv:https://arxiv.org/abs/2211.09800.
+Dan Busbridge, Amitis Shidani, Floris Weers, Jason Ramapuram, Etai Littwin, and Russell Webb. Distillation
+Scaling Laws. InInternational Conference on Machine Learning, volume 267 ofProceedings of Machine Learning
+Research, pp. 5977–6045. PMLR, 2025. arXiv:https://arxiv.org/abs/2502.08606.
+Guanjie Chen, Shirui Huang, Yifu Sun, Kai Liu, Jianchen Zhu, Xiaoye Qu, Yu Cheng, and Peng Chen. Flash-DMD:
+Towards High-Fidelity Few-Step Image Generation with Efficient Distillation and Joint Reinforcement Learning.
+InIEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 6010–6020. IEEE, 2026a. arXiv:
+https://arxiv.org/abs/2511.20549.
+Guanzhou Chen, Erfei Cui, Changyao Tian, Danni Yang, Ganlin Yang, Yu Qiao, Hongsheng Li, Gen Luo, and
+Hongjie Zhang. ScaleEdit-12M: Scaling Open-Source Image Editing Data Generation via Multi-Agent Framework.
+arXiv preprint arXiv:2603.20644, 2026b. arXiv:https://arxiv.org/abs/2603.20644.
+Hansheng Chen, Kai Zhang, Hao Tan, Leonidas Guibas, Gordon Wetzstein, and Sai Bi. pi-Flow: Policy-Based
+Few-Step Generation via Imitation Distillation. InInternational Conference on Learning Representations, 2026c.
+URLhttps://openreview.net/forum?id=1vAte8dsap.
+Junying Chen, Zhenyang Cai, Pengcheng Chen, Shunian Chen, Ke Ji, Xidong Wang, Yunjin Yang, and Benyou
+Wang. ShareGPT-4o-Image: Aligning Multimodal Models with GPT-4o-Level Image Generation.arXiv preprint
+arXiv:2506.18095, 2025. arXiv:https://arxiv.org/abs/2506.18095.
+Zhekai Chen, Yuqing Wang, Manyuan Zhang, and Xihui Liu. MACRO: Advancing Multi-Reference Image
+Generation with Structured Long-Context Data.arXiv preprint arXiv:2603.25319, 2026d. arXiv: https:
+//arxiv.org/abs/2603.25319.
+Jang Hyun Cho and Bharath Hariharan. On the Efficacy of Knowledge Distillation. InIEEE/CVF International
+Conference on Computer Vision, pp. 4793–4801. IEEE, 2019. doi: 10.1109/iccv.2019.00489. arXiv: https:
+//arxiv.org/abs/1910.01348.
+Wei Chow, Jiageng Mao, Boyi Li, Daniel Seita, Vitor Campagnolo Guizilini, and Yue Wang. PhysBench:
+Benchmarking and Enhancing Vision-Language Models for Physical World Understanding. InInternational
+Conference on Learning Representations, pp. 97959–98108, 2025. arXiv:https://arxiv.org/abs/2501.16411.
+Wei Chow, Linfeng Li, Lingdong Kong, Zefeng Li, Qi Xu, Hang Song, Tian Ye, Xian Wang, Jinbin Bai, Shilin Xu,
+Xiangtai Li, Junting Pan, Shaoteng Liu, Ran Zhou, Tianshu Yang, and Songhua Liu. EditMGT: Unleashing
+Potentials of Masked Generative Transformers in Image Editing. InIEEE/CVF Conference on Computer Vision
+and Pattern Recognition, pp. 38038–38048, 2026a. arXiv:https://arxiv.org/abs/2512.11715.
+Wei Chow, Jiachun Pan, Yongyuan Liang, Mingze Zhou, Xue Song, Liyu Jia, Saining Zhang, Siliang Tang, Juncheng
+Li, Fengda Zhang, Weijia Wu, Hanwang Zhang, and Tat-Seng Chua. WEAVE: Unleashing and Benchmarking
+the In-context Interleaved Comprehension and Generation. InIEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pp. 15343–15353, 2026b. arXiv:https://arxiv.org/abs/2511.11434.
+22
+[PDF page 23]
+Kevin Clark, Paul Vicol, Kevin Swersky, and David Fleet. Directly Fine-Tuning Diffusion Models on Differentiable
+Rewards. InInternational Conference on Learning Representations, pp. 4793–4822, 2024. arXiv: https:
+//arxiv.org/abs/2309.17400.
+Linwei Dong, Ruoyu Guo, Ge Bai, Quan Zheng, Yawei Luo, and Changqing Zou. Guiding Distribution Matching
+Distillation with Gradient-Based Reinforcement Learning. InAdvances in Neural Information Processing
+Systems, 2026. arXiv:https://arxiv.org/abs/2604.19009.
+Patrick Esser, Sumith Kulal, Andreas Blattmann, Rahim Entezari, Jonas Müller, Harry Saini, Yam Levi, Dominik
+Lorenz, Axel Sauer, Frederic Boesel, Dustin Podell, Tim Dockhorn, Zion English, Kyle Lacey, Alex Goodwin,
+Yannik Marek, and Robin Rombach. Scaling Rectified Flow Transformers for High-Resolution Image Synthesis.
+InInternational Conference on Machine Learning, volume 235 ofProceedings of Machine Learning Research, pp.
+12606–12633. PMLR, 2024. arXiv:https://arxiv.org/abs/2403.03206.
+Ying Fan, Olivia Watkins, Yuqing Du, Hao Liu, Moonkyung Ryu, Craig Boutilier, Pieter Abbeel, Mohammad
+Ghavamzadeh, Kangwook Lee, and Kimin Lee. DPOK: Reinforcement Learning for Fine-tuning Text-to-Image
+Diffusion Models. InAdvances in Neural Information Processing Systems, volume 36, pp. 79858–79885. Curran
+Associates, Inc., 2023. doi: 10.52202/075280-3497. arXiv:https://arxiv.org/abs/2305.16381.
+Zhen Fang, Wenxuan Huang, Yu Zeng, Yiming Zhao, Shuang Chen, Kaituo Feng, Yunlong Lin, Lin Chen, Zehui
+Chen, Shaosheng Cao, and Feng Zhao. Flow-OPD: On-Policy Distillation for Flow Matching Models.arXiv
+preprint arXiv:2605.08063, 2026. arXiv:https://arxiv.org/abs/2605.08063.
+Siming Fu, Zheming Fu, Ruizhe He, Hualiang Wang, Jie Huang, Xiaoxiao Ma, Mingchen Zhong, Weihu Huang,
+Xiaoxuan He, and Haojun Xu. Any-OPD: Heterogeneous On-Policy Distillation for Flow-Matching Models via
+Representation-Space Bridging.arXiv preprint arXiv:2608.03316, 2026a. arXiv:https://arxiv.org/abs/2608.
+03316.
+Siming Fu, Haojun Xu, Ruizhe He, Zheming Fu, Hualiang Wang, Jie Huang, Xiaoxiao Ma, Mingchen Zhong,
+Weihu Huang, Xiaoxuan He, Linjiang Huang, and Si Liu. Poly-OPD: Heterogeneous Multi-Teacher On-
+Policy Distillation for Capability-Selectable Flow Models.arXiv preprint arXiv:2608.04349, 2026b. arXiv:
+https://arxiv.org/abs/2608.04349.
+Tommaso Furlanello, Zachary C. Lipton, Michael Tschannen, Laurent Itti, and Anima Anandkumar. Born Again
+Neural Networks. InInternational Conference on Machine Learning, volume 80 ofProceedings of Machine
+Learning Research, pp. 1607–1616. PMLR, 2018. arXiv:https://arxiv.org/abs/1805.04770.
+Risheek Garrepalli, Shweta Mahajan, Munawar Hayat, and Fatih Porikli. DDIL: Diversity Enhancing Diffusion
+Distillation With Imitation Learning.arXiv preprint arXiv:2410.11971, 2024. arXiv:https://arxiv.org/abs/
+2410.11971.
+Shelly Golan, Michael Finkelson, Ariel Bereslavsky, Yotam Nitzan, and Or Patashnik. ParetoSlider: Diffusion
+Models Post-Training for Continuous Reward Control. InAdvances in Neural Information Processing Systems,
+2026. arXiv:https://arxiv.org/abs/2604.20816.
+Yuchao Gu, Guian Fang, Yuxin Jiang, Weijia Mao, Song Han, Han Cai, and Mike Zheng Shou. AnyFlow:
+Any-Step Video Diffusion Model with On-Policy Flow Map Distillation. InEuropean Conference on Computer
+Vision, volume 17052 ofLecture Notes in Computer Science, pp. 163–181. Springer, 2026. doi: 10.1007/
+978-3-032-37235-2_10. arXiv:https://arxiv.org/abs/2605.13724.
+Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. MiniLLM: Knowledge Distillation of Large Language Models.
+InInternational Conference on Learning Representations, 2024. arXiv:https://arxiv.org/abs/2306.08543.
+Xiaoxuan He, Siming Fu, Yuke Zhao, Wanli Li, Jian Yang, Dacheng Yin, Fengyun Rao, and Bo Zhang. TempFlow-
+GRPO: When Timing Matters for GRPO in Flow Models. InInternational Conference on Learning Representa-
+tions, pp. 132869–132895, 2026. arXiv:https://arxiv.org/abs/2508.04324.
+Jack Hessel, Ari Holtzman, Maxwell Forbes, Ronan Le Bras, and Yejin Choi. CLIPScore: A Reference-free
+Evaluation Metric for Image Captioning. InConference on Empirical Methods in Natural Language Processing,
+pp. 7514–7528. Association for Computational Linguistics, 2021. doi: 10.18653/v1/2021.emnlp-main.595. arXiv:
+https://arxiv.org/abs/2104.08718.
+Geoffrey Hinton, Oriol Vinyals, and Jeff Dean. Distilling the Knowledge in a Neural Network.arXiv preprint
+arXiv:1503.02531, 2015. arXiv:https://arxiv.org/abs/1503.02531.
+Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising Diffusion Probabilistic Models. InAdvances in Neural
+Information Processing Systems, volume 33, pp. 6840–6851. Curran Associates, Inc., 2020. arXiv: https:
+//arxiv.org/abs/2006.11239.
+23
+[PDF page 24]
+Yunqi Hong, Kuei-Chun Kao, Hengguang Zhou, and Cho-Jui Hsieh. Understanding Reward Hacking in Text-to-
+Image Reinforcement Learning. InIEEE/CVF Conference on Computer Vision and Pattern Recognition Findings,
+pp. 4245–4255. IEEE, 2026. doi: 10.1109/cvprf71909.2026.00410. arXiv:https://arxiv.org/abs/2601.03468.
+Wenwang Huang, Yusen Fu, Junjie Wang, Mengfei Huang, Yulin Li, Gan Liu, Jing Cai, Yancheng He, and Zhuotao
+Tian. Scaling Multi-Reference Image Generation with Dynamic Reward Optimization. InEuropean Conference
+on Computer Vision, volume 17022 ofLecture Notes in Computer Science, pp. 490–507. Springer, 2026. doi:
+10.1007/978-3-032-37520-9_27. arXiv:https://arxiv.org/abs/2606.26947.
+Xun Huang, Zhengqi Li, Guande He, Mingyuan Zhou, and Eli Shechtman. Self Forcing: Bridging the Train-Test Gap
+in Autoregressive Video Diffusion. InAdvances in Neural Information Processing Systems, volume 38, pp. 185411–
+185436. Curran Associates, Inc., 2025. doi: 10.52202/085713-5576. arXiv:https://arxiv.org/abs/2506.08009.
+Gabriel Ilharco, Marco Tulio Ribeiro, Mitchell Wortsman, Suchin Gururangan, Ludwig Schmidt, Hannaneh
+Hajishirzi, and Ali Farhadi. Editing Models with Task Arithmetic. InInternational Conference on Learning
+Representations, 2023. arXiv:https://arxiv.org/abs/2212.04089.
+Alexis Jacq, Guillaume Couairon, Quentin Berthet, Valentin De Bortoli, Arnaud Doucet, and Romuald Elie.
+Diffusion Fine-tuning with Rewarded Moment Matching Distillation. InAdvances in Neural Information
+Processing Systems, 2026. arXiv:https://arxiv.org/abs/2606.30414.
+Dengyang Jiang, Xin Jin, Dongyang Liu, Zanyi Wang, Mingzhe Zheng, Ruoyi Du, Xiangpeng Yang, Qilong
+Wu, Zhen Li, Peng Gao, Harry Yang, and Steven Hoi. D-OPSD: On-Policy Self-Distillation for Continuously
+Tuning Step-Distilled Diffusion Models. InAdvances in Neural Information Processing Systems, 2026a. arXiv:
+https://arxiv.org/abs/2605.05204.
+Dengyang Jiang, Dongyang Liu, Zanyi Wang, Qilong Wu, Liuzhuozheng Li, Hengzhuang Li, Xin Jin, Changsheng
+Lu, Zhen Li, Mengmeng Wang, Steven Hoi, Peng Gao, and Harry Yang. Distribution Matching Distillation
+Meets Reinforcement Learning. InEuropean Conference on Computer Vision, volume 17019 ofLecture
+Notes in Computer Science, pp. 281–299. Springer, 2026b. doi: 10.1007/978-3-032-37550-6_16. arXiv:
+https://arxiv.org/abs/2511.13649.
+Yuval Kirstain, Adam Polyak, Uriel Singer, Shahbuland Matiana, Joe Penna, and Omer Levy. Pick-a-Pic: An
+Open Dataset of User Preferences for Text-to-Image Generation. InAdvances in Neural Information Processing
+Systems, volume 36, pp. 36652–36663. Curran Associates, Inc., 2023. doi: 10.52202/075280-1594. arXiv:
+https://arxiv.org/abs/2305.01569.
+Jongwoo Ko, Sungnyun Kim, Tianyi Chen, and Se-Young Yun. DistiLLM: Towards Streamlined Distillation
+for Large Language Models. InInternational Conference on Machine Learning, volume 235 ofProceedings of
+Machine Learning Research, pp. 24872–24895. PMLR, 2024. arXiv:https://arxiv.org/abs/2402.03898.
+Simon Kornblith, Mohammad Norouzi, Honglak Lee, and Geoffrey Hinton. Similarity of Neural Network Repre-
+sentations Revisited. InInternational Conference on Machine Learning, volume 97 ofProceedings of Machine
+Learning Research, pp. 3519–3529. PMLR, 2019. arXiv:https://arxiv.org/abs/1905.00414.
+Bingnan Li, Haozhe Wang, Haozhong Xiong, Fangtai Wu, Jinpeng Yu, Yang Shi, Jiaming Liu, and Ruihua Huang.
+Rethinking Classifier-Free Guidance in On-Policy Diffusion Distillation.arXiv preprint arXiv:2607.24731, 2026a.
+arXiv:https://arxiv.org/abs/2607.24731.
+Junzhe Li, Yutao Cui, Tao Huang, Weijie Kong, Chuxuan Zeng, Yinping Ma, Chun Fan, Miles Yang, Zhao Zhong,
+and Liefeng Bo. MixGRPO: Unlocking Flow-Based GRPO Efficiency with Mixed ODE-SDE. InEuropean
+Conference on Computer Vision, volume 17001 ofLecture Notes in Computer Science, pp. 231–248. Springer,
+2026b. doi: 10.1007/978-3-032-36984-0_13. arXiv:https://arxiv.org/abs/2507.21802.
+Niantong Li, Guangzheng Hu, Weixu Qiao, Ying Ba, Qichen Hong, Shijun Shen, Jinlin Wang, Fan Zhou,
+Jianye Kang, Xin Shang, Ziyi He, Wei Wang, Dalin Li, Jiahao Li, Jie Zhang, Kaiyuan Gao, Kun Yan,
+Lihan Jiang, Ningyuan Tang, Shengming Yin, Tianhe Wu, Xiao Xu, Xiaoyue Chen, Yuxiang Chen, Yan
+Shu, Yanran Zhang, Yilei Chen, Yixian Xu, Zekai Zhang, Zhendong Wang, Zihao Liu, Zikai Zhou, Hongzhu
+Shi, Yi Wang, Bing Zhao, Hu Wei, Lin Qu, and Chenfei Wu. Qwen-Image-Bench: From Generation to
+Creation in Text-to-Image Evaluation. InConference on Empirical Methods in Natural Language Processing,
+pp. 22760–22787. Association for Computational Linguistics, 2026c. doi: 10.18653/2026.emnlp-main.988. URL
+https://aclanthology.org/2026.emnlp-main.988/.
+Quanhao Li, Junqiu Yu, Kaixun Jiang, Yujie Wei, Zhen Xing, Pandeng Li, Ruihang Chu, Shiwei Zhang, Yu Liu, and
+Zuxuan Wu. DiffusionOPD: A Unified Perspective of On-Policy Distillation in Diffusion Models. InProceedings
+of the SIGGRAPH Asia 2026 Conference Papers, pp. 1–12. ACM, 2026d. doi: 10.1145/3829340.3842368. arXiv:
+https://arxiv.org/abs/2605.15055.
+Yaxuan Li, Yuxin Zuo, Bingxiang He, Jinqian Zhang, Chaojun Xiao, Cheng Qian, Tianyu Yu, Huan-ang
+Gao, Wenkai Yang, Zhiyuan Liu, and Ning Ding. Rethinking On-Policy Distillation of Large Language
+24
+[PDF page 25]
+Models: Phenomenology, Mechanism, and Recipe.arXiv preprint arXiv:2604.13016, 2026e. arXiv: https:
+//arxiv.org/abs/2604.13016.
+Yuetai Li, Xiang Yue, Zhangchen Xu, Fengqing Jiang, Luyao Niu, Bill Yuchen Lin, Bhaskar Ramasubramanian,
+and Radha Poovendran. Small Models Struggle to Learn from Strong Reasoners. InFindings of the Association
+for Computational Linguistics, pp. 25366–25394, 2025. doi: 10.18653/v1/2025.findings-acl.1301. arXiv:https:
+//arxiv.org/abs/2502.12143.
+Mingfeng Lin, Chengfei Cai, Lin Xu, Yuxiang Wei, and Liang Han. DreOPD: Degraded-Reference Extrapolative
+On-Policy Distillation for Flow-matching Models.arXiv preprint arXiv:2608.09233, 2026a. arXiv: https:
+//arxiv.org/abs/2608.09233.
+Xinrui Lin, Shumin Wang, Suqi Song, Fan Li, and Yanyong Zhang. FocusOPD: Structure-Guided On-Policy
+Distillation for Diffusion Models.arXiv preprint arXiv:2610.21250, 2026b. arXiv:https://arxiv.org/abs/2610.
+21250.
+Jie Liu, Gongye Liu, Jiajun Liang, Yangguang Li, Jiaheng Liu, Xintao Wang, Pengfei Wan, Di Zhang, and Wanli
+Ouyang. Flow-GRPO: Training Flow Matching Models via Online RL. InAdvances in Neural Information
+Processing Systems, volume 38, pp. 45650–45685. Curran Associates, Inc., 2025a. doi: 10.52202/085713-1362.
+arXiv:https://arxiv.org/abs/2505.05470.
+Shiyu Liu, Yucheng Han, Peng Xing, Fukun Yin, Rui Wang, Wei Cheng, Jiaqi Liao, Yingming Wang, Honghao
+Fu, Chunrui Han, Guopeng Li, Yuang Peng, Quan Sun, Jingwei Wu, Yan Cai, Zheng Ge, Ranchen Ming,
+Lei Xia, Xianfang Zeng, Yibo Zhu, Binxing Jiao, Xiangyu Zhang, Gang Yu, and Daxin Jiang. Step1X-
+Edit: A Practical Framework for General Image Editing.arXiv preprint arXiv:2504.17761, 2025b. arXiv:
+https://arxiv.org/abs/2504.17761.
+Weijian Luo, Tianyang Hu, Shifeng Zhang, Jiacheng Sun, Zhenguo Li, and Zhihua Zhang. Diff-Instruct: A
+Universal Approach for Transferring Knowledge From Pre-trained Diffusion Models. InAdvances in Neural
+Information Processing Systems, volume 36, pp. 76525–76546, 2023. doi: 10.52202/075280-3344. arXiv:
+https://arxiv.org/abs/2305.18455.
+Xin Luo, Jiahao Wang, Chenyuan Wu, Shitao Xiao, Xiyan Jiang, Defu Lian, Jiajun Zhang, Dong Liu, and Zheng
+Liu. EditScore: Unlocking Online RL for Image Editing via High-Fidelity Reward Modeling. InInternational
+Conference on Learning Representations, pp. 33027–33056, 2026. arXiv:https://arxiv.org/abs/2509.23909.
+Xu Ma, Yitian Zhang, Qihua Dong, and Yun Fu. Fine-T2I: An Open, Large-Scale, and Diverse Dataset for High-
+Quality T2I Fine-Tuning.arXiv preprint arXiv:2602.09439, 2026. arXiv:https://arxiv.org/abs/2602.09439.
+Dongxing Mao, Yilin Wang, Linjie Li, Zhengyuan Yang, and Alex Jinpeng Wang. TextGround4M: A Prompt-
+Aligned Dataset for Layout-Aware Text Rendering. InAAAI Conference on Artificial Intelligence, volume 40(10),
+pp. 7918–7926. AAAI Press, 2026. doi: 10.1609/aaai.v40i10.37736. arXiv:https://arxiv.org/abs/2604.24459.
+Michael S Matena and Colin Raffel. Merging Models with Fisher-Weighted Averaging. InAdvances in Neural
+Information Processing Systems, volume 35, pp. 17703–17716, 2022. doi: 10.52202/068431-1287. arXiv:
+https://arxiv.org/abs/2111.09832.
+Seyed Iman Mirzadeh, Mehrdad Farajtabar, Ang Li, Nir Levine, Akihiro Matsukawa, and Hassan Ghasemzadeh. Im-
+proved Knowledge Distillation via Teacher Assistant. InAAAI Conference on Artificial Intelligence, volume 34(4),
+pp. 5191–5198. AAAI Press, 2020. doi: 10.1609/aaai.v34i04.5963. arXiv:https://arxiv.org/abs/1902.03393.
+Zhiwei Ning, Zhen Zhou, Puhua Jiang, Xintong Han, Gengming Zhang, Jie Yang, Zhonglong Zheng, Yuanjie
+Zheng, Wei Liu, and Chunchao Guo. Flow3D-OPD: Multi-Teacher On-Policy Distillation for 3D Geometry
+Generation with Flow-Matching Diffusion Transformer.arXiv preprint arXiv:2609.07137, 2026. arXiv:https:
+//arxiv.org/abs/2609.07137.
+Maxime Oquab, Timothée Darcet, Théo Moutakanni, Huy Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mahmoud Assran, Nicolas Ballas, Wojciech Galuba,
+Russell Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rabbat, Vasu Sharma, Gabriel Synnaeve,
+Hu Xu, Hervé Jegou, Julien Mairal, Patrick Labatut, Armand Joulin, and Piotr Bojanowski. DINOv2: Learning
+Robust Visual Features without Supervision.Transactions on Machine Learning Research, 2024. arXiv:
+https://arxiv.org/abs/2304.07193.
+Yuta Oshima, Daiki Miyake, Kohsei Matsutani, Yusuke Iwasawa, Masahiro Suzuki, Yutaka Matsuo, and Hiroki
+Furuta. MultiBanana: A Challenging Benchmark for Multi-Reference Text-to-Image Generation. InIEEE/CVF
+Conference on Computer Vision and Pattern Recognition, pp. 448–460. IEEE, 2026. arXiv:https://arxiv.org/
+abs/2511.22989.
+Mihir Prabhudesai, Anirudh Goyal, Deepak Pathak, and Katerina Fragkiadaki. Aligning Text-to-Image Diffusion
+Models with Reward Backpropagation.arXiv preprint arXiv:2310.03739, 2023. arXiv:https://arxiv.org/abs/
+2310.03739.
+25
+[PDF page 26]
+Yusu Qian, Eli Bocek-Rivele, Liangchen Song, Jialing Tong, Yinfei Yang, Jiasen Lu, Wenze Hu, and Zhe Gan. Pico-
+Banana-400K: A Large-Scale Dataset for Text-Guided Image Editing. InIEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pp. 37226–37235. IEEE, 2026. arXiv:https://arxiv.org/abs/2510.19808.
+You Qin, Linqing Wang, Hao Fei, Roger Zimmermann, Liefeng Bo, Qinglin Lu, and Chunyu Wang. SOAR:
+Self-Correction for Optimal Alignment and Refinement in Diffusion Models.arXiv preprint arXiv:2604.12617,
+2026. arXiv:https://arxiv.org/abs/2604.12617.
+Robin Rombach, Andreas Blattmann, Dominik Lorenz, Patrick Esser, and Björn Ommer. High-Resolution Image
+Synthesis with Latent Diffusion Models. InIEEE/CVF Conference on Computer Vision and Pattern Recognition,
+pp. 10674–10685. IEEE, 2022. doi: 10.1109/cvpr52688.2022.01042. arXiv:https://arxiv.org/abs/2112.10752.
+Stéphane Ross, Geoffrey J. Gordon, and J. Andrew Bagnell. A Reduction of Imitation Learning and Structured
+Prediction to No-Regret Online Learning. InInternational Conference on Artificial Intelligence and Statistics,
+volume 15 ofProceedings of Machine Learning Research, pp. 627–635. PMLR, 2011. arXiv:https://arxiv.org/
+abs/1011.0686.
+Tim Salimans and Jonathan Ho. Progressive Distillation for Fast Sampling of Diffusion Models. InInternational
+Conference on Learning Representations, 2022. arXiv:https://arxiv.org/abs/2202.00512.
+Makoto Shing, Kou Misaki, Han Bao, Sho Yokoi, and Takuya Akiba. TAID: Temporally Adaptive Interpolated
+Distillation for Efficient Knowledge Transfer in Language Models. InInternational Conference on Learning
+Representations, 2025. arXiv:https://arxiv.org/abs/2501.16937.
+Yang Song, Prafulla Dhariwal, Mark Chen, and Ilya Sutskever. Consistency Models. InInternational Conference
+on Machine Learning, volume 202 ofProceedings of Machine Learning Research, pp. 32211–32252. PMLR, 2023.
+arXiv:https://arxiv.org/abs/2303.01469.
+Stability AI. Stable Diffusion 3.5 Medium. Official model card, 2024. URLhttps://huggingface.co/stabilityai/
+stable-diffusion-3.5-medium.
+Samuel Stanton, Pavel Izmailov, Polina Kirichenko, Alexander A. Alemi, and Andrew Gordon Wilson. Does
+Knowledge Distillation Really Work? InAdvances in Neural Information Processing Systems, volume 34, pp.
+6906–6919. Curran Associates, Inc., 2021. arXiv:https://arxiv.org/abs/2106.05945.
+Daniil Tiapkin, Daniele Calandriello, Johan Ferret, Sarah Perrin, Nino Vieillard, Alexandre Ramé, and Mathieu
+Blondel. On Teacher Hacking in Language Model Distillation. InInternational Conference on Machine
+Learning, volume 267 ofProceedings of Machine Learning Research, pp. 59552–59569. PMLR, 2025. arXiv:
+https://arxiv.org/abs/2502.02671.
+UnifiedReward Team. UnifiedReward 2.0 and UnifiedReward Edit: 2B Model Releases. Official model release,
+2025. URLhttps://github.com/CodeGoat24/UnifiedReward.
+Chenru Wang, Xuanyang Zhang, Yucheng Han, Wenbo Nie, Wei Cheng, Xianfang Zeng, Gang Yu, and Chi
+Zhang. StepX-OPD: Rethinking Multi-Teacher On-Policy Distillation in Diffusion Models.arXiv preprint
+arXiv:2611.04386, 2026a. arXiv:https://arxiv.org/abs/2611.04386.
+Weiyun Wang, Zhangwei Gao, Lixin Gu, Hengjun Pu, Long Cui, Xingguang Wei, Zhaoyang Liu, Linglin Jing,
+Shenglong Ye, Jie Shao, Zhaokai Wang, Zhe Chen, Hongjie Zhang, Ganlin Yang, Haomin Wang, Qi Wei, Jinhui
+Yin, Wenhao Li, Erfei Cui, Guanzhou Chen, Zichen Ding, Changyao Tian, Zhenyu Wu, Jingjing Xie, Zehao Li,
+Bowen Yang, Yuchen Duan, Xuehui Wang, Zhi Hou, Haoran Hao, Tianyi Zhang, Songze Li, Xiangyu Zhao,
+Haodong Duan, Nianchen Deng, Bin Fu, Yinan He, Yi Wang, Conghui He, Botian Shi, Junjun He, Yingtong
+Xiong, Han Lv, Lijun Wu, Wenqi Shao, Kaipeng Zhang, Huipeng Deng, Biqing Qi, Jiaye Ge, Qipeng Guo,
+Wenwei Zhang, Songyang Zhang, Maosong Cao, Junyao Lin, Kexian Tang, Jianfei Gao, Haian Huang, Yuzhe
+Gu, Chengqi Lyu, Huanze Tang, Rui Wang, Haijun Lv, Wanli Ouyang, Limin Wang, Min Dou, Xizhou Zhu,
+Tong Lu, Dahua Lin, Jifeng Dai, Weijie Su, Bowen Zhou, Kai Chen, Yu Qiao, Wenhai Wang, and Gen Luo.
+InternVL3.5: Advancing Open-Source Multimodal Models in Versatility, Reasoning, and Efficiency.arXiv
+preprint arXiv:2508.18265, 2025a. arXiv:https://arxiv.org/abs/2508.18265.
+Wenxuan Wang, Zekai Liu, Weinan Zhang, Yu Cheng, and Yang Yang. Internalizing Agent Experience into
+Diffusion Model Weights via On-Policy Context Distillation.arXiv preprint arXiv:2610.07250, 2026b. arXiv:
+https://arxiv.org/abs/2610.07250.
+Yibin Wang, Yuhang Zang, Hao Li, Cheng Jin, and Jiaqi Wang. Unified Reward Model for Multimodal Under-
+standing and Generation.arXiv preprint arXiv:2503.05236, 2025b. arXiv:https://arxiv.org/abs/2503.05236.
+Yuhan Wang, Siwei Yang, Bingchen Zhao, Letian Zhang, Qing Liu, Yuyin Zhou, and Cihang Xie. GPT-IMAGE-
+EDIT-1.5M: A Million-Scale, GPT-Generated Image Dataset.arXiv preprint arXiv:2507.21033, 2025c. arXiv:
+https://arxiv.org/abs/2507.21033.
+26
+[PDF page 27]
+Qingyan Wei, Guangzhao Li, Xiaobing Tu, Yinggui Wang, Xiantao Zhang, Jinkui Ren, Xiaohong Liu, and Linfeng
+Zhang. STEP-OPD: Rethinking Output Targets and Internal Dynamics in On-Policy Distillation for Diffusion
+Models.arXiv preprint arXiv:2608.04887, 2026a. arXiv:https://arxiv.org/abs/2608.04887.
+Xinyu Wei, Kangrui Cen, Hongyang Wei, Zhen Guo, Bairui Li, Zeqing Wang, Jinrui Zhang, and Lei Zhang. MICo-
+150K: A Comprehensive Dataset Advancing Multi-Image Composition. InIEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pp. 29695–29706. IEEE, 2026b. arXiv:https://arxiv.org/abs/2512.07348.
+Mitchell Wortsman, Gabriel Ilharco, Samir Yitzhak Gadre, Rebecca Roelofs, Raphael Gontijo-Lopes, Ari S. Morcos,
+Hongseok Namkoong, Ali Farhadi, Yair Carmon, Simon Kornblith, and Ludwig Schmidt. Model soups: averaging
+weights of multiple fine-tuned models improves accuracy without increasing inference time. InInternational
+Conference on Machine Learning, volume 162 ofProceedings of Machine Learning Research, pp. 23965–23998.
+PMLR, 2022. arXiv:https://arxiv.org/abs/2203.05482.
+Chen Henry Wu, Thomas Zhang, and Aditi Raghunathan. Off-Policy Merging Beats On-Policy Self-Distillation for
+Continual Learning.arXiv preprint arXiv:2610.05872, 2026a. arXiv:https://arxiv.org/abs/2610.05872.
+Fangtai Wu, Hailong Guo, Shijie Huang, Jiayi Song, Yubo Huang, Mushui Liu, Zhao Wang, Yunlong Yu, Jiaming
+Liu, and Ruihua Huang. CollectionLoRA: Collecting 50 Effects in 1 LoRA via Multi-teacher On-Policy
+Distillation. InEuropean Conference on Computer Vision, volume 17064 ofLecture Notes in Computer Science,
+pp. 323–340. Springer, 2026b. doi: 10.1007/978-3-032-37196-6_18. arXiv:https://arxiv.org/abs/2605.25378.
+Keming Wu, Sicong Jiang, Max Ku, Ping Nie, Minghao Liu, and Wenhu Chen. EditReward: A Human-Aligned
+Reward Model for Instruction-Guided Image Editing. InInternational Conference on Learning Representations,
+pp. 46591–46622, 2026c. arXiv:https://arxiv.org/abs/2509.26346.
+Xiaoshi Wu, Yiming Hao, Keqiang Sun, Yixiong Chen, Feng Zhu, Rui Zhao, and Hongsheng Li. Human Preference
+Score v2: A Solid Benchmark for Evaluating Human Preferences of Text-to-Image Synthesis.arXiv preprint
+arXiv:2306.09341, 2023. arXiv:https://arxiv.org/abs/2306.09341.
+Shitao Xiao, Yueze Wang, Junjie Zhou, Huaying Yuan, Xingrun Xing, Ruiran Yan, Chaofan Li, Shuting Wang,
+Tiejun Huang, and Zheng Liu. OmniGen: Unified Image Generation. InIEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pp. 13294–13304, 2025. doi: 10.1109/cvpr52734.2025.01241. arXiv:https:
+//arxiv.org/abs/2409.11340.
+Roy Xie, Dan Friedman, Feng Nan, Yukun Huang, Zhichao Xu, Chengjiu Zhang, Jun Xu, Manaal Faruqui, Vivek
+Rathod, and Bhuwan Dhingra. Rethinking Self-Distillation for Multi-Teacher Capability Merging.arXiv preprint
+arXiv:2610.04272, 2026. arXiv:https://arxiv.org/abs/2610.04272.
+Zeyue Xue, Jie Wu, Yu Gao, Fangyuan Kong, Lingting Zhu, Mengzhao Chen, Zhiheng Liu, Wei Liu, Qiushan
+Guo, Weilin Huang, and Ping Luo. DanceGRPO: Unleashing GRPO on Visual Generation.arXiv preprint
+arXiv:2505.07818, 2025. arXiv:https://arxiv.org/abs/2505.07818.
+Renye Yan, Junyi Zhan, Jikang Cheng, and Wei Peng. Timing Matters Twice: When to Query and When
+to Skip in Flow-Matching On-Policy Distillation.arXiv preprint arXiv:2610.34191, 2026. arXiv: https:
+//arxiv.org/abs/2610.34191.
+Wenkai Yang, Weijie Liu, Ruobing Xie, Kai Yang, Saiyong Yang, and Yankai Lin. Learning beyond Teacher:
+Generalized On-Policy Distillation with Reward Extrapolation.arXiv preprint arXiv:2602.12125, 2026. arXiv:
+https://arxiv.org/abs/2602.12125.
+Haotian Ye, Kaiwen Zheng, Jiashu Xu, Puheng Li, Huayu Chen, Jiaqi Han, Sheng Liu, Qinsheng Zhang, Hanzi
+Mao, Zekun Hao, Prithvijit Chattopadhyay, Dinghao Yang, Liang Feng, Maosheng Liao, Junjie Bai, Ming-Yu
+Liu, James Zou, and Stefano Ermon. Data-regularized Reinforcement Learning for Diffusion Models at Scale.
+arXiv preprint arXiv:2512.04332, 2025a. arXiv:https://arxiv.org/abs/2512.04332.
+Junyan Ye, Dongzhi Jiang, Zihao Wang, Leqi Zhu, Zhenghao Hu, Zilong Huang, Jun He, Zhiyuan Yan, Jinghua
+Yu, Hongsheng Li, Conghui He, and Weijia Li. Echo-4o: Harnessing the Power of GPT-4o Synthetic Images for
+Improved Image Generation.arXiv preprint arXiv:2508.09987, 2025b. arXiv:https://arxiv.org/abs/2508.09987.
+Kaiyang Ye, Yuan Ge, Junxiang Zhang, Bei Li, Ziming Zhu, Haishu Zhao, Xiaoqian Liu, Chenglong Wang, Jingbo
+Zhu, Zhengtao Yu, and Tong Xiao. FlowCTS: On-policy Continuous Trajectory Supervision of Flow Models.
+arXiv preprint arXiv:2607.24522, 2026a. arXiv:https://arxiv.org/abs/2607.24522.
+Keming Ye, Zhipeng Huang, Canmiao Fu, Qingyang Liu, Jiani Cai, Zheqi Lv, Chen Li, Jing Lyu, Zhou Zhao,
+and Shengyu Zhang. UnicEdit-10M: A Dataset and Benchmark Breaking the Scale-Quality Barrier via
+Unified Verification for Reasoning-Enriched Edits. InIEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pp. 37279–37289. IEEE, 2026b. arXiv:https://arxiv.org/abs/2512.02790.
+Yejy53. Nano-consistent-150k. Dataset release, 2025. URL https://huggingface.co/datasets/Yejy53/
+Nano-consistent-150k.
+27
+[PDF page 28]
+TianweiYin, MichaëlGharbi, TaesungPark, RichardZhang, EliShechtman, FrédoDurand, andWilliamT.Freeman.
+Improved Distribution Matching Distillation for Fast Image Synthesis. InAdvances in Neural Information
+Processing Systems, volume 37, pp. 47455–47487. Curran Associates, Inc., 2024a. doi: 10.52202/079017-1505.
+arXiv:https://arxiv.org/abs/2405.14867.
+Tianwei Yin, Michaël Gharbi, Richard Zhang, Eli Shechtman, Frédo Durand, William T. Freeman, and Taesung
+Park. One-step Diffusion with Distribution Matching Distillation. InIEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pp. 6613–6623. IEEE, 2024b. doi: 10.1109/cvpr52733.2024.00632. arXiv:
+https://arxiv.org/abs/2311.18828.
+Qifan Yu, Wei Chow, Zhongqi Yue, Kaihang Pan, Yang Wu, Xiaoyang Wan, Juncheng Li, Siliang Tang, Hanwang
+Zhang, and Yueting Zhuang. AnyEdit: Mastering Unified High-Quality Image Editing for Any Idea. In
+IEEE/CVF Conference on Computer Vision and Pattern Recognition, pp. 26125–26135. IEEE, 2025. doi:
+10.1109/cvpr52734.2025.02433. arXiv:https://arxiv.org/abs/2411.15738.
+Z-Image Team, Huanqia Cai, Sihan Cao, Ruoyi Du, Peng Gao, Aiming Hao, Steven Hoi, Zhaohui Hou, Shijie
+Huang, Dengyang Jiang, Yuming Jiang, Xin Jin, Liangchen Li, Zhen Li, Zhong-Yu Li, David Liu, Dongyang
+Liu, Qilong Wu, Feng Yu, Zechao Zhan, Chi Zhang, Shifeng Zhang, Ruikai Zhou, and Shilin Zhou. Z-Image:
+An Efficient Image Generation Foundation Model with Single-Stream Diffusion Transformer.arXiv preprint
+arXiv:2511.22699, 2025. arXiv:https://arxiv.org/abs/2511.22699.
+Hui Zhang, Juntao Liu, Zongkai Liu, Liqiang Niu, Fandong Meng, Zuxuan Wu, and Yu-Gang Jiang. WeEdit: A
+Dataset, Benchmark and Glyph-Guided Framework for Text-centric Image Editing. InEuropean Conference
+on Computer Vision, volume 17070 ofLecture Notes in Computer Science, pp. 488–507. Springer, 2026a. doi:
+10.1007/978-3-032-37013-6_26. arXiv:https://arxiv.org/abs/2603.11593.
+Jiawei Zhang, Ziyu Wan, Nanye Ma, Long Zhao, Dong Chen, Hongyu Liu, Qifeng Chen, and Dongdong Chen.
+Simplifying and Improving On-Policy Distillation for Few-Step Diffusion.arXiv preprint arXiv:2610.18472,
+2026b. arXiv:https://arxiv.org/abs/2610.18472.
+Shiyi Zhang, Mushui Liu, Yunze Tong, Wanggui He, Siyu Zou, Jinlong Liu, Yunlong Yu, Jian Song, Hao Jiang,
+Pipei Huang, and Bo Zheng. Self-OPD: On-Policy Distillation for Flow Matching Models without Teacher.
+arXiv preprint arXiv:2608.26872, 2026c. arXiv:https://arxiv.org/abs/2608.26872.
+Zhenxing Zhang, Jiayan Teng, Wenxu Wu, Zhuoyi Yang, Jiazheng Xu, Wendi Zheng, Jie Tang, Dan Guo, and
+Meng Wang. GFD-OPD: Guidance-Folded On-Policy Distillation of Diffusion Models Across Scales.arXiv
+preprint arXiv:2609.39692, 2026d. arXiv:https://arxiv.org/abs/2609.39692.
+Kaiwen Zheng, Huayu Chen, Haotian Ye, Haoxiang Wang, Qinsheng Zhang, Kai Jiang, Hang Su, Stefano Ermon,
+Jun Zhu, and Ming-Yu Liu. DiffusionNFT: Online Diffusion Reinforcement with Forward Process. InInternational
+Conference on Learning Representations, pp. 134129–134150, 2026. arXiv:https://arxiv.org/abs/2509.16117.
+Linqi Zhou, Stefano Ermon, and Jiaming Song. Inductive Moment Matching. InInternational Conference on
+Machine Learning, volume 267 ofProceedings of Machine Learning Research, pp. 78651–78686. PMLR, 2025.
+arXiv:https://arxiv.org/abs/2503.07565.
+Mingyuan Zhou, Huangjie Zheng, Zhendong Wang, Mingzhang Yin, and Hai Huang. Score identity Distillation:
+Exponentially Fast Distillation of Pretrained Diffusion Models for One-Step Generation. InInternational
+Conference on Machine Learning, volume 235 ofProceedings of Machine Learning Research, pp. 62307–62331.
+PMLR, 2024. arXiv:https://arxiv.org/abs/2404.04057.
+Wei Zhou, Xiongwei Zhu, Lingdong Kong, Bo Chen, Lei Zhang, Yongyuan Liang, Xiaoxia Hou, Tian Ye, Xian
+Sun, Yingshuo Wang, Linfeng Li, Shengqiong Wu, Leigang Qu, Feng Li, Wei Liu, Julian McAuley, and Tat-
+Seng Chua. On-Policy Self-Distillation in Diffusion Models.arXiv preprint arXiv:2608.24646, 2026a. arXiv:
+https://arxiv.org/abs/2608.24646.
+Wei Zhou, Xiongwei Zhu, Zelin Xu, Bo Dong, Lixue Gong, Yongyuan Liang, Meng Chu, Leigang Qu, Lingdong
+Kong, Wei Liu, and Tat-Seng Chua. DanceOPD: On-Policy Generative Field Distillation.arXiv preprint
+arXiv:2606.27377, 2026b. arXiv:https://arxiv.org/abs/2606.27377.
+Yuanzhi Zhu, Xi Wang, Stéphane Lathuilière, and Vicky Kalogeiton. Diffusion Reinforcement Learning via Centered
+Reward Distillation.arXiv preprint arXiv:2603.14128, 2026. arXiv:https://arxiv.org/abs/2603.14128.
+28

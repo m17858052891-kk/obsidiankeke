@@ -1,0 +1,2185 @@
+[PDF page 1]
+FedBARE: Server-Side Recalibration for
+Federated Open-Set Semi-Supervised Learning
+You Rim Choi
+Seoul National University
+yrchoi@snu.ac.kr
+Seojun Heo
+Seoul National University
+seodalzzz@snu.ac.kr
+Subeom Park
+Seoul National University
+sbpark7@snu.ac.kr
+Hyung-Sin Kim
+Seoul National University
+hyungkim@snu.ac.kr
+Abstract
+In federated learning, obtaining reliable client labels is
+costly. A practical semi-supervised configuration therefore
+combines a small labeled server set with unlabeled client
+data, which may contain classes absent from the server
+labels. This federated open-set semi-supervised learning
+(FOSSL) setting faces class-biased pseudo-labeling of out-
+of-distribution (OOD) samples and limited coverage of la-
+beled negatives for OOD rejection. We propose FedBARE
+(Federated Balancing and Reference Supervision), which
+recalibrates a closed-set classifier and a one-vs-all (OVA)
+detector after each aggregation using only the server’s la-
+beled data. Competitive-Response Balancing (CRB) pe-
+nalizes imbalance across classifier outputs in their mean
+response to labeled samples of competing known classes.
+Geometric Reference Supervision (GRS) constructs positive
+and negative feature references for each OVA head from the
+geometry of labeled features, with the negative-reference
+radius set by the nearest competing class. Both losses up-
+date only their respective heads, require no external OOD
+data, and add no client computation or communication;
+clients use confidence-based pseudo-labeling and soft de-
+tector consistency. Across 12 CIFAR-10/100 settings with
+IID and non-IID clients, FedBARE improves accuracy and
+AUROC over our reproduction of FedOpenMatch by 6.1
+and 22.0 percentage points on average. On SVHN it im-
+proves AUROC over the strongest baseline at comparable
+accuracy. Ablations and pseudo-label analyses support the
+complementary benefits of CRB and GRS.
+1. Introduction
+In federated learning, participating devices or institutions,
+called clients, train a model on locally held data. A server
+aggregates their updates into a global model and sends it
+back for the next round [18]. When labeling images at every
+client is impractical, the server can maintain a small labeled
+set while clients learn from unlabeled images [4, 12]. We
+study federated open-set semi-supervised learning (FOSSL)
+in this labels-at-server setting [17]. Client images may be-
+long to known classes represented in the server’s labeled set
+(in-distribution, ID) or to unknown classes outside it (out-
+of-distribution, OOD). Clients also differ in which classes
+they hold and in how many unknowns they contain, so their
+data are non-IID. The goal is to learn from these distributed
+images while recognizing known classes and rejecting un-
+knowns.
+Unknown images pose a problem even before inference.
+A client can use the global model’s confident prediction as
+a training target, or pseudo-label. For an unknown image,
+every known-class label is wrong, yet the model can still
+assign one with high confidence. Fig. 1(a) illustrates the
+problem in a CIFAR-10 run with six known animal classes
+and four unknown vehicle classes. Images from distinct
+unknown classes can receive the same known-class label,
+cat. Evaluated over all 100 client pools after plain server
+fine-tuning, the broadcast classifier would select 89% of un-
+known vehicle images, but only 61% of known animal im-
+ages with their correct labels. Such concentration is known
+from centralized semi-supervised learning [7]; here it per-
+sists right after the server has used its verified labels, and
+the resulting targets guide client updates that have no la-
+beled supervision to correct them.
+Rejecting unknowns poses a second problem. A class-
+wise one-vs-all (OV A) detector tests whether an image be-
+longs to the class predicted by the classifier [21, 22]. For
+OV A headk, server labels provide positives from classk
+and negatives from the other known classes. These nega-
+tives cluster in directions toward those classes, while un-
+known images can lie in directions with little labeled cover-
+1
+arXiv:2611.40276v1  [cs.LG]  30 Nov 2026
+[PDF page 2]
+Selected as k, not k (	×103 )
+20
+%ofthe client pool
+15
+10
+5
+0
+30
+20
+10
+0
+40
+bird cat deer dog frog horse
+Pseudo-label class k
+Aggregated
+Plain finetune
+FedBARE(CRB)
+@1,000 round
+𝛼= 0.3
+CRBPlainAgg.
+0.380.890.92Unknown selected
+0.630.610.53Known selected: correct
+0.130.140.15Known selected: incorrect
+0.620.450.41Pseudo-labelaccuracy
+Unknown
+Other known
+truckshipautomobileairplane
+Unknown
+60% 99% 90% 99%
+Confidently
+classifiedas“cat”
+Known
+cat
+θ= ~12°
+𝝁𝒌 Normalized Mahalanobisdistance
+1x 10x 100x
+Class-klabels
+at the server
+Positives for head k
+FedBARE
+Negativereferences
+Other ID classes
+Server labels
+Negative candidates
+for head k
+OOD samples
+θ= 90°
+×
+Held-out 
+class-k
+OOD
+ID
+Median Radii
+Toward
+otherclasses
+(b)
+(a)
+Figure 1.Two challenges motivatingF edBARE.Single-run di-
+agnostics on CIFAR-10 with 6 ID classes, 4 OOD classes, and 40
+labeled samples per ID class at the server, under a non-IID Dirich-
+let partition withα= 0.3. (a) Unknown images misclassified as
+cat(top) and incorrect pseudo-label counts by assigned class (bot-
+tom). Bars and the inset compare the aggregated model (Aggre-
+gated), supervised server fine-tuning (Plain), and fine-tuning with
+CRB. Percentages below the example images indicate the frac-
+tion of images in each unknown class selected withcatas their
+pseudo-label (confidence≥0.95) under Aggregated. (b) Limited
+coverage of labeled negatives for OV A headk, with GRS negative
+references.
+age (Fig. 1(b)).
+What more can the server learn from its labels before
+the next broadcast? A labeled image of classjcarries evi-
+dence for both problems. Thelogitof each competing class
+k̸=jmeasures how strongly that output responds to a ver-
+ified non-member, and the image’sfeature vectormarks a
+valid negative location for OV A headk. SemiFL and Fe-
+dOpenMatch already fine-tune the global model after aggre-
+gation [4, 17], and FedOpenMatch adjusts logits for posi-
+tive–negative imbalance within each OV A head [17]. Going
+further,F edBARE(Federated Balancing and Reference
+Supervision)turns both signals into objectives for the same
+server update: it (1) balances how each classifier output re-
+sponds to the other known classes and (2) extends class-
+wise rejection supervision beyond the observed negatives.
+•Competitive-Response Balancing (CRB).Cross-
+entropy favors the correct class on each labeled image,
+but an additive preference for one classifier output also
+raises its logit on images from other known classes.
+CRB measures this preference as each output’s mean
+logit over verified non-members, averaged within each
+competing class and weighted equally across classes,
+and penalizes the variance of these means across outputs.
+Unlike post-hoc corrections estimated from off-target
+logits [24], the penalty acts before the classifier generates
+the next round’s client pseudo-labels. In the single-round
+diagnostic of Fig. 1(a), CRB sharply reduces the con-
+centration oncat, so fewer unknown images pass the
+confidence threshold, while correct selection of known
+images is preserved.
+•Geometric Reference Supervision (GRS).For each
+OV A head, GRS pairs two kinds of references in whitened
+feature space. Negative references lie along uniformly
+drawn directions on a shell whose radius encloses the
+Gaussian reference region of the nearest competing class
+(Fig. 1(b)), extending rejection supervision to directions
+without labeled negatives. Positive references follow di-
+rections observed within the target class, in the radial
+band between its labeled features and the Gaussian refer-
+ence scale, so that the expanded rejection coverage does
+not erode the head’s positive supervision. Unlike synthe-
+sized outlier features for OOD detection [5, 13, 25], each
+GRS negative carries a rejection target for one head only,
+so it remains valid supervision even where its location is
+plausible for another known class.
+Both objectives use only the server’s labeled data and
+update their respective heads. They require no exter-
+nal unknown-class examples and add no client computa-
+tion or communication to the classifier–detector pipeline.
+Clients select pseudo-labels using classifier confidence
+alone and train the detector only through soft open-
+set consistency regularization (SOCR) across augmented
+views [22]. Together with the supervised server losses,
+these updates shape subsequent feature learning and client
+pseudo-labeling.
+Across 12 CIFAR-10/100 settings with IID and non-IID
+clients,FedBAREimproves known-class accuracy by 6.1
+percentage points (pp) and AUROC by 22.0 pp on average
+over reproduced FedOpenMatch, with maximum gains of
+13.0 and 40.2 pp, respectively. On SVHN with ResNet-
+18, it also improves AUROC over the strongest baseline
+while maintaining comparable accuracy. Component abla-
+tions and pseudo-label analyses support the complementary
+benefits of CRB and GRS.
+2
+[PDF page 3]
+2. Related Work
+2.1. Federated Open-Set Semi-Supervised Learning
+Labels-at-server federated semi-supervised learning (SSL)
+places a small labeled dataset at the server while clients hold
+only unlabeled data [4, 12]. SemiFL [4] is a representative
+method that alternates supervised server fine-tuning with
+client training using pseudo-labels generated by the global
+model.
+When client data contain classes absent from the server
+labels, centralized open-set SSL (OSSL) methods [6, 26,
+28] can be adapted by applying supervised losses at the
+server and unlabeled objectives at clients. However, their
+original objectives were designed for joint optimization
+rather than separate training stages. FedOpenMatch [17]
+targets the same labels-at-server FOSSL setting as ours. It
+combines a classifier with a class-wise OV A detector us-
+ing logit adjustment for binary imbalance, gradient stop-
+ping to reduce feature interference, and logit consistency
+regularization (LCR). However, its server objectives do not
+directly correct class-biased classifier responses. This can
+lead to incorrect OOD pseudo-labeling during client train-
+ing. Moreover, verified negatives for each OV A head come
+only from labeled samples of other ID classes. Client-side
+OV A pseudo-negatives are selected based on the detector’s
+own predictions, which may reinforce existing errors rather
+than reliably correct them.
+FedBAREretains the classifier-OV A architecture and al-
+ternating server and client training of FedOpenMatch while
+addressing both limitations through server-side recalibra-
+tion using only labeled ID data.
+2.2. Class Bias in Pseudo-Label Selection
+Prior SSL methods adjust pseudo-label selection through
+class-adaptive thresholds [27, 31] and distribution align-
+ment [1]. In class-mismatch SSL, Han et al. [7] rebal-
+ance high-confidence selections after identifying concen-
+trated OOD pseudo-labels. In FOSSL, these statistics are
+estimated from ID/OOD mixtures and reflect client distribu-
+tions that differ from the server’s labeled distribution. Logit
+adjustment [19] uses class priors, while FedOpenMatch ap-
+plies it to the binary imbalance within OV A heads [17].
+Tang et al. [24] estimate a post-hoc correction from off-
+target logits. CRB instead computes each classifier output’s
+mean logit on labeled examples of other known classes,
+with equal weight per class. It penalizes imbalance across
+outputs using a loss normalized by overall logit variance
+during server training. The correction thus uses only la-
+beled server examples and is incorporated into the broadcast
+model before the next round’s pseudo-label selection.
+2.3. Rejection Supervision without OOD Examples
+Server labels provide each OV A head with negatives
+only at observed feature locations of other known classes
+(Fig. 1(b)). OSSL methods exploit unlabeled data through
+cross-view consistency [22], which we retain, and through
+pseudo-negative mining [6], unknown-class modeling [16,
+28], or score-distribution estimation [26]. In our federated
+adaptations, these unlabeled objectives operate on hetero-
+geneous client pools without concurrent labeled supervi-
+sion. Outlier Exposure [10] requires real auxiliary outliers,
+while VOS [5], NPOS [25], and GCOS [13] synthesize out-
+liers from class-conditional Gaussians, boundary features,
+or Mahalanobis-quantile shells for global ID/OOD separa-
+tion. GRS instead provides class-wise positive and negative
+reference supervision for OV A detector heads using labeled
+feature geometry [3, 15].
+3.F edBARE
+3.1. Overview
+The server holds a small class-balanced labeled ID set
+Ds ={(x i, yi)}Nsi=1, withKclasses. Clients hold un-
+labeled ID/OOD mixtures with non-IID data distributions
+across clients. Our model consists of a feature extractor
+fθ, a closed-set classifierg ϕ, and an OV A detector param-
+eterized byψ, whoseKheads share one MLP. For feature
+h=f θ(x)∈R d, the classifier produces logitsz=g ϕ(h)∈
+RK. Detector headkoutputs binary probabilitiesq k(h) =
+(qkin(h), qkout(h)), denoting classkand not classk, respec-
+tively [21, 22]. We defineP(x) = softmax(g ϕ(fθ(x)))
+andQ k(x) =q k(fθ(x))for image-level predictions. After
+supervised initialization, training alternates client updates,
+FedAvg aggregation [18], and server fine-tuning.
+Server learning.The server uses cross-entropyL CE for
+the classifier and supervised OV A lossLOV Afor the detec-
+tor. LetE B denote the sample average over batchB. For a
+labeled batchB s,
+LOV A=−E Bs
+h
+logQ yin(x) + X
+k∈N(x,y)
+logQ kout(x)i,(1)
+whereN(x, y)combines the detector’s hardest negative
+head, as in [21, 22], with the classifier’s strongest compet-
+ing class. Both selections excludey, and a shared index is
+counted once.FedBAREadds CRB (§3.2) to balance classi-
+fier responses across classes and GRS (§3.3) to extend OV A
+supervision beyond labeled features (Fig. 2).
+Client learning.Letx w1i , xw2i denote two weak views and
+xsi a strong view. Each client caches soft targetsp i =
+softmax(zglobal(xw1i )/T)and confidence masksm i =
+3
+[PDF page 4]
+ResponseBalancing
+1 2 3 4
+Output 𝑘
+Low High
+0
+(a) Competitive-Response Balancing (b) Geometric Reference Supervision
+Negative Shell
+(Uniform Directions)
+Output 𝑘
+Class-biased Response
+ 
+𝑏!,𝑏#
+CRB
+Regularize
+< Mean logits 𝑀!,#	> < 𝑏#	−𝑏%>
+Nearest 
+ID class 𝒋∗
+Update detector 𝜓#
+[𝜌"	,𝑑]
+Positive
+Band
+Figure 2.Server-side recalibration inF edBARE.(a) CRB penalizes imbalance in the off-diagonal column meansb k ofM. Bars show
+centered responsesb k − ¯b. The rightmost diagram shows the balancing target,b k − ¯b= 0. (b) GRS pairs positive referencesR +k
+along labeled residual directions with negative referencesR −k on an isotropic shell of radiusD mink + √d. Each reference supervises its
+corresponding OV A head. Geometry is illustrated in whitened space withˆρ <
+√
+d.
+1[maxk pik ≥τ]from the broadcast model. Both remain
+fixed for the round. The classifier matches cached targets on
+strong views [23], while the detector uses SOCR on weak
+views [22]. For an unlabeled batchB u,
+Lclient =E Bu
+h
+mi ℓcons(pi, P(xsi ))
++λ SOCR
+KX
+k=1
+∥Qk(xw1i )−Q k(xw2i )∥22
+i
+,
+(2)
+whereℓ cons(p, P) =− Pk pk logP k,Tis the temperature,
+andτis the confidence threshold. Both SOCR predictions
+use the current client model and receive gradients. Selection
+uses classifier confidence alone; clients apply no entropy
+minimization or pseudo-negative mining.
+3.2. Competitive-Response Balancing (CRB)
+CRB uses classifier responses to other ID classes as a label-
+derived proxy for class preference, targeting the selection
+bias in Fig. 1(a). For a labeled batch containing at least two
+classes, letJbe the classes present andn j their sample
+counts. Using logitsz i =g ϕ(sg(fθ(xi))), wheresgstops
+gradients, define
+Mjk = 1nj Xi:yi=j zik, b k = 1|J \ {k}|Xj∈J
+j̸=k
+Mjk .(3)
+In Fig. 2(a), rows ofMrepresent true classes and columns
+represent classifier outputs. Averaging each column without
+its diagonal gives the competitive responseb k, with equal
+weight for each competing class.
+Proposition 1(Competitive responses and prediction in-
+variance).For a fixed labeled batch, competitive responses
+have the following properties.
+(i)Under shiftsz ′k(x) =z k(x) +δ k, whereδ∈R K is
+shared across inputs, letP ′(x) = softmax(z′(x)). Then
+b′k −b ′ℓ = (bk −b ℓ) +δ k −δ ℓ,
+log P ′k(x)P ′ℓ(x) = log Pk(x)Pℓ(x) +δ k −δ ℓ. (4)
+(ii)For arbitraryc i ∈R, the shiftz ′ik =z ik +c i leaves
+everyP(x i)unchanged. If allKclasses occur in the batch,
+there exist such shifts for which all competitive responsesb′k
+are equal.
+Part (i) links additive class preferences to competitive-
+response contrasts and prediction odds. Letv i denote the
+input to the classifier’s final linear layer, which has no bias,
+and writez i =W vi. Thenb k =w ⊤k ¯v¬k, where¯v¬k av-
+erages the feature means of other classes in the batch with
+equal weight. Thusb k measures the classifier’s average re-
+sponse to other-class features through its learned weights.
+Part (ii) shows that response balance can change without af-
+fecting softmax predictions; we therefore evaluate selection
+rates and pseudo-label accuracy.
+With ¯b=K −1 Pk bk, the bars labeledb k −¯bin Fig. 2(a)
+visualize response imbalance. CRB penalizes their disper-
+sion,
+LCRB =
+1
+K
+PK
+k=1(bk − ¯b)2
+V+ϵ , V= Var i,k(zik),(5)
+whereVis the variance over all batch logits andϵ >0en-
+sures numerical stability. TheBalancing targetin Fig. 2(a)
+illustratesb k −¯b= 0for every output. We differentiate both
+4
+[PDF page 5]
+numerator and denominator to respect the loss’s invariance
+to uniform logit rescaling whenϵ= 0. The denominator
+also contributes gradients to true-class logits excluded from
+bk. We detach features to recalibrate classifier responses
+without directly reshaping the shared representation; super-
+vised server losses continue to train the feature extractor.
+The proof and gradient analysis are provided in the supple-
+mentary material.
+3.3. Geometric Reference Supervision (GRS)
+GRS addresses the limited negative coverage in Fig. 1(b)
+using labeled feature geometry. It pairs negative references
+R−k that broaden rejection coverage with positive refer-
+encesR +k that preserve class-ksupervision along observed
+within-class directions (Fig. 2(b)).
+Feature geometry.Fromd-dimensional server features,
+we estimate class meansµ k and a shared within-class co-
+varianceS. We stabilize the covariance using Oracle Ap-
+proximating Shrinkage (OAS) [3],
+bΣ = (1−γ)S+γ tr(S)d I+ηI.(6)
+Hereγis determined by OAS from labeled residuals, and
+η >0is a small fixed diagonal jitter for numerical sta-
+bility. LetLbe the lower-triangular Cholesky factor satis-
+fying bΣ =LL ⊤. We use the Mahalanobis distance [15],
+dM (h, µk) =∥L −1(h−µ k)∥2. ForH∼ N(µ k, bΣ),
+E[dM (H, µk)2] =d, giving the root-mean-square radius√
+das our reference scale.
+Positive referencesR +k .Positive references retain ob-
+served within-class directions and provide supervision
+across the radial band between labeled features and the
+Gaussian reference scale
+√
+d. Letˆρdenote an upper quan-
+tile of labeled distancesd M (hi, µyi ), pooled across classes.
+For a labeled featureh i of classkwith nonzero residual,
+we use its unit whitened directionu k,i and sample a Maha-
+lanobis radiusr,
+uk,i = L−1(hi −µ k)dM (hi, µk) , h +k,i =µ k +rLu k,i,
+r∼ U
+ 
+min(ˆρ,
+√
+d),max(ˆρ,
+√
+d)
+
+.
+(7)
+The sampled offsets are mapped back to the original feature
+space throughL, yielding the green references in Fig. 2(b).
+We retain a candidate inR +k only if its nearest class mean
+underd M isµ k, and assign it a positive target for head
+k. They complement the expanded rejection supervision by
+reinforcing positive predictions of headkalong observed
+within-class directions.
+Negative referencesR −k .We construct negative refer-
+ences to supervise rejection across directions at a distance
+anchored to the nearest other ID class. For headk, letj ∗
+denote such a class underd M . We sample directions uni-
+formly in whitened space and set the radius using the dis-
+tance toµ j∗ and the Gaussian reference spread,
+Dmink = minj̸=k dM (µk, µj), r k =D mink + √d,
+h−k =µ k +r kLu, u∼Unif(S d−1). (8)
+HereS d−1 is the unit sphere inR d, andLmaps the sampled
+offsets back to the original feature space. The termD mink
+measures the distance to the nearest competing mean, while√
+daccounts for that class’s Gaussian reference spread. The
+orange triangles in Fig. 2(b) illustrate the resulting shell of
+Mahalanobis radiusr k. Each sample entersR −k and re-
+ceives a negative target only for headk. These references
+need not lie outside every ID class and are not assigned
+global OOD labels.
+Proposition 2(Geometry of the negative-reference radius).
+Fix an OVA headk, and letj ∗ ∈arg min j̸=k dM (µk, µj)
+be a nearest other ID class. For any radiusR≥0, define
+the reference ellipsoid
+Bj(R) ={h∈R d :d M (h, µj)≤R}.
+The radiusr k =D mink + √dsatisfies
+rk = minj̸=k suph∈Bj (√d) dM (h, µk).(9)
+LetX∼ N(µ j∗ , bΣ)follow the Gaussian reference model
+of classj ∗, and define its root-mean-square distance from
+µk ass k =
+p
+E[dM (X, µk)2]. Then
+sk =
+q
+(Dmink )2 +d, s k ≤r k ≤ √2s k.(10)
+Thusr k is the smallest Mahalanobis radius centered at
+µk that encloses the reference ellipsoid of classj ∗. More-
+over, it is at most
+√
+2times that class’s root-mean-square
+distance fromµ k. The proof is provided in the supplemen-
+tary material.
+Reference loss.GRS combines positive and negative ref-
+erence supervision,
+LGRS =−
+X
+k:|R +k |>0
+P
+h∈R+k logq kin(h)
+|R+k |
+−
+X
+k:|R −k |>0
+P
+h∈R−k logq kout(h)
+|R−k | .
+(11)
+5
+[PDF page 6]
+Positive and negative terms are averaged separately for each
+head, with empty reference sets omitted. Reference features
+are detached, so GRS updates only the detector parame-
+tersψ. Because the heads share a detector MLP, an update
+driven by one head can also affect other heads’ predictions.
+3.4. Server-Side Recalibration
+After aggregation, the server fine-tunes with
+Lserver =L CE +λ OV ALOV A
++λ CRBLCRB +λ GRSLGRS. (12)
+Before each server fine-tuning epoch that uses GRS, we re-
+estimate(µ k, bΣ,ˆρ)from the current labeled features. The
+geometry remains fixed within the epoch, while references
+R±k are resampled at every optimization step. CRB adds
+constraints across classifier outputs, while GRS adds detec-
+tor targets beyond labeled features. Both use only server
+labels and update their respective branches without directly
+updating the feature extractor. Supervised server losses and
+client objectives continue to train the backbone. The branch
+updates change subsequent supervised feature gradients. In
+the next round, the recalibrated classifier supplies cached
+targets and confidence masks, while the recalibrated detec-
+tor influences client feature learning through SOCR. The
+added objectives require no external OOD data or additional
+client computation or communication. Implementation de-
+tails are provided in the supplementary material.
+At inference, the classifier selects an ID class and its
+OV A head supplies the OOD score,
+ˆy(x) = arg max
+k
+zk(x), a(x) =Q ˆy(x)out (x).(13)
+Larger scores indicate stronger evidence for rejection.
+4. Experiments
+4.1. Experimental Setup
+Datasets and backbones.We evaluate on CIFAR-
+10/100 [14] and SVHN [20]. CIFAR-10 uses 6 known ani-
+mal classes and 4 unknown vehicle classes and CIFAR-100
+uses 55/45 and 80/20 known/unknown class splits. SVHN
+uses digits 0–5 as known and 6–9 as unknown. We use
+40 server labels per known class on CIFAR, with an ad-
+ditional 20-label setting for CIFAR-10, and 20 on SVHN.
+The remaining training images form the client pools. We
+use WRN-28-2 [30] for CIFAR. For SVHN, we use ResNet-
+18 [8] adapted for32×32images.
+Federated setting and implementation.We simulate 100
+clients with 10 randomly selected per round, using IID or
+Dirichlet partitions (α∈ {0.3,0.1}) over known and un-
+known classes. After 500 epochs of supervised server ini-
+tialization, we train for 2,500 communication rounds on CI-
+FAR and 1,000 on SVHN. Each round consists of five local
+training epochs, FedAvg aggregation [18], and three server
+fine-tuning epochs. We implement federated training using
+the Flower framework [2]. Further implementation details,
+baseline reproduction details, and additional results are pro-
+vided in the supplementary material.
+Baselines.We compare with SemiFL [4], FedOpen-
+Match [17], and federated adaptations of FixMatch [23],
+SCOMatch [28], ProSub [26], and SSB [6]. These adap-
+tations apply supervised losses at the server and unlabeled
+objectives at clients. Class splits, label budgets, client par-
+titions, and backbones are matched across methods.
+Evaluation protocol.We report top-1 accuracy on known-
+class test images and OOD detection AUROC. Seen OOD
+classes are present in the unlabeled client pools. Unseen
+OOD evaluation uses CIFAR-10/100, SVHN, LSUN [29],
+ImageNet-30 [11], and Gaussian noise, excluding each
+model’s training dataset. Overall AUROC equally weights
+seen-OOD AUROC and the mean AUROC across unseen
+datasets. We use maximum softmax probability (MSP) [9]
+for SemiFL and FedFixMatch. Other baselines follow the
+OOD scoring rules in their original implementations, while
+FedBAREuses scores from its OV A detector. All methods
+are evaluated with their EMA models.
+4.2. Main Results
+Table 1 compares known-class accuracy and overall AU-
+ROC across the CIFAR settings.FedBAREachieves the
+highest mean accuracy and AUROC in most settings, and no
+baseline outperforms it on both metrics in any setting. On
+CIFAR-10, its AUROC margin over the strongest baseline is
+larger atα= 0.1than under IID partitioning, highlighting
+its effectiveness under strong client heterogeneity.
+Compared with reproduced FedOpenMatch [17],Fed-
+BAREimproves AUROC across all settings, with gains of
+26.7–40.2 percentage points (pp) on CIFAR-10 and 6.8–
+26.0 pp on CIFAR-100. The upper end comes from the
+55/45 split withα= 0.1, where FedOpenMatch’s AU-
+ROC stays at chance in all three runs (6.8–14.4 pp oth-
+erwise). Known-class accuracy also improves except on
+CIFAR-10 with 20 labels per class andα= 0.1. Here,Fed-
+BAREhas 3.2 pp lower mean accuracy but 26.7 pp higher
+AUROC, with a smaller accuracy standard deviation across
+runs (1.2 versus 2.3 pp). We also observe pronounced AU-
+ROC fluctuations during training in several FedOpenMatch
+runs. These results highlight the importance of evaluating
+unknown rejection alongside known-class classification.
+SemiFL [4] exhibits training collapse in some open-set
+runs despite supervised server updates. This illustrates
+that support for unlabeled clients alone does not ensure ro-
+bust learning from open-set data. The federated adapta-
+tions of SCOMatch and ProSub are less competitive overall.
+SCOMatch couples selected OOD pseudo-examples with
+known-class supervision, while ProSub uses labeled exam-
+6
+[PDF page 7]
+Table 1. Known-class accuracy and overall AUROC (AUC) on CIFAR-10/100, reported in %. Each cell shows the mean (top) and standard
+deviation (bottom) over three independent runs. The best result in each row is inboldand the second best is underlined , compared
+separately for Acc. and AUC.
+Client
+Partitioning
+SemiFL FedFixMatch FedSCOMatch FedProSub FedSSB FedOpenMatch F edBARE
+Acc. AUC Acc. AUC Acc. AUC Acc. AUC Acc. AUC Acc. AUC Acc. AUC
+CIFAR-10 6/4, 20 Labels/Class
+IID 38.9 45.3 76.6 40.1 69.5 47.3 39.2 59.3 81.4 91.5 72.9 62.2 85.9 92.8(±9.7) (±7.4) (±11.2) (±5.9) (±0.7) (±3.6) (±19.3) (±15.3) (±3.3) (±3.4) (±8.4) (±7.2) (±0.8) (±3.4)
+α=0.3 27.4 49.5 65.0 41.5 60.4 46.6 31.9 48.0 64.4 79.2 65.7 47.5 71.0 87.7(±18.5) (±5.8) (±1.1) (±16.5) (±2.3) (±4.0) (±4.9) (±4.0) (±1.1) (±8.6) (±10.3) (±1.7) (±3.7) (±3.0)
+α=0.1 16.7 49.9 53.9 49.4 52.3 53.9 25.9 37.6 51.6 71.2 63.451.4 60.2 78.1(±0.0) (±3.7) (±0.4) (±2.9) (±4.3) (±2.6) (±2.2) (±9.4) (±2.8) (±1.3) (±2.3) (±5.8) (±1.2) (±4.1)
+CIFAR-10 6/4, 40 Labels/Class
+IID 50.3 38.1 86.3 56.9 75.2 52.4 62.3 75.0 87.7 91.7 76.2 59.6 89.090.0(±31.0) (±14.2) (±1.1) (±6.2) (±0.7) (±2.7) (±3.2) (±1.6) (±1.1) (±1.4) (±10.5) (±12.5) (±1.0) (±0.9)
+α=0.3 51.9 51.5 74.5 51.6 65.8 54.2 51.5 56.7 74.8 87.8 74.1 64.4 79.3 91.8(±30.7) (±9.6) (±2.4) (±5.1) (±1.3) (±3.5) (±2.1) (±0.6) (±3.0) (±3.4) (±3.1) (±5.6) (±1.1) (±0.4)
+α=0.1 16.7 44.1 65.5 56.0 59.6 55.2 43.1 43.5 65.5 74.9 68.2 52.2 69.5 84.0(±0.0) (±11.8) (±1.0) (±2.4) (±1.7) (±3.3) (±3.4) (±8.0) (±2.2) (±1.8) (±4.4) (±4.3) (±1.7) (±4.8)
+CIFAR-100 55/45, 40 Labels/Class
+IID 63.1 68.3 66.4 68.0 66.6 65.1 60.5 75.9 69.0 76.3 62.7 72.3 70.4 79.1(±0.4) (±0.6) (±0.8) (±1.1) (±1.7) (±0.9) (±0.5) (±0.3) (±0.7) (±2.7) (±0.7) (±1.2) (±0.7) (±0.2)
+α=0.3 61.2 67.6 63.6 65.3 64.2 61.5 58.7 75.3 66.7 74.8 62.4 64.3 67.3 78.7(±0.5) (±0.3) (±1.0) (±2.8) (±0.8) (±1.3) (±1.4) (±0.9) (±0.9) (±2.3) (±1.8) (±14.0) (±1.0) (±1.3)
+α=0.1 59.5 65.2 60.3 65.7 61.8 64.4 57.8 71.7 63.5 73.0 59.3 50.0 64.0 76.0(±1.1) (±1.7) (±1.2) (±0.7) (±1.1) (±1.1) (±1.0) (±1.0) (±0.6) (±1.8) (±1.6) (±0.0) (±0.4) (±2.0)
+CIFAR-100 80/20, 40 Labels/Class
+IID 56.8 66.1 59.7 62.2 58.0 57.8 49.7 73.8 60.6 75.1 53.4 63.8 63.5 75.5(±1.0) (±1.2) (±0.3) (±0.6) (±0.5) (±2.4) (±1.0) (±1.9) (±0.4) (±2.3) (±0.5) (±3.1) (±0.6) (±1.1)
+α=0.3 54.1 64.7 56.3 60.5 56.5 57.4 48.1 71.7 57.3 72.6 53.0 64.8 60.3 73.7(±0.5) (±0.2) (±0.5) (±0.9) (±0.9) (±2.5) (±0.1) (±0.4) (±0.2) (±1.8) (±0.7) (±1.9) (±0.6) (±2.8)
+α=0.1 52.4 61.2 52.8 60.7 53.7 58.6 46.5 70.1 54.5 70.6 52.2 62.3 56.9 70.9(±0.6) (±1.8) (±0.6) (±2.8) (±0.1) (±1.8) (±0.4) (±2.2) (±1.0) (±1.3) (±0.3) (±2.5) (±1.1) (±1.3)
+Table 2. Known-class accuracy and overall AUROC (AUC) on SVHN (6 known / 4 unknown classes, 20 labels per known class), reported
+in %. Mean (top) and standard deviation (bottom) over three independent runs; best inbold, second best underlined .
+Client
+Partitioning
+SemiFL FedFixMatch FedSCOMatch FedProSub FedSSB FedOpenMatch F edBARE
+Acc. AUC Acc. AUC Acc. AUC Acc. AUC Acc. AUC Acc. AUC Acc. AUC
+SVHN 6/4, 20 Labels/Class
+IID 94.1 80.4 94.9 76.4 95.3 60.7 61.1 73.1 95.8 76.6 71.1 73.9 97.1 82.1(±2.4) (±2.4) (±1.4) (±2.8) (±0.4) (±5.6) (±7.0) (±7.4) (±0.0) (±1.9) (±0.7) (±1.9) (±1.1) (±1.3)
+α=0.3 90.4 82.8 83.8 74.3 90.9 64.5 80.5 73.8 95.177.9 71.8 67.0 94.9 92.8(±0.8) (±4.5) (±14.0) (±2.6) (±1.6) (±5.6) (±3.6) (±7.1) (±0.2) (±0.9) (±2.4) (±12.6) (±2.1) (±4.5)
+α=0.1 84.8 79.3 59.4 69.7 82.7 59.0 75.0 70.9 88.1 80.2 71.5 67.5 88.2 86.8(±4.1) (±4.6) (±4.6) (±2.2) (±3.6) (±3.7) (±3.4) (±0.5) (±6.5) (±3.3) (±4.9) (±12.1) (±4.1) (±5.4)
+ples to anchor its ID subspace and score-distribution esti-
+mates [26, 28]. Both methods were originally designed for
+centralized settings where labeled and unlabeled data are
+jointly available, rather than for separate server and client
+training.
+FedSSB is generally the strongest detection baseline. It
+shares the classifier-OV A structure of our base protocol but
+retains entropy minimization and pseudo-negative mining.
+Compared with FedSSB,FedBAREimproves accuracy by
+0.5–8.6 pp across all CIFAR settings and achieves higher
+AUROC in all non-IID settings. Section 4.3 isolates the
+contributions of CRB and GRS under fixed client training.
+To extend our evaluation beyond CIFAR and WRN-28-2,
+Table 2 reports results on SVHN using ResNet-18. FedSSB
+remains the most accurate baseline.FedBAREis within
+0.2 pp of its accuracy or better and exceeds the best base-
+line AUROC by 1.7–10.0 pp. These results support its ap-
+plicability to a different dataset and backbone with a larger
+feature dimension (512 versus 128).
+4.3. Ablation Studies
+Effect of CRB and GRS.We compare four variants that
+share the client objective (Eq. 2) and differ only in the
+server loss. Base fine-tunes withL CE +λ OV ALOV A, and
+7
+[PDF page 8]
+Table 3. Ablation of CRB and GRS under Dirichletα=0.1. Single
+runs with a shared seed, so values differ from the means in Table 1.
+CIFAR-10(6/4)
+40 labels / class 20 labels / class
+Variant CRB GRS ACC AUROC ACC AUROC
+Base 69.5 80.5 57.8 78.6
++CRB✓70.7 84.7 59.7 78.9
++GRS✓71.386.0 59.0 79.5
+FedBARE✓ ✓71.3 87.7 60.1 81.3
+CIFAR-100(40 labels / class)
+55/45 80/20
+Variant CRB GRS ACC AUROC ACC AUROC
+Base 63.3 73.2 55.9 66.6
++CRB✓63.5 72.5 56.0 65.9
++GRS✓62.778.456.7 68.6
+FedBARE✓ ✓63.776.8 57.7 70.1
++CRB, +GRS, andFedBAREadd the corresponding terms
+of Eq. 12 (Table 3). Base already exceeds the reproduced
+FedOpenMatch in AUROC on CIFAR-10 (Table 1), so we
+credit CRB and GRS only with the gains over Base. CRB
+alone improves accuracy in every setting (0.1–1.9 pp) but
+changes AUROC inconsistently (−0.7to+4.2pp). GRS
+alone improves AUROC in every setting (0.9–5.5 pp) and
+accuracy in three. Combining them improves accuracy by
+0.4–2.3 pp and AUROC by 2.7–7.2 pp over Base, with the
+highest accuracy in all four settings (one tie) and the high-
+est AUROC in three. The exception is CIFAR-100 with 55
+known classes, where GRS alone reaches higher AUROC
+but lower accuracy.
+Interaction of CRB and GRS.Figure 3 decomposes the
+confidence-selected client samples atα= 0.3into correct
+known, mislabeled known, and unknown shares of the client
+pool. Each objective alone roughly halves the selected-
+unknown share of Base (36.7% to 18.0% with CRB and
+17.7% with GRS), and together they reduce it to 8.5%. Each
+also offsets a side effect of the other. CRB alone admits
+more mislabeled known samples and GRS alone slightly
+fewer correct ones, while the combination shows neither.
+Pseudo-label accuracy among selected samples thus rises
+from 48.1% (Base) to 58.6% (+CRB), 62.7% (+GRS), and
+72.6% (FedBARE). This pattern is consistent with the ob-
+jectives correcting different errors. CRB rebalances the
+classifier outputs that select client targets, removing selec-
+tions driven by a preferred class, but leaves each OV A head
+with the same labeled negatives. GRS updates only the de-
+tector and reaches the classifier indirectly, through SOCR
+and the shared features, so its accuracy gains are consistent
+with training on cleaner pseudo-labels. Figure 4 shows a
+similar dependence in seen-OOD AUROC, while accuracy
+
+
+
+	
+  
+"
+
+
+
+	
+
+"
+
+!# ## "#
+(a) Base
+
+
+
+	
+  
+"
+
+
+
+	
+
+"
+
+!# ## "#
+(c) +GRS
+
+
+
+	
+  
+"
+
+
+
+	
+
+"
+
+!# ## "#correct known mislabeled known
+
+
+
+	
+  
+"
+
+
+
+	
+
+"
+
+!# ## "#
+(b) +CRB
+
+
+
+	
+  
+"
+
+
+
+	
+
+"
+
+!# ## "#
+(d) FedBARE(CRB+GRS)
+88.0
+42.3
+9.0
+36.7
+75.6
+44.3
+13.2
+18.0
+65.6
+41.2
+6.8
+17.7
+59.4
+43.1
+7.8
+8.5
+25002500
+25002500
+
+
+
+	
+  
+"
+
+
+
+	
+
+"
+
+!# ## "#unknown
+Figure 3. Composition of the confidence-gated client pools over
+training (CIFAR-10, 40 labels per class, Dirichletα=0.3). Each
+band is the share of the pool that passes the gate: correct known
+(blue), mislabeled known (grey), unknown (red). All shares are
+logged every round during client training. The values beside each
+plot report the mean proportions of each category over the final 75
+rounds (yellow shaded).
+
+
+
+
+
+
+	
+
+
+
+
+
+	
+%$'#!
+
+
+
+ 
+	
+%$'#!
+
+
+
+
+
+
+!
+	
+&""!
+
+
+
+
+
+
+	
+
+
+
+
+
+	
+%$'#!
+
+
+
+ 
+	
+%$'#!
+
+
+
+
+
+
+!
+	
+&""!Base +CRB +GRS FedBARE(CRB+GRS)
+
+
+
+
+
+
+	
+
+
+
+
+
+	
+%$'#!
+
+
+
+ 
+	
+%$'#!
+
+
+
+
+
+
+!
+	
+&""!
+CIFAR-10, 40 labels per class
+𝛼=0.1
+(a) 𝛼=0.1
+
+
+
+
+
+
+	
+
+
+
+
+
+	
+%$'#!
+
+
+
+ 
+	
+%$'#!
+
+
+
+
+
+
+!
+	
+&""!
+(b) 𝛼=0.3
+
+
+
+
+
+
+	
+
+
+
+
+
+	
+%$'#!
+
+
+
+ 
+	
+%$'#!
+
+
+
+
+
+
+!
+	
+&""!
+2500 2500
+25002500
+0 0
+0 0
+Figure 4. Learning curves of the four variants (CIFAR-10, 40 la-
+bels per class,α=0.1,0.3). The top row shows closed-set accu-
+racy and the bottom row shows seen-OOD AUROC. Thin lines are
+per-round values, while thick lines show moving averages.
+curves remain close. Atα= 0.1, CRB alone ends near
+Base, whereasFedBAREends above GRS alone, suggest-
+ing that balanced responses aid detection mainly when the
+heads also receive reference supervision. Atα= 0.3, GRS
+alone andFedBAREfinish close, while Base declines late in
+the illustrated run.
+8
+[PDF page 9]
+5. Conclusion
+We presentedFedBARE, a server-side recalibration method
+for federated open-set semi-supervised learning with labels
+only at the server. Using only these labels and no added
+client cost, CRB balances classifier responses to labeled
+non-members before the next round of pseudo-labeling, and
+GRS supervises each OV A head with positive and nega-
+tive references built from labeled feature geometry. Across
+CIFAR-10/100 and SVHN,FedBAREachieves the highest
+known-class accuracy in most settings and the highest AU-
+ROC in every non-IID setting, and ablations indicate that
+the two objectives correct different pseudo-labeling errors.
+One limitation is that GRS relies on a shared-covariance
+Gaussian geometry estimated from few labels, and its refer-
+ences are geometric targets rather than samples of real un-
+known classes.
+LLM Usage Statement
+We used ChatGPT (OpenAI) and Claude (Anthropic) in this
+work. For writing and editing, the tools generated and re-
+vised English text based on drafts and guidance provided
+by the authors, who reviewed, edited, and approved the
+resulting text. For related work and citations, the tools
+generated draft text and citation candidates, which the au-
+thors reviewed, verified, and approved. For code and im-
+plementation, the authors established the codebase struc-
+ture, within which the tools generated substantial portions
+of the additional implementation and experiment code. The
+authors reviewed and verified the generated code. For ex-
+periments, the tools assisted in refining the authors’ experi-
+ment designs, execution procedures, and analyses of results.
+For figures and visual materials, the tools generated drafts,
+which the authors reviewed, edited, and approved. For re-
+search ideas, the tools assisted in discussing and refining
+ideas, hypotheses, and claims proposed by the authors. We
+provided the full manuscript or major parts of it to OpenAI
+and Anthropic models to obtain reviewer-style feedback.
+No LLM or AI tools were used for synthetic data genera-
+tion, dataset creation, or annotation. The authors take full
+responsibility for all submitted content, regardless of any
+LLM or AI-tool use.
+References
+[1] David Berthelot, Nicholas Carlini, Ekin D. Cubuk, Alex Ku-
+rakin, Kihyuk Sohn, Han Zhang, and Colin Raffel. ReMix-
+Match: Semi-supervised learning with distribution align-
+ment and augmentation anchoring. InInternational Confer-
+ence on Learning Representations, 2020. 3
+[2] Daniel J Beutel, Taner Topal, Akhil Mathur, Xinchi
+Qiu, Javier Fernandez-Marques, Yan Gao, Lorenzo Sani,
+Kwing Hei Li, Titouan Parcollet, Pedro Porto Buarque
+de Gusm ˜ao, and Nicholas D. Lane. Flower: A friendly
+federated learning research framework.arXiv preprint
+arXiv:2007.14390, 2020. 6, 7
+[3] Yilun Chen, Ami Wiesel, Yonina C. Eldar, and Alfred O.
+Hero. Shrinkage algorithms for MMSE covariance estima-
+tion.IEEE Transactions on Signal Processing, 58(10):5016–
+5029, 2010. 3, 5
+[4] Enmao Diao, Jie Ding, and Vahid Tarokh. SemiFL: Semi-
+supervised federated learning for unlabeled clients with al-
+ternate training. InAdvances in Neural Information Process-
+ing Systems, pages 17871–17884, 2022. 1, 2, 3, 6, 5, 9
+[5] Xuefeng Du, Zhaoning Wang, Mu Cai, and Yixuan Li. VOS:
+Learning what you don’t know by virtual outlier synthesis.
+InInternational Conference on Learning Representations,
+2022. 2, 3
+[6] Yue Fan, Anna Kukleva, Dengxin Dai, and Bernt Schiele.
+SSB: Simple but strong baseline for boosting performance
+of open-set semi-supervised learning. InProceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 16068–16078, 2023. 3, 6
+[7] Lu Han, Han-Jia Ye, and De-Chuan Zhan. On
+pseudo-labeling for class-mismatch semi-supervised learn-
+ing.Transactions on Machine Learning Research, 2022. 1,
+3
+[8] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition. InProceed-
+ings of the IEEE conference on computer vision and pattern
+recognition, pages 770–778, 2016. 6
+[9] Dan Hendrycks and Kevin Gimpel. A baseline for detect-
+ing misclassified and out-of-distribution examples in neural
+networks. InInternational Conference on Learning Repre-
+sentations, 2017. 6
+[10] Dan Hendrycks, Mantas Mazeika, and Thomas Dietterich.
+Deep anomaly detection with outlier exposure. InInterna-
+tional Conference on Learning Representations, 2019. 3
+[11] Dan Hendrycks, Mantas Mazeika, Saurav Kadavath, and
+Dawn Song. Using self-supervised learning can improve
+model robustness and uncertainty. InAdvances in Neural
+Information Processing Systems, pages 15663–15674, 2019.
+6
+[12] Wonyong Jeong, Jaehong Yoon, Eunho Yang, and Sung Ju
+Hwang. Federated semi-supervised learning with inter-client
+consistency & disjoint learning. InInternational Conference
+on Learning Representations, 2021. 1, 3
+[13] Daniil Karzanov and Marcin Detyniecki. Geometrically con-
+strained outlier synthesis. InProceedings of the 43rd In-
+ternational Conference on Machine Learning, pages 56259–
+56277, 2026. 2, 3
+[14] Alex Krizhevsky. Learning multiple layers of features
+from tiny images. Technical report, University of Toronto,
+Toronto, ON, Canada, 2009. 6
+[15] Kimin Lee, Kibok Lee, Honglak Lee, and Jinwoo Shin. A
+simple unified framework for detecting out-of-distribution
+samples and adversarial attacks. InAdvances in Neural In-
+formation Processing Systems, pages 7167–7177, 2018. 3,
+5
+[16] Zekun Li, Lei Qi, Yinghuan Shi, and Yang Gao. IOMatch:
+Simplifying open-set semi-supervised learning with joint
+9
+[PDF page 10]
+inliers and outliers utilization. InProceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 15870–15879, 2023. 3
+[17] Hongquan Liu, Chenyu Guo, Yixin Ren, Jihong Guan, and
+Shuigeng Zhou. FedOpenMatch: Towards semi-supervised
+federated learning in open-set environments. InInternational
+Conference on Learning Representations, 2026. 1, 2, 3, 6, 4,
+7
+[18] H. Brendan McMahan, Eider Moore, Daniel Ramage, Seth
+Hampson, and Blaise Ag ¨uera y Arcas. Communication-
+efficient learning of deep networks from decentralized data.
+InProceedings of the 20th International Conference on Arti-
+ficial Intelligence and Statistics, pages 1273–1282, 2017. 1,
+3, 6
+[19] Aditya Krishna Menon, Sadeep Jayasumana, Ankit Singh
+Rawat, Himanshu Jain, Andreas Veit, and Sanjiv Kumar.
+Long-tail learning via logit adjustment. InInternational
+Conference on Learning Representations, 2021. 3
+[20] Yuval Netzer, Tao Wang, Adam Coates, Alessandro Bis-
+sacco, Bo Wu, and Andrew Y Ng. Reading digits in natural
+images with unsupervised feature learning. InNIPS work-
+shop on deep learning and unsupervised feature learning,
+2011. 6
+[21] Kuniaki Saito and Kate Saenko. OV ANet: One-vs-all net-
+work for universal domain adaptation. InProceedings of
+the IEEE/CVF International Conference on Computer Vi-
+sion, pages 9000–9009, 2021. 1, 3
+[22] Kuniaki Saito, Donghyun Kim, and Kate Saenko. Open-
+Match: Open-set semi-supervised learning with open-set
+consistency regularization. InAdvances in Neural Informa-
+tion Processing Systems, 2021. 1, 2, 3, 4
+[23] Kihyuk Sohn, David Berthelot, Nicholas Carlini, Zizhao
+Zhang, Han Zhang, Colin Raffel, Ekin Dogus Cubuk, Alexey
+Kurakin, and Chun-Liang Li. FixMatch: Simplifying semi-
+supervised learning with consistency and confidence. In
+Advances in Neural Information Processing Systems, pages
+596–608, 2020. 4, 6
+[24] Qianying Tang, Yue Cheng, Xiaoyu Guo, Xiang Wei, Shunli
+Zhang, and Witold Pedrycz. Intrinsic logit-based debiasing
+for class-imbalanced semi-supervised learning.Neural Net-
+works, 205:109533, 2027. 2, 3
+[25] Leitian Tao, Xuefeng Du, Jerry Zhu, and Yixuan Li. Non-
+parametric outlier synthesis. InInternational Conference on
+Learning Representations, 2023. 2, 3
+[26] Erik Wallin, Lennart Svensson, Fredrik Kahl, and Lars Ham-
+marstrand. ProSub: Probabilistic open-set semi-supervised
+learning with subspace-based out-of-distribution detection.
+InEuropean Conference on Computer Vision, pages 129–
+147, 2024. 3, 6, 7, 9
+[27] Yidong Wang, Hao Chen, Qiang Heng, Wenxin Hou, Yue
+Fan, Zhen Wu, Jindong Wang, Marios Savvides, Takahiro
+Shinozaki, Bhiksha Raj, Bernt Schiele, and Xing Xie.
+FreeMatch: Self-adaptive thresholding for semi-supervised
+learning. InInternational Conference on Learning Repre-
+sentations, 2023. 3
+[28] Zerun Wang, Liuyu Xiang, Lang Huang, Jiafeng Mao, Ling
+Xiao, and Toshihiko Yamasaki. SCOMatch: Alleviating
+overtrusting in open-set semi-supervised learning. InEuro-
+pean Conference on Computer Vision, pages 217–233, 2024.
+3, 6, 7, 9
+[29] Fisher Yu, Ari Seff, Yinda Zhang, Shuran Song, Thomas
+Funkhouser, and Jianxiong Xiao. LSUN: Construction of
+a large-scale image dataset using deep learning with humans
+in the loop.arXiv preprint arXiv:1506.03365, 2015. 6
+[30] Sergey Zagoruyko and Nikos Komodakis. Wide residual net-
+works.arXiv preprint arXiv:1605.07146, 2016. 6
+[31] Bowen Zhang, Yidong Wang, Wenxin Hou, Hao Wu, Jin-
+dong Wang, Manabu Okumura, and Takahiro Shinozaki.
+FlexMatch: Boosting semi-supervised learning with curricu-
+lum pseudo labeling. InAdvances in Neural Information
+Processing Systems, pages 18408–18419, 2021. 3
+10
+[PDF page 11]
+FedBARE: Server-Side Recalibration for
+Federated Open-Set Semi-Supervised Learning
+Supplementary Material
+This supplement first provides the proofs and gradient
+analysis supporting the main-paper propositions in Sec-
+tion A. Sections B and C present controlled analyses
+of Competitive-Response Balancing (CRB) and Geomet-
+ric Reference Supervision (GRS). Section D describes the
+implementation and training procedure ofFedBARE. Sec-
+tion E documents the baseline implementations. Section F
+presents expanded evaluation.
+A. Proofs and Analysis
+Sections A.1 and A.2 provide the CRB and GRS proofs
+and analyses. Section A.3 describes their indirect feature-
+gradient paths. Their empirical effects are evaluated in Sec-
+tions B and C.
+A.1. CRB: Proofs and Analysis
+A.1.1. Competitive-Response Statistics
+Fix a labeled batch{(x i, yi)}ni=1 withK≥2classifier out-
+puts. LetJbe the represented class set, with|J | ≥2,
+andn j the number of class-jexamples. Writingz ik for the
+output-klogit onx i, define
+J¬k =J \ {k}, M jk = 1nj Xi:yi=j zik,
+bk = 1|J¬k| Xj∈J¬k Mjk , ¯b= 1K KXk=1 bk. (S1)
+HereM jk is the class-conditional mean logit forj∈ Jand
+bk is the competitive response.
+For the bias-free final layerz i =W vi, letv i =v(x i)
+denote its input andw ⊤k rowkofW. Writing¯v j =
+n−1j Pi:yi=j vi, we have
+bk =w ⊤k ¯v¬k,¯v ¬k = 1|J¬k| Xj∈J¬k ¯vj.(S2)
+A.1.2. Class-Dependent Shifts and Prediction Odds
+This proves part (i) of Proposition 1 in the main paper. Let
+z′k(x) =z k(x) +δk, whereδ∈R K is shared across inputs.
+Class-wise averaging gives
+M ′jk = 1nj Xi:yi=j(zik +δ k) =M jk +δ k,(S3)
+and henceb ′k =b k +δ k. Therefore
+b′k −b ′ℓ = (bk −b ℓ) +δ k −δ ℓ.(S4)
+WritingP(x) = softmax(z(x))andP ′(x) =
+softmax(z′(x)), we obtain
+P ′k(x)
+P ′ℓ(x) = exp(zk(x) +δ k)exp(zℓ(x) +δ ℓ)
+= Pk(x)Pℓ(x) exp(δk −δ ℓ). (S5)
+Taking logarithms proves the odds identity, which holds for
+every input, including unknown-class inputs. The response
+identity concerns the fixed labeled batch. This is a logit-
+space sensitivity statement and does not assume an output-
+bias parameter.
+A.1.3. Prediction-Invariant Shifts
+This proves part (ii) of Proposition 1. Letz ′i =z i +c i1,
+wherec i ∈Rand1∈R K is the all-ones vector. Then
+softmax(z′i) = softmax(zi).(S6)
+Thus the batch softmax probabilities and predicted classes
+are unchanged.
+For the conditional equalization claim, assume that all
+Kclasses occur in the fixed batch. This assumption is used
+only for the construction; CRB training does not require full
+class coverage. Choose
+ci = (K−1)(b yi − ¯b).(S7)
+Since each competing class contributes equally,
+b′k =b k + 1K−1 Xj̸=k(K−1)(b j − ¯b)
+=b k −(b k − ¯b) = ¯b.
+(S8)
+The numerator, and hence the CRB loss forϵ >0, is zero
+while batch predictions are preserved.
+Now hold the mappingv(x)fixed and vary onlyW. For
+any vectoruof the same dimension asv(x), the update
+W7→W+1u ⊤ addsu ⊤v(x)to every logit of any in-
+putx. Thus all softmax predictions, cached soft targets, and
+confidence masks remain unchanged, while
+b′k =b k +u ⊤¯v¬k.(S9)
+Under the same full-class assumption, if the class means
+{¯vj}Kj=1 are linearly independent, there existsusatisfying
+u⊤¯vj = (K−1)(b j − ¯b)for everyj. AlongW t =W+
+1
+[PDF page 12]
+t1u⊤,0≤t≤1, the mean response remains ¯b(t) = ¯b.
+WritingN(t) =K −1 Pk(bk(t)− ¯b)2, we obtain
+bk(t) = ¯b+ (1−t)(b k − ¯b),
+N(t) = (1−t) 2N(0). (S10)
+The path equalizes the responses while preserving every
+softmax prediction. Cross-entropy is constant, but the vari-
+ance denominator and weight regularization can change;
+monotone decrease of the normalized CRB loss is not guar-
+anteed.
+Equalizingb k alone therefore does not guarantee im-
+proved pseudo-label selection. With GRS disabled, Sec-
+tion B compares CRB with post-hoc balancing and a row-
+centered variant. The row-centered variant computes both
+CRB terms from
+ezik =z ik − 1K
+KX
+ℓ=1
+ziℓ
+= logP k(xi)− 1K
+KX
+ℓ=1
+logP ℓ(xi).
+(S11)
+This removes common-shift sensitivity. For fixed labeled
+inputs, the objective depends only on their softmax proba-
+bility vectors and cannot change while all of those vectors
+remain unchanged.
+A.1.4. CRB Gradients and Scale Invariance
+For the raw-logit CRB objective, writeLCRB =N/(V+ϵ),
+whereN=K −1 Pk(bk − ¯b)2,¯z= (nK) −1 Pi,k zik, and
+V= (nK) −1 Pi,k(zik −¯z)2. Differentiating both numer-
+ator and denominator gives
+∂LCRB
+∂zik
+= 21[yi ̸=k](b k − ¯b)Kn yi |J¬k|(V+ϵ)
+− 2LCRB(zik −¯z)nK(V+ϵ) . (S12)
+Here1[·]denotes the indicator function. For a true-class
+logitk=y i, the numerator contribution is zero, but the
+denominator contribution can remain nonzero.
+Forϵ= 0andV(z)>0, bothNandVscale quadrati-
+cally, yielding
+LCRB(sz) =L CRB(z), s̸= 0,
+X
+i,k
+zik
+∂LCRB
+∂zik
+= 0. (S13)
+DetachingVpreserves the forward value but changes the
+latter inner product to2L CRB, removing this cancellation
+along the uniform scaling direction. Forϵ >0, scale invari-
+ance holds approximately when bothV(z)ands 2V(z)are
+much larger thanϵ.
+A.2. GRS: Proofs and Analysis
+A.2.1. Negative-Reference Geometry
+This proves Proposition 2 in the main paper. Fix fitted
+meansµ k ∈R d and the covariance bΣ =LL ⊤ from main-
+paper Eq. (6). Heredis the backbone feature dimension
+andLis the Cholesky factor of bΣ. The OAS-shrunk part is
+positive semidefinite, and the jitterη >0makes bΣpositive
+definite. Recall
+dM (h, µ) =∥L−1(h−µ)∥ 2,
+Dmink = minj̸=k dM (µk, µj). (S14)
+ForR≥0, every point ofB j(R) ={h:d M (h, µj)≤R}
+can be written ash=µ j +Lvwith∥v∥ 2 ≤R. Letv jk =
+L−1(µj −µ k). The triangle inequality gives
+dM (h, µk) =∥v jk +v∥ 2 ≤d M (µk, µj) +R.(S15)
+Equality holds atv=Rv jk /∥vjk ∥2 whenv jk ̸= 0, and at
+any vector of normRotherwise. Hence
+sup
+h∈Bj (R)
+dM (h, µk) =d M (µk, µj) +R.(S16)
+Consequently, the ball{h:d M (h, µk)≤r}contains
+Bj(
+√
+d)if and only ifr≥d M (µk, µj) +
+√
+d. Minimiz-
+ing this threshold over competing classes yields
+rk =D mink + √d
+= min
+j̸=k
+sup
+h∈Bj (
+√
+d)
+dM (h, µk). (S17)
+Thusr k is the smallest Mahalanobis radius aboutµ k en-
+closing the reference ellipsoid of a nearest competing class
+j∗ ∈arg min j̸=k dM (µk, µj).
+For the second claim, writeX=µ j∗ +LZ, whereZ∼
+N(0, Id), and letD=D mink =∥v j∗k∥2. Then
+dM (X, µk)2 =∥v j∗k +Z∥ 22
+=D 2 + 2v⊤j∗kZ+∥Z∥ 22. (S18)
+SinceEZ= 0andE∥Z∥ 22 =d, the RMS distance is
+sk =
+p
+Ed M (X, µk)2 = pD2 +d.(S19)
+Usingr k =D+
+√
+d,
+r2k −s 2k = 2D√d≥0,
+2s2k −r 2k = (D− √d)2 ≥0. (S20)
+Therefores k ≤r k ≤
+√
+2s k.
+2
+[PDF page 13]
+Table S1. CRB controls without GRS on CIFAR-10, with the fullFedBAREfor reference. Values are percentages (mean and standard
+deviation over three seeds). Client selection is measured at broadcast rounds 2000 and 2500 and averaged within each seed. Correct and
+Mislabeled are normalized by the known-class pool, and Unknown by the unknown-class pool. PL acc. denotes pseudo-label accuracy: the
+fraction of all selected examples that are correctly labeled known-class examples.
+Client selection (%) Test (%)
+Variant Correct Mislabeled Unknown PL acc. ACC AUROC
+Base 57.0±2.2 22.9±1.6 70.7±11.3 45.0±4.4 66.6±2.5 75.8±4.3
+Post-hoc balancing 52.4±5.3 18.6±3.5 56.1±18.4 49.4±6.4 67.4±2.9 78.9±2.4
++CRB 45.4±9.1 16.2±8.2 27.2±12.0 59.2±8.7 68.8±1.7 81.9±2.5
++CRB, row-centered 57.6±4.4 21.8±0.8 36.9±17.1 55.8±6.6 68.0±2.9 80.4±6.8
+FedBARE55.6±2.9 17.2±1.0 21.9±8.2 63.8±5.6 69.5±1.7 84.0±4.8
+A.2.2. Reference Scale and Whitening
+ForH∼ N(µ k, bΣ),Ed M (H, µk)2 =d. Thus √dis
+an RMS reference radius, not a radius calibrated to a pre-
+scribed containment probability.
+For∥u∥ 2 = 1andr≥0, the referenceh=µ k +rLu
+satisfies
+dM (h, µk) =∥L −1(rLu)∥2 =r.(S21)
+This identity applies to both positive and negative refer-
+ences in main-paper Eqs. (7) and (8). Positive references
+have their sampled Mahalanobis radii, while negative ref-
+erences lie on the radius-rk sphere in whitened coordinates.
+Both are mapped back to the original feature coordinates for
+detector supervision.
+A.3. Direct and Indirect Feature Gradients
+CRB detaches backbone features and updates only the clas-
+sifier parametersϕ; GRS detaches reference features and
+updates only the detector parametersψ. Neither objective
+directly updates the backboneθ, which remains trainable
+through supervised server and unlabeled client losses.
+Forh=f θ(x), the cross-entropy feature gradient is
+∇hℓCE =J gϕ (h)⊤  softmax(gϕ(h))−e y,(S22)
+whereJ gϕ (h)is the classifier Jacobian with respect to
+h, ande y is the one-hot target. Updatingϕcan there-
+fore change subsequent feature gradients, as well as future
+cached targets and confidence masks. Similarly, updating
+ψcan change subsequent feature gradients through super-
+vised OV A learning and client SOCR. These paths allow
+branch-only recalibration to influence later backbone learn-
+ing indirectly.
+B. Additional Analysis of CRB
+Motivated by Proposition 1, we examine whether balancing
+remains effective after removing common-shift sensitivity
+and whether post-hoc correction provides comparable ben-
+efits.
+Setup.We use CIFAR-10 with six known and four un-
+known classes, 40 labels per known class, and Dirichlet
+α= 0.1. All controls disable GRS. Within each seed, la-
+beled splits and client partitions are matched across vari-
+ants.Row-centered CRBusesezin both the CRB numer-
+ator and denominator (Section A.1.3).Post-hoc balanc-
+inguses the Base server loss and, after each round of
+fine-tuning, measuresbon the labeled set and broadcasts
+δk =−(b k −¯b). Clients apply this offset only when caching
+soft targets and confidence masks. By Proposition 1(i), this
+equalizes the competitive responses computed from the cal-
+ibration logits.
+Selection statistics are evaluated on all client pools using
+the models broadcast at rounds 2000 and 2500, following
+each variant’s target-generation rule, and averaged within
+each seed. Client ground-truth labels are used only for these
+diagnostics. Test results report known-class accuracy and
+overall AUROC using the main-paper evaluation protocol.
+The fullFedBAREmodel is included for reference.
+Results.Both CRB forms improve mean pseudo-label ac-
+curacy and reduce unknown admission relative to Base (Ta-
+ble S1). Raw-logit CRB has the highest mean pseudo-
+label accuracy and test scores among the controls, but se-
+lects fewer correct and mislabeled known examples. These
+known-selection trends differ from Fig. 3 of the main pa-
+per, which usesα= 0.3and statistics collected during
+client training. Row-centered CRB keeps known selection
+near the Base level, showing that selection benefits persist
+with a common-shift-invariant objective. Post-hoc balanc-
+ing also improves selection quality. Compared with it, row-
+centered CRB retains more correct known examples and ad-
+mits fewer unknowns, although it also selects more misla-
+beled known examples. The fullFedBAREhas the lowest
+unknown admission and the highest mean pseudo-label ac-
+curacy and test scores.
+C. Additional Analysis of GRS
+Motivated by Proposition 2, we evaluate sensitivity to the
+negative-reference radiusr k =D mink + √d.
+3
+[PDF page 14]
+Table S2. Negative-reference radius with CRB enabled (α= 0.1). Without GRS corresponds to the +CRB ablation; the remaining rows
+use fullFedBAREand vary only the negative-reference radius. Results are single runs with a shared seed per setting. Dataset headings
+specify (known/unknown classes, labels per known class). ACC and overall AUROC are percentages.
+CIFAR-10 (6/4, 40) CIFAR-10 (6/4, 20) CIFAR-100 (80/20, 40)
+Radius ACC AUROC ACC AUROC ACC AUROC
+Without GRS (+CRB) 70.7 84.7 59.7 78.9 56.0 65.9
+0.5D mink 71.3 83.3 59.8 77.6 54.9 66.5
+Dmink 71.8 87.7 59.8 79.1 57.1 66.3
+Dmink + √d(F edBARE) 71.3 87.7 60.1 81.3 57.7 70.1
+Dmax + √d71.2 86.6 59.1 78.9 56.8 72.9
+Setup.We use CIFAR-10 with six known and four un-
+known classes and 40 or 20 labels per known class, and
+CIFAR-100 with 80 known and 20 unknown classes, all
+with Dirichletα= 0.1. All radius variants retain CRB
+and positive-reference supervision and change only the
+negative-reference radius. We comparer k withD mink ,
+0.5Dmink , and the shared global radiusD max + √d, where
+Dmax = max j̸=ℓ dM (µj, µℓ). The no-GRS reference re-
+tains CRB but disables both positive and negative reference
+supervision. Each entry is a single run, with the seed, la-
+beled split, and client partition matched within each setting.
+Test results report known-class accuracy and overall AU-
+ROC using the main-paper evaluation protocol.
+Results.In the reported runs, adding GRS with the pro-
+posed radius improves both accuracy and AUROC over
++CRB in all three settings (Table S2). Removing the margin
+matches its AUROC on CIFAR-10 with 40 labels per known
+class with slightly higher accuracy, but reduces both met-
+rics in the other two settings. Using0.5D mink lowers AU-
+ROC relative to the proposed radius in all settings and falls
+below the no-GRS reference on both CIFAR-10 settings.
+The larger global radius improves AUROC on CIFAR-100
+at the cost of accuracy, while yielding lower accuracy and
+AUROC on both CIFAR-10 settings. These results support
+the proposed radius as a geometry-motivated default, with
+setting-dependent accuracy–AUROC trade-offs.
+D.F edBAREImplementation Details
+This section supplements the method and experimental pro-
+tocol in Sections 3 and 4.1 of the main paper. Exact dataset-
+and run-specific configurations will be released with the
+code.
+D.1. Data and Models
+We follow the data protocol in Section 4.1 of the main pa-
+per. Our benchmark datasets and backbone families are
+also evaluated in FedOpenMatch [17]. CIFAR-100 known
+classes belong to superclasses 0–10 (55/45) or 0–15 (80/20).
+SVHN uses only the standard training split. The full unla-
+beled pool, containing both known and unknown classes,
+is partitioned using class-wise Dirichlet allocation followed
+by 100 iterations of row and column normalization. IID
+partitions useα= 10 5.
+Both branch MLPs have two hidden layers with biases
+and ReLU activations, followed by bias-free outputs. Clas-
+sifier hidden widths are 128, 1024, and 512 on CIFAR-10,
+CIFAR-100, and SVHN, respectively; the detector width is
+1024. The SVHN ResNet-18 uses a3×3stride-1 stem
+without max pooling. ForFedBAREand all baselines ex-
+cept SemiFL, evaluation uses an exponential moving aver-
+age (EMA) of model parameters and batch normalization
+(BN) buffers with decay 0.9, updated once per communica-
+tion round after server fine-tuning. This smooths round-to-
+round model fluctuations. SemiFL is the exception to the
+main-paper statement that all methods are evaluated with
+EMA models: it is evaluated with its final global model, as
+in its official implementation.
+D.2. Training Procedure
+Algorithm S1 summarizes training. Letω= (θ, ϕ, ψ)col-
+lect the backbone, classifier, and detector parameters, and
+let¯ωdenote their EMA. The participating clients at roundt
+formC t.
+For data augmentation,x w1 uses random horizontal flip-
+ping, whilex w2 additionally applies random cropping with
+four-pixel reflection padding. The strong viewxs adds Ran-
+dAugmentMC (n= 2, m= 10), including Cutout. Before
+local training, each client caches soft classifier targetsp i
+and confidence masksm i from the broadcast model onxw1,
+as defined in main-paper Eq. (2). These remain fixed during
+local training, while input views are resampled at each step.
+For GRS,Sis the shared within-class covariance, bΣis its
+OAS-regularized version in main-paper Eq. (6), andˆρis the
+pooled 95th percentile of labeled features’ own-class Ma-
+halanobis distances. The setsR +k andR −k provide positive
+and negative feature references for detector headk. Server
+losses use two labeled weak views; two strong views also
+enter the joint forward pass and affect BN statistics without
+a direct loss. Geometry refitting and the activation of the
+auxiliary losses follow the schedule in Section D.3.
+4
+[PDF page 15]
+Algorithm S1.F edBAREtraining
+Input:labeled server setD s withKknown classes, unlabeled client pools{D c}, roundsR, GRS start roundt GRS, and GRS start epoch
+eGRS.
+Output:EMA evaluation model¯ωR.
+1: Obtainω 0 and its EMA¯ω0 by 500 supervised initialization epochs onD s withL CE +λ OV ALOV A, updating the EMA after each
+epoch.
+2: Refresh the BN running statistics ofω 0 with a gradient-free pass overD s.
+3:forroundt= 1, . . . , Rdo
+4: Sample ten clientsC t and broadcastω t−1.
+5:for eachc∈ C t in parallel do
+6: Cache{p i, mi}i∈Dc withω t−1 in evaluation mode.
+7: Obtainω c fromω t−1 by five local epochs of main-paper Eq. (2).
+8:end for
+9: Aggregateω s ←
+P
+c∈Ct |Dc|ω cP
+c∈Ct |Dc| .
+10:forserver epoche= 1,2,3do
+11:ift≥t GRS ande≥e GRS, estimate class means{µ k}Kk=1 and covarianceSfrom current labeled server features, then compute
+bΣandˆρ.
+12:for eachlabeled minibatchdo
+13:ift≥t GRS ande≥e GRS, sample{R +k ,R −k }Kk=1 using main-paper Eqs. (7)–(8).
+14: Updateω s with main-paper Eq. (12), setting inactive auxiliary terms to zero.
+15:end for
+16:end for
+17: Update¯ω t ←0.9¯ωt−1 + 0.1ωs.
+18: Update the BN running statistics ofω s with a gradient-free pass overD s, and setω t ←ω s.
+19:end for
+D.3. CRB and GRS Details
+CRB uses population variances with denominator stabilizer
+ϵ= 10 −6 in main-paper Eq. (5). GRS geometry is fitted
+using evaluation-mode features ofx w2. The covariance is
+normalized by the number of fitted samples minus the num-
+ber of represented classes. In main-paper Eq. (6), we set
+the diagonal jitter toη= 10 −5. The radiusˆρis the 95th
+percentile ofd M (hi, µyi ), pooled over labeled examples.
+Within each class, positive directions follow labeled
+samples ranked by decreasing backbone feature norm, cy-
+cling when fewer labels than candidates are available.
+Hyperparameters and schedule.We fixλ OV A =
+λSOCR = 1in all experiments. We set(λ CRB, λGRS)to
+(1.0,0.01)on CIFAR-10 with 40 labels per class and on
+SVHN,(0.5,0.05)on CIFAR-10 with 20 labels per class,
+and(0.03,0.001)on CIFAR-100. These weights were cho-
+sen so that the weighted auxiliary terms stay on the same
+order asL CE andL OV A; in particular,L GRS sums over
+theKheads (main-paper Eq. (11)), soλ GRS is smaller on
+CIFAR-100. CRB is applied in every server epoch from the
+first round. GRS is enabled from roundt GRS = 50,100,
+and300in these three groups, respectively, and from server
+epoche GRS = 2of each round in all experiments, with
+the geometry refitted before each GRS epoch. Each server
+step draws 128 negative references per head and one posi-
+tive candidate per labeled feature of the class. Clients use
+temperatureT= 1and thresholdτ= 0.95on CIFAR-10
+and SVHN, andT= 0.5andτ= 0.99on CIFAR-100.
+E. Baseline Implementations and Verification
+We distinguish existing federated baselines, SemiFL and
+FedOpenMatch, from our federated adaptations of Fix-
+Match, SSB, SCOMatch, and ProSub. For each baseline,
+we describe its training objectives, prediction heads, and
+how its objectives are applied during server and client train-
+ing. The EMA evaluation described in Section D.1 applies
+to main-table comparisons, except for SemiFL; original-
+protocol reproductions use the evaluation models specified
+below.
+E.1. Existing Federated Baselines
+E.1.1. SemiFL
+Implementation.We use the official SemiFL [4] imple-
+mentation, matching the backbone, data splits, label bud-
+gets, and client participation ofFedBARE. Specifically,
+we use WRN-28-2 on CIFAR-10/100 and ResNet-18 on
+SVHN, with 100 clients and 10% random participation
+per round. Each round runs five local client epochs using
+FixMatch-MixUp (τ= 0.95, MixUpα mix = 0.75) with
+static batch normalization (sBN) and batch size 10 (32 on
+SVHN), followed by server-side aggregation with global
+5
+[PDF page 16]
+0 500 1000 1500
+round
+0
+20
+40
+60
+80ACC (%)
+(a) Known-class accuracy
+0 500 1000 1500
+round
+0
+1
+2
+3
+4
+5
+6
+7Test loss
+(b) T est cross-entropy loss
+0 500 1000 1500
+round
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0Selection ratio
+(c) Pseudo-label selection ratio
+Known-only control (α = 0.3, paired) Open-set with unknowns (α = 0.3, paired) Open-set (α = 0.3, main s1) Open-set (α = 0.1, main s0) 16.7% (1/6 chance)
+Figure S1. SemiFL on CIFAR-10 with 40 labels per known class over 1,500 rounds. The matched known-only and open-set runs use an
+internalα= 0.3partition; additional open-set curves use main-table seed 1 atα= 0.3and seed 0 atα= 0.1. Panels show (a) known-class
+accuracy, (b) test cross-entropy loss, and (c) the confidence-based pseudo-label selection ratio. Thin lines show per-round values and thick
+lines show 21-round moving averages.
+0
+20
+40
+60
+80ACC (%)
+(a) 20 labels/class, IID
+Seed 0: 82.2% →  48.7%
+Seed 1: 81.7% →  38.7%
+Seed 2: 79.9% →  29.4%
+(b) 20 labels/class, α = 0.3
+Seed 0: 63.2% →  16.7%
+Seed 1: 65.5% →  48.7%
+Seed 2: 62.1% →  16.7%
+(c) 20 labels/class, α = 0.1
+Seed 0: 56.2% →  16.7%
+Seed 1: 53.0% →  16.7%
+Seed 2: 53.7% →  16.7%
+0 500 1000 1500
+round
+0
+20
+40
+60
+80ACC (%)
+(d) 40 labels/class, IID
+Seed 0: 82.2% →  42.2%
+Seed 1: 86.4% →  24.2%
+Seed 2: 86.2% →  84.6%
+0 500 1000 1500
+round
+(e) 40 labels/class, α = 0.3
+Seed 0: 73.3% →  72.8%
+Seed 1: 72.8% →  16.7%
+Seed 2: 71.2% →  66.2%
+0 500 1000 1500
+round
+(f) 40 labels/class, α = 0.1
+Seed 0: 64.7% →  16.7%
+Seed 1: 66.2% →  16.7%
+Seed 2: 64.0% →  16.7%
+Figure S2. Known-class accuracy trajectories of all CIFAR-10 SemiFL runs corresponding to main-paper Table 1. Each setting contains
+three seeds evaluated over 1,500 rounds. Thin lines show per-round values and thick lines show 21-round moving averages. The dotted
+line marks chance-level accuracy for six known classes.
+SGD momentum (0.5) and five server fine-tuning epochs
+on the labeled set. Local optimization uses SGD with ini-
+tial learning rate 0.03, Nesterov momentum 0.9, weight de-
+cay5×10 −4, and cosine learning-rate decay. The CIFAR
+runs use 1,500 communication rounds instead of the default
+2,500. In preliminary runs, SemiFL’s known-class accuracy
+plateaued within 1,500 rounds and longer training was less
+stable, so we adopt the shorter schedule.
+OOD detection is evaluated using1−MSP.
+Closed-set verification.We compare a matched pair of
+1,500-round runs on CIFAR-10 with six known classes, 40
+labels per class, and Dirichletα= 0.3, using an inter-
+nal SemiFL partition separately from the main-table bench-
+mark splits. The known-only control removes the four un-
+known classes from the client pools while retaining the six-
+class classifier and training schedule. Collapse occurs in the
+open-set run but not in the known-only control (Figure S1;
+top block of Table S3).
+Observed behavior under our protocol.Figure S2 and
+the bottom block of Table S3 summarize the CIFAR-10 runs
+reported in the main paper. All runs initially learn, but late-
+stage degradation varies across settings and seeds; allα=
+6
+[PDF page 17]
+0.1runs finish at chance-level known-class accuracy. The
+completely collapsed runs show saturation of pseudo-label
+selection and increased test cross-entropy (Figure S1). No
+collapse is observed in the reported CIFAR-100 runs during
+the same 1,500-round schedule.
+E.1.2. FedOpenMatch
+Implementation.FedOpenMatch [17] is the direct FOSSL
+comparison and uses a classifier with a class-wise OV A de-
+tector. We use the implementation provided in the sup-
+plementary material of the paper and port its training ob-
+jectives to the Flower framework [2]. The server trains
+with classifier cross-entropy and an OV A loss using hard-
+negative sampling and logit adjustment. OV A objectives
+use detached backbone features. At the start of each round,
+clients generate pseudo-labels using the global model and
+keep them fixed during local training. Client training com-
+bines confident-inlier cross-entropy, OV A pseudo-label su-
+pervision, and logit consistency regularization. A sample is
+selected as a confident inlier when its classifier confidence
+is at least 0.95 and the OV A inlier probability of its pre-
+dicted class is at least 0.5. OV A pseudo-labels use a positive
+threshold of 0.99 and a negative threshold of 0.01 (0.1 on
+CIFAR-100, as in the official scripts). The logit consistency
+regularization, confident inlier, and OV A loss coefficients
+are all 1.0. We modify the treatment of batch normaliza-
+tion statistics. The original implementation also uses client
+unlabeled data to recompute batch-normalization statistics.
+We use only labeled server data because client data are not
+accessible to the server in the federated setting. Federated
+training settings such as client sampling and FedAvg aggre-
+gation match those ofFedBARE. The outlier score is the
+OV A outlier probability of the predicted class.
+Reproduction and verification.To verify our FedOpen-
+Match implementation, we reproduce the results reported
+in the original paper using the same Flower implementation
+as in our main experiments. The protocol used in our main
+experiments differs from the original FedOpenMatch pro-
+tocol in several respects, including client data partitioning.
+We sample Dirichlet proportions separately for each known
+and unknown class and balance client sizes. In contrast, the
+official implementation groups all unknown classes together
+and allows unequal client sizes. Some of our label bud-
+gets and known/unknown class splits also differ from those
+reported in the FedOpenMatch paper. For reproduction,
+we select one combination of known/unknown class split
+and label budget from the original paper for each dataset
+and evaluate both Dirichlet settings (α∈ {0.1,0.3}). We
+use the official data partitioning code and training con-
+figurations, including the backbone, optimizer, number of
+clients, and learning rate. The server aggregation follows
+the official implementation, using equal-weight averaging
+and server momentum. We retain the modification de-
+scribed above and recompute batch-normalization statistics
+using only labeled server data. Following the original Fe-
+dOpenMatch evaluation protocol, we report closed-set and
+open-set accuracy. For open-set accuracy, all unknown test
+classes are merged into a single class. A sample is classified
+as unknown if the OV A outlier probability for its predicted
+class exceeds 0.5. Balanced accuracy is then computed over
+theK+1classes. We evaluate the final global model with-
+out EMA, as in the official implementation.
+Our reproduction achieves higher closed-set accuracy
+than reported in the original paper across the tested set-
+tings. Open-set accuracy is also comparable to or higher
+than reported values (Table S4). These results support the
+validity of our FedOpenMatch implementation under the
+tested reproduction settings. The performance gap between
+the reproduction and our main experiments, particularly on
+SVHN, likely reflects differences in data partitioning, class
+splits, label budgets, model backbones, and training config-
+urations.
+Observed behavior under our protocol.Under the
+CIFAR-100 55/45 split with Dirichletα= 0.1, the re-
+ported probability-based AUROC falls to chance level in
+every seed (Table 1). The decline follows an initial im-
+provement and coincides with rapid growth in OV A logit
+magnitudes and saturation of the outlier probabilities, leav-
+ing all test samples with the same score (Figure S3). The
+probability-based score remains saturated through the final
+round, while known-class accuracy remains above chance.
+A similar failure occurs in one seed atα= 0.3, but is not
+observed in the IID runs.
+E.2. Federated Adaptations of SSL and OSSL
+Methods
+FedFixMatch adapts a centralized SSL method, while
+FedSSB, FedSCOMatch, and FedProSub adapt centralized
+OSSL methods. For each adaptation, we place labeled-
+data objectives at the server and unlabeled-data objectives
+at clients, with the method-specific state handling described
+below. The source papers’ centralized results are distinct
+from the federated results reported in our main tables.
+E.2.1. FedFixMatch
+Implementation.FedFixMatch uses supervised cross-
+entropy at the server. At the beginning of each round,
+clients use the broadcast model to cache pseudo-labels from
+weakly augmented inputs, which remain fixed during local
+training. Clients train the classifier on strong views using
+the cached targets and confidence-based selection, without
+SOCR.
+Closed-set verification.To verify the implementation, we
+train FedFixMatch on CIFAR-100 with 80 known classes
+and Dirichletα= 0.3after removing all unknown-class
+images from the client pools, keeping every other setting
+unchanged. Figure S4 compares this closed-set run with the
+open-set run. Accuracy follows a similar curve in both runs.
+7
+[PDF page 18]
+Table S3. SemiFL 1,500-round diagnostic summary on CIFAR-10. Top: matched 1,500-round known-only control versus open-set run
+on SemiFL’s internalα= 0.3partition (40 labels per class, separate from the main-table benchmark splits). Bottom: peak versus final
+known-class accuracy (mean±standard deviation over three seeds) for all 18 main-table CIFAR-10 open-set runs (1,500 rounds), together
+with collapse counts (final accuracy≤18%), mean final pseudo-label selection ratio (Sel. ratio), and mean final test loss.
+Setting (CIFAR-10, WRN-28-2) Rounds Peak Acc. (%) Final Acc. (%) Collapsed Sel. ratio Final Loss
+Matched 1,500-round control pair (40 labels per class,α= 0.3, paired internal partition)
+Known-only control (6 classes, no unknowns) 1,500 73.3 64.4 0/1 0.07 1.25
+Open-set with unknowns (6/4 split, paired) 1,500 73.1 16.7 1/1 1.00 6.59
+Main-table CIFAR-10 open-set runs (6/4 split, three seeds each; matching Table 1 of the main paper)
+20 labels/class, IID 1,50081.2±1.2 38.9±9.70/3 0.78 3.72
+20 labels/class,α= 0.31,50063.6±1.7 27.4±18.52/3 0.79 5.64
+20 labels/class,α= 0.11,50054.3±1.7 16.7±0.03/3 1.00 7.35
+40 labels/class, IID 1,50085.0±2.4 50.3±31.00/3 0.60 2.81
+40 labels/class,α= 0.31,50072.4±1.1 51.9±30.71/3 0.34 2.96
+40 labels/class,α= 0.11,50065.0±1.1 16.7±0.03/3 1.00 6.66
+0 500 1000 1500 2000 2500
+Communication round
+35
+40
+45
+50
+55
+60
+65
+70T est accuracy (%)
+(a) Closed-set accuracy
+0 500 1000 1500 2000 2500
+Communication round
+40
+50
+60
+70
+80Seen-class AUROC (%)
+(b) OVA-score AUROC
+0 500 1000 1500 2000 2500
+Communication round
+101
+103
+105
+107
+Client LCR loss (median)
+(c) Client LCR loss
+Dir(0.1), seed 0 Dir(0.1), seed 1 Dir(0.1), seed 2 IID (mean of 3 seeds)
+Figure S3. Training curves of FedOpenMatch on CIFAR-100 with 55 known classes under Dir(0.1). (a) Closed-set accuracy and (b)
+seen-OOD AUROC of the OV A outlier score, evaluated every 10 rounds. (c) Logit-consistency loss of the participating clients (median
+per round, log scale). The dashed gray line is the mean over three seeds under IID partitions, and the dotted line in (b) marks chance-level
+AUROC.
+With closed-set pools, MSP AUROC increases throughout
+training. With open-set pools, it declines while accuracy
+continues to increase. In this matched comparison, MSP
+AUROC declines with open-set client pools but not in the
+known-only control.
+E.2.2. FedSSB
+Implementation.FedSSB uses the same supervised clas-
+sifier cross-entropy asFedBAREat the server. Its su-
+pervised OV A loss follows the original SSB implementa-
+tion, treating the target-class head as positive and all re-
+maining heads as negatives. A hard-negative variant pro-
+duces comparable performance. At each round’s start,
+a frozen, evaluation-mode copy of the broadcast model
+generates cached pseudo-labels and head-wise pseudo-
+negative masks from crop-and-flip views. Classifier con-
+sistency uses cached hard pseudo-labels on strong views,
+with the temperature and confidence threshold matched
+toFedBARE. Pseudo-negative masks use an OV A inlier-
+probability threshold of 0.01. These targets and masks re-
+Figure S4. FedFixMatch on CIFAR-100 with 80 known classes
+(α= 0.3) with closed-set and open-set client pools. Closed-set
+pools contain known-class images only; all other settings, the seed,
+and the labeled split are shared. Both runs are evaluated on the
+same test set, and MSP AUROC is computed between known- and
+unknown-class test images. The numbers mark the values at the
+final round.
+main fixed during local training. The detector uses entropy
+minimization and SOCR on two weak views (crop-and-
+8
+[PDF page 19]
+Table S4. Reproduction of FedOpenMatch with the data split and
+data setting of its paper (mean±standard error over seeds 0, 10,
+and 100, as in the paper). Server-side BN recalibration uses la-
+beled data only.αis the Dirichlet parameter of the client partition.
+Paperdenotes the values reported in the FedOpenMatch paper and
+Repro.our reproduction under the same setting.
+Dataset Closed-set acc. (%) Open-set acc. (%)
+(known/labels)αPaper Repro. Paper Repro.
+CIFAR-10 0.1 65.19±2.83 69.64±0.58 55.27±2.21 59.67±0.52
+(6/40) 0.3 73.32±1.12 76.74±0.41 62.26±0.51 65.68±0.35
+CIFAR-100 0.1 37.11±0.18 38.44±0.41 36.65±2.43 36.21±0.84
+(80/10) 0.3 39.45±1.04 40.78±0.77 38.97±1.03 39.38±1.69
+SVHN 0.1 82.63±1.50 90.86±1.20 70.57±0.93 78.10±1.05
+(6/40) 0.3 84.86±1.57 94.17±0.50 71.87±0.83 80.74±0.36
+flip and flip-only), and pseudo-negative supervision on the
+strong view. The entropy and pseudo-negative coefficients
+are 0.1 and 1.0; the SOCR coefficient is 1.0. The overall
+detector-loss coefficient is 1.0. All other federated training
+settings, including client sampling and FedAvg aggregation,
+match those ofFedBARE.
+E.2.3. FedSCOMatch
+Implementation.We adapt the official SCOMatch [28]
+implementation, which uses a (K+1)-way classifier whose
+last class represents outliers. The server trains the model
+with cross-entropy on labeled known-class samples. At the
+start of each round, clients generate open-set pseudo-labels
+over allK+1classes and closed-set pseudo-labels over the
+Kknown classes using the broadcast global model. Both
+remain fixed during local training. Closed-set pseudo-labels
+are used only for samples whose open-set prediction be-
+longs to a known class. Both self-training objectives use
+a confidence threshold of 0.95. For the outlier class, we use
+the same fixed threshold instead of the adaptive threshold of
+SCOMatch. Each client maintains a local queue of samples
+with the lowest maximum known-class probability. The
+queue persists across rounds and is never shared with the
+server. Queued samples are trained toward the outlier class
+using the OOD supervision loss. The OOD supervision loss
+coefficient is 1.0, as are the coefficients for open-set and
+closed-set self-training. The outlier score is the probabil-
+ity of the (K+1)-th class. Federated training settings such
+as client sampling and FedAvg aggregation match those of
+FedBARE.
+E.2.4. FedProSub
+Implementation.We adapt the official ProSub [26] imple-
+mentation, which measures the alignment between a feature
+and the subspace spanned by inlier class prototypes. ProSub
+models the resulting subspace scores of inliers and outliers
+using separate Beta distributions, initialized asBeta(10,2)
+andBeta(2,10), respectively, with an inlier prior of 0.5.
+For OOD detection, we use one minus the subspace score.
+The server trains the model on labeled data with cross-
+entropy and updates class prototypes using an EMA of
+labeled feature means with coefficient 0.99. It also esti-
+mates the parameters of the inlier Beta distribution from
+the subspace scores of labeled features. At each round, the
+server broadcasts the prototypes and distribution parame-
+ters to clients. Clients sample inlier masks from posterior
+inlier probabilities computed using the two Beta distribu-
+tions and generate pseudo-labels with a confidence thresh-
+old of 0.95. The subspace loss uses the sampled ID/OOD
+masks to increase scores for inliers and decrease subspace
+scores for outliers. The pseudo-labeling loss applies only
+to confident sampled inliers. Following SemiFL [4], both
+pseudo-labels and masks remain fixed during local training.
+Self-supervision uses all unlabeled samples, regardless of
+their sampled ID/OOD assignments. Clients optimize the
+self-supervision, pseudo-labeling, and subspace losses with
+coefficients 5.0, 1.0, and 1.0, respectively. As in ProSub,
+the latter two losses are disabled during an initial training
+phase. During local training, each client estimates the pa-
+rameters of both Beta distributions from the subspace scores
+of its unlabeled features, weighted by their posterior inlier
+and outlier probabilities. After each local epoch, the client
+updates its distribution parameters using an EMA of these
+estimates with coefficient 0.99. Once local training is com-
+plete, the server averages the clients’ distribution parame-
+ters and incorporates the result into its global distribution
+parameters using an EMA with coefficient 0.99. Federated
+training settings such as client sampling and FedAvg aggre-
+gation match those ofFedBARE.
+F. Expanded Evaluation
+This section complements the main results with repeated
+component ablations and separate seen and unseen OOD
+evaluation on CIFAR. We also examine sensitivity to loss
+weights and performance with fewer labeled server exam-
+ples.
+F.1. Repeated Component Ablations
+Table S5 extends the single-run component ablation in
+main-paper Table 3 to repeated evaluation across seeds. The
+repeated-run means preserve the main qualitative pattern:
+the combined method achieves the highest accuracy across
+settings and the highest AUROC except on the CIFAR-100
+9
+[PDF page 20]
+Table S5. Repeated component ablations under Dirichletα= 0.1.
+Each cell reports the mean (top) and standard deviation (bot-
+tom) over three seeds. ACC and overall AUROC are percentages.
+Class splits specify known/unknown counts. Best and second-best
+means are bold and underlined, respectively.
+CIFAR-10 (6/4)
+40 labels/class 20 labels/class
+Variant ACC AUROC ACC AUROC
+Base 66.6±2.5 75.8±4.3 53.8±3.5 73.4±4.6
++CRB 68.8±1.7 81.9±2.5 58.4±1.1 74.7±3.7
++GRS
+69.4
+±1.7
+82.7
+±4.2
+57.9
+±1.6
+77.0
+±3.5
+FedBARE 69.5±1.7 84.0±4.8 60.2±1.2 78.1±4.1
+CIFAR-100 (40 labels/class)
+55/45 80/20
+Variant ACC AUROC ACC AUROC
+Base 63.2±0.4 73.6±1.8 54.8±1.0 69.2±2.3
++CRB
+63.6
+±1.2
+73.8
+±2.8
+55.6
+±0.6
+69.6
+±3.3
++GRS 63.2±1.0 76.2±2.9 56.0±0.9 70.7±1.8
+FedBARE 64.0±0.4 76.0±2.0 56.9±1.1 70.9±1.3
+55/45 split, where GRS alone leads. Relative to Base,Fed-
+BAREimproves both mean accuracy and mean AUROC in
+every setting. Each objective alone also raises mean AU-
+ROC in every setting, although the CRB gains are marginal
+on CIFAR-100.
+Base can also be compared with FedSSB atα= 0.1in
+main-paper Table 1. Unlike FedSSB, Base applies no en-
+tropy minimization or pseudo-negative mining at clients, so
+the detector receives no client-generated targets. Its means
+are slightly higher on CIFAR-10 and close on CIFAR-100,
+with all differences smaller than the across-seed standard
+deviation of Base. Omitting the client-side detector objec-
+tives thus does not reduce performance in these settings, and
+the gains of CRB and GRS are measured over a base that is
+already comparable to the strongest detection baseline.
+F.2. Sensitivity to Loss Weights
+We vary one auxiliary-loss weight at a time, holding the
+remaining training settings fixed. The CRB sweep reports
+three-seed results on CIFAR-10, while the GRS sweep uses
+single-seed runs on CIFAR-10 and CIFAR-100. Within
+each sweep, variants share the labeled split, client partition,
+and initialization seed for each evaluated seed. Tables S6
+and S7 specify the settings and tested weights.
+With GRS fixed at its default setting, all tested pos-
+itive CRB weights yield higher mean AUROC than dis-
+abling CRB, while mean accuracy remains similar across
+the tested weights (Table S6). In the GRS sweep, several
+tested weights improve both accuracy and AUROC over dis-
+abling GRS on both datasets (Table S7). These gains persist
+across a range of weights, although larger GRS weights can
+reduce AUROC.
+Table S6. Sensitivity to the CRB weight on CIFAR-10 with 40
+labels per known class and Dirichletα= 0.1. Entries report mean
+±standard deviation over three seeds. GRS remains enabled at
+its default setting. ACC and overall AUROC are percentages. The
+zero-weight row corresponds to +GRS.
+λCRB ACC AUROC
+0 69.4±1.7 82.7±4.2
+0.1 68.6±1.7 84.8±3.6
+0.3 69.3±1.6 84.5±4.9
+0.5 69.5±1.4 84.4±4.5
+0.7 68.8±1.5 85.1±4.0
+1 (default) 69.5±1.7 84.0±4.8
+Table S7. Sensitivity to the GRS weight under Dirichletα=
+0.1. Dataset headings specify (known/unknown classes, labels per
+known class). Weights are multiples of the default; zero disables
+GRS while retaining CRB. Entries are single runs with a shared
+seed within each setting. ACC and overall AUROC are percent-
+ages.
+CIFAR-10
+(6/4, 40)
+CIFAR-100
+(80/20, 40)
+λGRS / default ACC AUROC ACC AUROC
+0 (without GRS) 70.7 84.7 56.0 65.9
+0.1 71.1 84.9 56.9 69.0
+0.3 71.3 86.9 56.8 69.5
+0.5 72.3 88.4 56.9 69.2
+1 (default) 71.3 87.7 57.7 70.1
+3 71.5 82.0 57.7 69.5
+5 71.9 83.3 56.9 66.1
+Table S8. CIFAR-10 with 10 labels per known class (60 labeled
+images); single runs with a shared seed, labeled split, and client
+partition. The settings are inherited from the 20-label configura-
+tion without re-tuning. ACC and overall AUROC are percentages;
+the higher value in each column is bold.
+α= 0.3α= 0.1
+Method ACC AUROC ACC AUROC
+FedSSB 53.3 73.6 33.8 68.9
+FedBARE55.5 84.1 39.7 69.1
+F.3. Fewer Labels
+Table S8 reduces the server-label budget beyond the
+CIFAR-10 settings of the main paper. We compare with
+10
+[PDF page 21]
+Table S9. Seen and unseen OOD AUROC (%) on CIFAR-10 and CIFAR-100. Each cell shows the mean (top) and standard deviation
+(bottom) over three seeds, using the same runs and checkpoints as the corresponding main-paper result. Seen OOD uses unknown classes
+present in the unlabeled client pools; unseen OOD averages the held-out evaluation datasets. Their equally weighted mean recovers overall
+AUROC as in Eq. (S23).
+SemiFL FedFixMatch FedSCOMatch FedProSub FedSSB FedOpenMatchFedBARE
+Partition Seen Unseen Seen Unseen Seen Unseen Seen Unseen Seen Unseen Seen Unseen Seen Unseen
+CIFAR-10 6/4, 20 Labels/Class
+IID 41.9 48.7 21.5 58.7 41.9 52.7 63.0 55.6 94.1 88.9 55.1 69.2 95.0 90.6
+(±9.3) (±5.5) (±12.5) (±10.0) (±6.8) (±3.7) (±15.7) (±15.0) (±2.8) (±3.9) (±3.8) (±12.4) (±5.5) (±1.2)
+α=0.348.3 50.7 19.1 63.9 40.0 53.2 49.6 46.4 78.4 80.0 35.9 59.2 93.6 81.7
+(±10.1) (±9.6) (±18.8) (±14.2) (±5.7) (±4.6) (±5.0) (±5.4) (±12.9) (±4.4) (±7.9) (±4.5) (±2.8) (±3.4)
+α=0.153.6 46.2 31.5 67.4 49.0 58.7 35.9 39.3 67.3 75.1 43.5 59.4 81.5 74.7
+(±4.6) (±3.6) (±4.4) (±4.1) (±6.4) (±2.8) (±13.7) (±8.6) (±2.9) (±0.3) (±5.5) (±6.1) (±5.0) (±4.3)
+CIFAR-10 6/4, 40 Labels/Class
+IID 26.9 49.3 36.1 77.6 46.6 58.2 80.8 69.1 92.0 91.4 58.2 61.1 90.3 89.8
+(±10.4) (±18.4) (±10.3) (±2.4) (±5.3) (±0.9) (±1.1) (±2.2) (±3.5) (±0.9) (±12.3) (±12.6) (±1.1) (±0.9)
+α=0.344.5 58.6 31.5 71.7 47.8 60.7 60.3 53.2 89.3 86.3 57.6 71.2 95.7 87.8
+(±5.1) (±14.2) (±5.2) (±5.0) (±5.1) (±2.6) (±2.6) (±3.5) (±5.0) (±2.3) (±7.3) (±3.8) (±1.5) (±0.7)
+α=0.141.4 46.8 39.9 72.2 47.1 63.2 47.3 39.8 72.9 76.9 47.7 56.7 87.8 80.3
+(±15.4) (±8.5) (±3.4) (±2.2) (±0.9) (±6.2) (±12.2) (±3.8) (±2.7) (±2.4) (±4.6) (±11.2) (±5.7) (±3.9)
+CIFAR-100 55/45, 40 Labels/Class
+IID 63.5 73.0 62.0 74.1 60.7 69.6 77.2 74.6 77.5 75.1 73.9 70.7 79.1 79.1
+(±0.8) (±0.7) (±0.7) (±2.8) (±2.0) (±3.8) (±0.2) (±0.5) (±1.5) (±3.9) (±2.3) (±0.5) (±1.9) (±2.0)
+α=0.362.3 72.9 61.2 69.5 59.5 63.4 76.6 73.9 76.0 73.7 65.6 63.0 78.1 79.3
+(±0.2) (±0.6) (±0.5) (±5.4) (±1.3) (±1.9) (±0.5) (±1.4) (±2.3) (±2.5) (±15.6) (±12.6) (±1.1) (±1.6)
+α=0.161.2 69.2 61.0 70.3 60.6 68.1 71.9 71.5 74.3 71.7 50.0 50.0 77.0 75.1
+(±1.0) (±2.4) (±1.6) (±2.7) (±1.7) (±3.8) (±0.3) (±1.6) (±2.5) (±1.3) (±0.0) (±0.0) (±1.9) (±2.0)
+CIFAR-100 80/20, 40 Labels/Class
+IID 60.1 72.0 53.8 70.6 51.5 64.2 75.0 72.6 77.7 72.5 67.2 60.4 76.6 74.4
+(±0.1) (±2.4) (±0.9) (±2.0) (±0.8) (±4.1) (±2.4) (±1.4) (±1.8) (±2.9) (±8.0) (±3.7) (±1.6) (±1.3)
+α=0.358.7 70.7 54.9 66.1 51.3 63.6 71.1 72.3 73.5 71.7 69.1 60.5 75.5 72.0
+(±0.8) (±1.1) (±1.4) (±0.3) (±1.5) (±6.1) (±1.5) (±0.8) (±1.9) (±2.9) (±1.8) (±2.0) (±4.1) (±2.1)
+α=0.158.7 63.7 55.7 65.6 53.2 64.0 67.9 72.2 73.5 67.7 63.9 60.6 72.8 69.0
+(±0.9) (±2.9) (±0.5) (±5.9) (±1.2) (±4.7) (±2.0) (±2.4) (±2.5) (±1.5) (±6.2) (±4.7) (±2.8) (±1.3)
+FedSSB without re-tuning either method, using matched la-
+beled splits, client partitions, and initialization seeds. In
+these single-seed runs,FedBAREachieves higher accuracy
+under both partitions and higher AUROC under the less het-
+erogeneous partition. Under stronger heterogeneity, both
+methods perform worse and their AUROCs are nearly tied.
+F.4. Seen and Unseen OOD Detection
+For CIFAR-10 and CIFAR-100, Table S9 decomposes over-
+all AUROC into seen and unseen OOD performance. Seen
+OOD classes occur in the unlabeled client pools. Unseen
+evaluation uses the other CIFAR dataset, SVHN, LSUN,
+ImageNet-30, and Gaussian noise. LetA unseen,m denote
+AUROC on unseen datasetm. We use an unweighted mean
+over theMunseen datasets and combine it with seen AU-
+ROC:
+Aunseen = 1M
+MX
+m=1
+Aunseen,m,
+Aoverall = 12  Aseen +A unseen.
+(S23)
+The same known-class test images, scoring rule, and evalu-
+ation checkpoint are used for both groups.
+FedBAREexceeds SemiFL and FedOpenMatch in mean
+AUROC for both groups throughout the reported CIFAR
+settings, and leads both groups in most settings overall.
+Exceptions occur on CIFAR-10 and the CIFAR-100 80/20
+split, where FedSSB or FedProSub can be stronger. The im-
+provements therefore extend to unseen datasets, while rank-
+ings can differ between OOD groups.
+11

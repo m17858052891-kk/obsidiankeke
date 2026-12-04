@@ -1,0 +1,1399 @@
+[PDF page 1]
+CollabBank: Compact Collaborative Memory for Accurate
+Federated Recommendation
+Daewon Gwak
+Soongsil University
+Seoul, Republic of Korea
+daewon1@soongsil.ac.kr
+Jaehyun Park
+Soongsil University
+Seoul, Republic of Korea
+PjaeH@soongsil.ac.kr
+Hanvit Lee
+Soongsil University
+Seoul, Republic of Korea
+hanvitlee@soongsil.ac.kr
+Gyuwon Je
+Soongsil University
+Seoul, Republic of Korea
+gyuwonje@soongsil.ac.kr
+Jinhong Jung∗
+Soongsil University
+Seoul, Republic of Korea
+jinhong@ssu.ac.kr
+Abstract
+Federated recommendation aims to build personalized recommen-
+dation models across distributed clients without collecting their
+raw interaction data on a central server. Effective federated collab-
+oration requires sharing useful knowledge across heterogeneous
+clients. However, existing methods combine collaborative knowl-
+edge across clients without explicitly separating distinct behavioral
+patterns, potentially transferring irrelevant information while over-
+looking useful signals for a target client. Moreover, most learn such
+knowledge through iterative federated optimization, requiring re-
+peated client–server rounds to update shared states.
+In this work, we proposeCollabBank(Collaborative Memory
+Bank), a novel memory-based method that casts federated collab-
+oration as retrieval over compact server-side memories. On the
+server,CollabBankfirst uses semantically rich item embeddings
+from a pretrained language model to construct a small shared basis
+of semantic item groups and distills collaborative evidence from
+client groups sharing similar semantic patterns into separate mem-
+ories stored in a memory bank. Afterwards, when a target client
+sends a compact query, the server retrieves and combines query-
+relevant memories from the bank and returns a client-specific mem-
+ory that complements local recommendation. Once the memory
+bank is constructed, each client retrieves its memory through a
+single round. Through extensive experiments, we show thatCol-
+labBankachieves strong accuracy against its competitors and
+validate the effectiveness of our collaborative memory design.
+CCS Concepts
+•Information systems→Recommender systems.
+Keywords
+Federated Recommendation, Compact Collaborative Memory
+∗Corresponding author.
+This work is licensed under a Creative Commons Attribution 4.0 International License.
+WSDM ’27, Hong Kong, Hong Kong
+©2027 Copyright held by the owner/author(s).
+ACM ISBN 979-8-4007-3117-4/2027/02
+https://doi.org/10.1145/3862322.3863791
+ACM Reference Format:
+Daewon Gwak, Jaehyun Park, Hanvit Lee, Gyuwon Je, and Jinhong Jung.
+2027.CollabBank: Compact Collaborative Memory for Accurate Feder-
+ated Recommendation. InProceedings of the Twentieth ACM International
+Conference on Web Search and Data Mining (WSDM ’27), February 15–
+19, 2027, Hong Kong, Hong Kong.ACM, New York, NY, USA, 11 pages.
+https://doi.org/10.1145/3862322.3863791
+1 Introduction
+Federated recommendation aims to collaboratively build person-
+alized recommendation models across distributed clients without
+collecting their raw interaction data on a central server [22, 27, 29,
+30, 38]. This problem is important because interaction histories,
+such as clicks, purchases, and ratings, reveal sensitive user prefer-
+ences [14, 19, 23, 37, 54], while transmitting them to a central server
+raises privacy risks [ 1, 10, 32, 61] and can be restricted by data-
+sharing regulations [45]. For these reasons, federated recommenda-
+tion has received considerable attention in data mining and has been
+explored for on-device personalization [20, 28, 42, 53, 56] and vari-
+ous real-world applications, including online content recommen-
+dation [24, 41, 49, 51], healthcare [15, 44], advertising [17, 47, 60],
+e-commerce [25, 36], and point-of-interest recommendation [63].
+Existing methods are broadly categorized according to how they
+represent collaborative knowledge.Model-based methods[ 8, 40, 50,
+55, 56] implicitly encode such knowledge in model states, such
+as model parameters, item embeddings, or gradients. During each
+round of federated training, clients transmit their local model states
+to the server, which aggregates them into a shared state and sends
+it back to the clients [3, 31, 40, 62]. On top of that, prior work has
+explored additional client-side training to improve accuracy [21, 46,
+50, 55], along with resource-aware approaches designed to operate
+under client and system constraints [26, 34, 52]. In contrast,relation-
+based methods[ 7, 35] represent collaborative knowledge through
+structured item relationships, such as item-item similarity graphs,
+and propagate recommendation signals over these structures.
+As illustrated in Figure 1, existing methods have two limitations:
+L1. Entangled collaborative knowledge.They support global,
+personalized, or group-wise collaboration, but most represent
+and aggregate each client’s collaborative information as a
+whole. Hence, signals supported by different portions of its
+interaction history and different client groups are merged into
+the same model state or relational structure. This entangle-
+ment makes it difficult to exploit a client’s partial overlap with
+arXiv:2611.40811v1  [cs.IR]  30 Nov 2026
+
+[PDF page 2]
+WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong Gwak et al.
+Collaborative 
+Knowledge Clients 
+ Server 
+To o  mu c h  to   
+deliver! 
+Uploading… 
+Unrelated 
+Information 
+Where’s the  
+ art stuff? 
+L2. Iterative/Catalog-Scaled Comm. 
+How can we compactly capture client-specific 
+collaborative knowledge without iterative exchange? 
+Clothes Art Tools 
+Sewing Tools 
+Compact Sketch 
+Client Memory Retrieval 
+Complementary 
+Signals 
+C1. Client Collaborative Memory C2. Compact Client Summaries 
+Semantic  Space 
+Challenge!! 
+L1 .  Entangled Collaborative Signals 
+Figure 1: Motivation ofCollabBank. It maps client behav-
+iors to compact semantic groups and retrieves client-specific
+memories through non-iterative exchange to address entan-
+gled collaborative signals and costly communication.
+multiple groups and risks transferring unrelated information
+while overlooking useful patterns absent from its local history.
+L2. Iterative or catalog-dependent collaborative exchange.
+Model-based methods update collaborative knowledge through
+iterative optimization, requiring repeated exchanges of client-
+updated model states. Relation-based methods represent and
+exchange collaborative knowledge through item-level struc-
+tures, making their payload grow with the item catalog (or
+the number of items). Thus, the cost of collaborative exchange
+scales with either optimization rounds or catalog size.
+In this work, we proposeCollabBank(Collaborative Memory
+Bank), a memory-based method for accurate federated recommen-
+dation. To address these limitations, we cast federated collaboration
+as retrieval over a server-side bank of sparse cluster-level memories.
+Our key idea is to use semantically rich item embeddings from a pre-
+trained language model to map heterogeneous local histories onto
+a small shared set of semantic item groups, providing a common
+coordinate system for compact client summaries and collaborative
+memories. From a one-time upload of these summaries, it builds
+separate memories from partially overlapping client subsets and
+stores them in the bank. When a target client sends a compact query,
+the server retrieves and combines query-relevant memories from
+the bank and returns a client-specific memory that provides signals
+complementary to local recommendation in a single retrieval round.
+Our main contributions are summarized as follows:
+• Method.We proposeCollabBank, a memory-based method
+that maps local histories to a shared semantic basis, builds dis-
+tinct memories from overlapping client subsets, and retrieves a
+client-specific memory for complement-aware recommendation.
+• Communication.We develop a non-iterative communication
+protocol that constructs the memory bank from one-time up-
+loads of compact client summaries and supports single-round
+memory retrieval. After semantic initialization, its client-derived
+collaborative exchange depends on the compact cluster space
+rather than the number of items or optimization rounds.
+• Experiments.Extensive experiments across six datasets demon-
+strate strong overall recommendation accuracy compared with
+federated baselines and consistent improvements over a local
+recommender using the same pretrained item embeddings. Addi-
+tional analyses validate key design choices, adaptation to evolv-
+ing interactions, and communication efficiency ofCollabBank.
+Reproducibility.The code, datasets, and online appendix are avail-
+able athttps://github.com/daewongwak/CollabBank.
+2 Related Work
+Model-based collaboration.This approach encodes collaborative
+knowledge in model states through gradient-based optimization of
+learnable parameters and embeddings, with these states exchanged
+as payloads between clients and the server in each communication
+round. Early approaches adapt conventional collaborative filtering
+models to the federated setting. FedMF [3] keeps user representa-
+tions local while collaboratively learning shared item representa-
+tions, and FedNCF [40] extends this paradigm with neural interac-
+tion modeling. These methods establish the basic model-based col-
+laboration paradigm, where clients repeatedly update local model
+states and the server aggregates them to capture cross-client col-
+laborative knowledge. Subsequent studies [8, 50, 55–58] improve
+this paradigm by enhancing model architectures or personalizing
+collaboration under client heterogeneity. For example, PFedRec [55]
+personalizes both user and item representations, GPFedRec [ 56]
+exploits client relationships to guide personalized collaboration,
+CoFedRec [8] organizes clients into collaborative groups through
+co-clustering, and FedRecGEL [50] improves the generalizability
+of shared item representations. More recent studies also address
+resource constraints in federated recommendation [22, 26, 34, 59].
+Relation-based collaboration.This approach represents collabo-
+rative knowledge as structured relationships between items and ex-
+changes them as payloads [7, 35]. For example, FedCIA [7] computes
+an item–item similarity matrix from locally learned item representa-
+tions, aggregates these matrices at the server into a global similarity
+structure, and uses it to align local item representations without
+directly averaging model parameters. This demonstrates that col-
+laborative knowledge can be shared explicitly through inter-item
+relations while preserving client-specific representation spaces.
+Both paradigms entangle signals from different behaviors and
+client groups in model states or item-level structures, limiting
+behavior-specific transfer. Their communication cost also scales
+with training rounds or catalog size.CollabBankmaps local his-
+tories to a compact semantic cluster space and stores signals from
+partially overlapping client subsets in separate sparse memories.
+Retrieving and combining only query-relevant memories enables
+behavior-conditioned collaboration in one round, with communi-
+cation cost independent of catalog size and training rounds.
+In the broader literature, researchers have modeled positive and
+negative relations using signed graphs [5, 39, 64], evolving interac-
+tions using dynamic graphs [16, 18], and higher-order interactions
+using hypergraphs [4, 6, 48]. These motivate a future extension of
+CollabBankin which compact memories encode such relations
+for federated recommendation.
+
+[PDF page 3]
+CollabBank: Compact Collaborative Memory for Accurate Federated Recommendation WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong
+3 Preliminaries
+We introduce basic concepts and define our research problem.
+3.1 Basic Concepts and Notations
+Vector and matrix.For a vectorh, we denoteh 𝑖 as its𝑖-th entry.
+For a matrixA, we denoteA 𝑖𝑗 anda 𝑖 as its(𝑖,𝑗) -th entry and 𝑖-
+th row, respectively. The lowercase symbolais reserved for the
+rows ofAand is not used for a standalone vector. We define ˜A=
+normalize(A) as the row-normalized version ofA, where each
+nonzero row sums to one and each all-zero row remains zero. We
+define sparsify𝑅(A) as the row-wise sparsified version ofA, where
+at most the𝑅 largest nonzero entries in each row are retained and
+all remaining entries are set to zero.
+Notations for users and items.Let U andI denote the sets of
+users and items, respectively. We defineH(𝑢)⊆I as the interaction
+history of user𝑢. LetE ∈R|I|×𝑑 denote the matrix of precomputed
+L2-normalized item language representations (LRs), wheree𝑖 is the
+𝑑-dimensional embedding of item 𝑖 that encodes its metadata 𝑡𝑖,
+such as its title, using a pretrained language model (see more in the
+online appendix).
+Federated system.We consider a federated system F organized
+in a client–server architecture, comprising a server and|U| clients.
+Each client corresponds to a user and is connected to the server.
+Each client locally stores its interaction historyH (𝑢) .
+3.2 Problem Definition
+We formally define the problem addressed in this work as follows:
+Problem 1 (Federated Recommendation [ 8, 40, 55]).In the
+federated systemF , the goal is to generate personalized recommen-
+dations 𝐿(𝑢) for each client 𝑢 by using collaborative information
+distributed across clients under the following setting:
+• Local recommendation.Each client 𝑢 locally generates 𝐿(𝑢)
+containing the top-𝐾unseen items with the highest scores.
+• Server coordination.The server coordinates collaboration across
+clients & aggregates their information, but does not generate 𝐿(𝑢) .
+• Raw-interaction locality.Each history H(𝑢) remains only on
+its corresponding client and is never transmitted to the server.■
+4 Proposed Method
+We proposeCollabBank(Collaborative Memory Bank), a memory-
+based method for accurate federated recommendation (Problem 1).
+To address existing limitations, we summarize the key technical
+challenges and our corresponding solutions as follows:
+C1. How can we summarize local interaction histories in a
+compact shared semantic space?We cluster pretrained item
+embeddings to define a shared coordinate system for collabo-
+ration and summarize local histories within it (Section 4.1).
+C2. How can we organize clients into overlapping groups
+from these summaries?We use LSH (Locality Sensitive
+Hashing) based on CWS (Consistent Weighted Sampling) to
+associate each client with multiple groups according to simi-
+larities among their cluster summaries (Section 4.2).
+C3. How can we use overlapping client subsets to construct a
+client-specific collaborative memory?We estimate within-
+group cluster associations, isolate subset-specific residuals
+from the global background, and aggregate memories from
+the client’s matched groups (Section 4.2).
+C4. How can we use the retrieved memory to complement
+local recommendation?We derive collaborative scores from
+the retrieved memory, down-weight signals covered by local
+history, and combine them with local scores (Section 4.3).
+In the initialization phase (Algorithm 1), the server clusters the
+item representations once to construct a shared item-clustering
+structure, which each client𝑢 downloads and stores locally. In the
+construction phase (Algorithm 2), each client 𝑢 summarizes its
+local interaction historyH(𝑢) as a compact sketch and uploads
+it to the server, which groups behaviorally similar clients using
+LSH and constructs the collaborative memory bank M. Finally,
+in the recommendation phase (Algorithm 3), the server uses each
+client’s signature to retrieve and aggregate relevant memories into
+a client-specific collaborative memory. The client combines the
+resulting collaborative signals with its local scores to generate the
+final recommendation list𝐿(𝑢) locally.
+4.1 Item Cluster-Based Client Sketching
+The existing methods encode collaborative knowledge in model
+states or item-level structures, tying knowledge sharing to repeated
+training or catalog-dependent communication. To address this, we
+represent such knowledge at the item-cluster level by projecting
+each local interaction history onto a shared item-cluster space
+and summarizing the resulting cluster-level behavior as a compact
+client sketch. Because the sketch is defined over clusters rather
+than individual items, its size scales with the number of clusters,
+allowing the server to organize clients into behavior-conditioned
+collaborative groups without iterative client-server communication.
+Semantic item clustering.We construct a shared semantic coor-
+dinate system across clients by grouping items with similar con-
+tent into semantic clusters. To this end, we use a precomputed
+𝑑-dimensional language representation (LR)e𝑖∈R 𝑑 for each item
+𝑖, obtained by encoding its content (e.g., title) with a pretrained lan-
+guage model, and𝐿2-normalize the LRs to compare their semantic
+directions [13, 43]. Our initialization phase first performs clustering
+on item LRs only once at the server (Algorithm 1) as follows:
+P=clustering 𝐶(E),
+whereE ∈R|I|×𝑑 is the matrix of item LRs,P ∈R 𝐶×𝑑 is the matrix
+of centroids, and𝐶 is the number of clusters. In this study, we used
+𝐾-means clustering and𝐿2-normalized the resulting centroids for
+cosine-based item assignment, but any embedding-based clustering
+algorithm can be used for this purpose. Then, the cluster assignment
+function for item𝑖is defined as follows:
+𝜋(𝑖)=argmax
+𝑐∈{1,···,𝐶}
+e⊤𝑖 p𝑐,(1)
+where the assignment𝜋(𝑖) serves as a compact coordinate for item𝑖
+in the clustering space. For each item–cluster pair(𝑖,𝑐) , we compute
+an affinity scoreA𝑖𝑐 as follows:
+A𝑖𝑐 =max  cos(e𝑖,p𝑐),0 , ˜A=normalize(A).(2)
+Note that we clip negative cosine similarities to zero to exclude
+unrelated clusters and focus the affinity scores solely on posi-
+tively related clusters. The item clustering result is represented
+
+[PDF page 4]
+WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong Gwak et al.
+Initialization Phase(Algorithm 1)
+4
+Server
+Semantic
+Clustering
+Centroids {𝐩!}Items	{𝐞"}
+Item Clustering Structure𝒮
+𝜋 "𝐀𝐏𝐄
+Cluster 
+Assignment
+Store {𝐌$	|	𝐵∈ℬ}
+Global
+Recommendation Phase (Algorithm 3) 
+Client
+Server
+LocalScoreRelationScore
+Item-Cluster
+Affinity
+Item-Level
+Cluster-Level
+Cluster relation to candidate𝑗
+⋯
+𝑖!𝑖"𝑖# 𝑖$
+Mean
+Cos
+⋯
+Top-𝑘 Recommendation
++
+𝛽
+Shared Item-Cluster Space
+⋆: centroid
+𝜋(’)
+𝜋(’)
+𝜋(’)
+𝜋(’) Affinity"𝐀 
+…
+Construction Phase (Algorithm 2)
+Download𝒮
+Client Indexing
+Upload 𝝈) Server
+Residual
+z
+Bucket-specific
+LSH buckets
+LSH
+z
+⋯
+Bucket Memory Bank ℳ
+Client
+zInteraction Set ℋ)
+𝐡%!
+Support 𝐛())CWS 𝐡())
+Client Sketch𝝈+
+𝐡%" 𝐡%#
+Client Sketch Generation
+⋯
+{𝐞$|𝑖∈ℋ%}{𝐞&|𝑗∈𝒞%}
+z
+⋯
+Memory
+Retrieved 
+MemoryMemory Bank ℳ
+⋯
+⋯
+…
+𝐌())𝐡())
+Client-specific 
+Memory 𝐌())
+Figure 2: Overview ofCollabBank. The initialization phase constructs a shared semantic item space. The construction
+phase builds the collaborative memory bank from compact client behavior sketches. The recommendation phase retrieves a
+client-specific collaborative memory and combines it with local scores to generate recommendations locally.
+Algorithm 1Initialization phase ofCollabBank
+❶Server:It performs clustering on item LRs only once.
+Input:matrixEof item LRs, and number𝐶of clusters
+1:perform embedding-based clustering, i.e.,P←clustering 𝐶(E)
+2:compute cluster assignment function𝜋(·)⊲Eq. (1)
+3:compute normalized item-cluster affinity matrix ˜A⊲Eq. (2)
+4:storeS←(E,P,𝜋, ˜A)as item clustering structure
+❷Client:Each client obtains the clustering structureSfrom the server.
+1:requestSfrom the server, then download and store it locally
+asS←( E, P,𝜋, ˜A), and each client downloads it from the server.
+Importantly, this communication, which linearly scales with the
+number of items, occurs only once at initialization.
+Client sketch generation.Next, using the clustering result S, we
+generate a compact sketch𝝈(𝑢) for each client𝑢. In the construction
+phase (Algorithm 2), the client first summarizes its interactions
+H(𝑢) as a normalized cluster histogram:
+˜x(𝑢)𝑐 = 1|H(𝑢)| ∑︁𝑖∈H(𝑢) I(𝜋(𝑖)=𝑐),(3)
+where I(·) returns 1 if the given predicate holds, and 0 otherwise.
+It then computes the cluster-support vectorb(𝑢) as follows:
+b(𝑢)𝑐 =I( ˜x(𝑢)𝑐 >0).(4)
+Here, ˜x(𝑢)𝑐 measures the proportion of client 𝑢’s interactions
+associated with cluster𝑐, whereasb(𝑢)𝑐 records only whether such
+interactions are present. Afterwards, we encode ˜x(𝑢) ∈R 𝐶 into
+an𝑚-dimensional signature vectorh(𝑢) ∈R 𝑚, where𝑚≤𝐶 and
+h(𝑢) is subsequently used to group similar clients at the server (Sec-
+tion 4.2). To this end, the signatureh(𝑢) should faithfully represent
+˜x(𝑢) while ensuring that clients with similar vectors yield similar
+signatures. As ˜x(𝑢) is a nonnegative weighted vector, we employ
+CWS (Consistent Weighted Sampling) [12] to constructh(𝑢) , pre-
+serving the weighted Jaccard similarities 𝐽𝑤 between client vectors
+in expectation. For clients𝑢 and𝑣, their similarity𝐽𝑤 is defined as:
+𝐽𝑤( ˜x(𝑢), ˜x(𝑣))=
+˝𝐶
+𝑐=1 min
+
+˜x(𝑢)𝑐 , ˜x(𝑣)𝑐
+
+˝𝐶
+𝑐=1 max
+
+˜x(𝑢)𝑐 , ˜x(𝑣)𝑐
+.
+Algorithm 2Construction phase ofCollabBank
+❶Client:Each client𝑢uploads its sketch(h 𝑢,b𝑢)to the server.
+Input:interaction historyH (𝑢) and CWS signature length𝑚
+1: summarizeH(𝑢) as normalized cluster histogram ˜x(𝑢) usingS⊲ Eq. (3)
+2:binarize ˜x(𝑢) as cluster-support vectorb(𝑢) ⊲Eq. (4)
+3:encode ˜x(𝑢) into signatureh(𝑢) , i.e.,h(𝑢)←CWS𝑚( ˜x(𝑢))⊲Eq. (5)
+4:send𝝈 (𝑢)←(h (𝑢),b(𝑢))to the server as the sketch for client𝑢
+❷ Server:Once all clients have uploaded their sketches, it constructs the
+collaborative memory bankMusing LSH.
+Input:{𝝈 (𝑢)|𝑢∈U}& LSH parameters𝑏(bands) and𝑟(rows/band)
+1:construct LSH bucketsB, i.e.,B←LSH 𝑏,𝑟({h(𝑢) |∀𝑢∈U})
+2:discard singleton buckets inB
+3: compute global cluster conditional-support matrixGusingb (𝑢) ⊲ Eq. (6)
+4:for eachbucket𝐵∈Bdo
+5:compute bucket cluster conditional-support matricesQ (𝐵) ⊲Eq. (7)
+6:compute bucket collaborative memoriesM (𝐵) ⊲Eq. (8)
+7:storeM←{M (𝐵) |𝐵∈B}as collaborative memory bank
+We use𝑚 CWS hash functions{ℎ𝑖} with the same set of random
+seeds shared across all clients, as follows:
+h(𝑢)←CWS𝑚( ˜x(𝑢)) := ℎ1( ˜x(𝑢)),···,ℎ 𝑚( ˜x(𝑢)),(5)
+where this satisfies𝑃[ℎ𝑖( ˜x(𝑢))=ℎ 𝑖( ˜x(𝑣))]=𝐽 𝑤( ˜x(𝑢), ˜x(𝑣)), called
+collision property, meaning that the fraction of matching hash val-
+ues across𝑚 samples provides an unbiased estimate of the similarity
+(refer to more details in [12]). Here,“consistent”refers to applying
+the same randomized sampling rule across clients, such that a sam-
+ple from their shared weighted portion is selected identically under
+the same randomness. Thus, clients with more similar ˜x(𝑢) tend
+to produce more similar signatures. We define the client sketch as
+𝝈(𝑢) =( h(𝑢), b(𝑢)), whose size is𝑂(𝑚+𝐶) , significantly smaller
+than𝑂(|I|)in general, and send it to the server.
+4.2 Collaborative Memory Bank Construction
+After receiving{𝝈(𝑢)} from all clients, we construct a collaborative
+memory bankM at the server (Algorithm 2). To this end, we first
+group clients exhibiting similar behaviors based on the sketch.
+However, clients may share different portions of their behavior
+with different clients. We therefore use an overlapping grouping
+structure to capture such partial similarities.
+
+[PDF page 5]
+CollabBank: Compact Collaborative Memory for Accurate Federated Recommendation WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong
+Band 1 Band 2 Band 3 
+𝐡!!
+"! 𝐡!""! 𝐡!#"!
+𝐡!!
+"" 𝐡!""" 𝐡!#""
+𝐡!!
+"# 𝐡!""# 𝐡!#"#
+LSH!,#
+Band 1 Band 2 Band 3 
+𝑢#
+𝑢$,𝑢%
+𝑢#,𝑢$,𝑢%
+𝑢#
+𝑢$
+𝑢%
+Figure 3: Example of LSH-based client indexing. Colors and
+shapes denote bands and bucket keys of sub-signatures, resp.
+Clients with identical keys within the same band share a
+bucket, resulting in overlapping client groups across bands.
+LSH-based client indexing.To achieve this, we apply LSH (Lo-
+cality Sensitive Hashing) [2, 11] to the CWS signatures as follows:
+B=LSH 𝑏,𝑟
+ {h(𝑢)|∀𝑢∈U} ,
+whereB is the collection of band-specific buckets,𝑏 is the number
+of bands, and𝑟 is the number of signature entries (or rows) per band
+(i.e.,𝑚=𝑏𝑟 ). Specifically, it partitions each signatureh(𝑢)∈R 𝑚 as:
+h(𝑢) = hh(𝑢)Ω1,···,h (𝑢)Ω𝑏 i,
+whereh(𝑢)Ω𝑗 ∈R 𝑟 is its sub-signature for 𝑗-th band and Ω𝑗 is the
+corresponding index range. Each client𝑢 is assigned to one bucket
+in each band Ω𝑗 , usingh (𝑢)Ω𝑗 as the key, and is thus indexed into
+𝑏 buckets in total. Treating each bucket as a group, a client may
+be grouped with different clients across bands, thereby producing
+overlapping groups (Figure 3). Moreover, since each bucket is de-
+termined by the sub-signature, it captures similarity under a partial
+view of client behavior. We discard singleton buckets (those with
+one client), as they provide no collaborative information.
+Collaborative memory construction.We then construct a col-
+laborative memoryM (𝐵) for each LSH bucket 𝐵. Each memory
+captures cluster associations that are particularly strong among
+the clients assigned to the bucket. However, associations observed
+within a bucket may also include patterns common across all clients.
+To isolate bucket-specific knowledge, we compare the bucket-level
+associations with global associations estimated from all clients.
+We first estimate the global association between clusters𝑖 and 𝑗
+as their co-occurrence across all clients:
+G𝑖𝑗 =
+∑︁
+𝑢∈U
+b(𝑢)𝑖 ·b(𝑢)𝑗 , ˜G=normalize(G),(6)
+where ˜G∈R 𝐶×𝐶 , and the diagonal entries ofGare set to zero before
+normalization to exclude trivial self-co-occurrences. Similarly, we
+compute the association between clusters𝑖 and 𝑗 within bucket𝐵:
+Q(𝐵)𝑖𝑗 = ∑︁
+𝑢∈𝐵
+b(𝑢)𝑖 ·b(𝑢)𝑗 , ˜Q(𝐵) =normalize(Q (𝐵)).(7)
+To isolate bucket-specific knowledge, we remove the global as-
+sociations from the bucket-specific associations as follows:
+M(𝐵) =sparsify𝑅′  max( ˜Q(𝐵)− ˜G,0) .(8)
+We retain and sparsify only the positive residuals, as non-positive
+or weak residuals provide little bucket-specific support beyond the
+global associations. We set𝑅′ = 2𝑅 to retain sufficient values before
+Algorithm 3Recommendation phase ofCollabBank
+❶Client:Each client𝑢requests collaborative memory from the server.
+1:sendh (𝑢) to the server
+❷Server:It retrieves client-specific collaborative memory.
+Input:signatureh (𝑢) and row-wise sparsity budget𝑅
+1:look up matching LSH bucketsB (𝑢) , i.e.,B (𝑢)←LSHLookup(h (𝑢))
+2:retrieve bucket memories{M (𝐵) |𝐵∈B (𝑢)}fromM
+3:compute client-specific collaborative memoryM (𝑢) ⊲Eq. (9)
+4:sendM (𝑢) to client𝑢
+❸Client:Each client𝑢generates recommendations locally.
+Input:interactionsH (𝑢) , client memoryM(𝑢) , and fusion weight𝛽
+Output:recommendation list𝐿 (𝑢)
+1:compute cluster complement weightsw (𝑢) ⊲Eq. (10)
+2:for eachcandidate item𝑗∈C (𝑢) do⊲C (𝑢) is a set of candidate items
+3:compute collaborative relation score𝝆 (𝑢)𝑗 ⊲Eq. (12)
+4:compute local and final scoresℓ (𝑢)𝑗 ands(𝑢)𝑗 ⊲Eqs. (13)– (14)
+5:generate recommendation list𝐿 (𝑢) based ons(𝑢) andreturn𝐿 (𝑢)
+the additional sparsification used in Section 4.3.1. For each bucket
+𝐵∈B, we computeM (𝐵) and store it into the bankM.
+4.3 Recommendation with Client Memory
+OnceM is constructed, each client𝑢 retrieves collaborative mem-
+oryM(𝑢) relevant to its clustering-level behavior and uses it for
+local recommendation (Algorithm 3).
+4.3.1 Client-specific collaborative memory retrieval.Each client
+first sends its signatureh(𝑢) to the server to retrieve itsM(𝑢) . Given
+h(𝑢) , the server retrieves LSH buckets containing clients that are
+partially similar to client 𝑢, i.e.,B(𝑢) =LSHLookup( h(𝑢)). The
+server then retrieves the memory for each bucket𝐵∈B (𝑢) from
+the memory bankM, and computesM (𝑢) as follows:
+M(𝑢) =sparsify𝑅 mean({M(𝐵) |𝐵∈B (𝑢)}),(9)
+where we further sparsify the averaged memory to make it more
+compact. The resultingM(𝑢) thus provides compact collaborative
+knowledge tailored to the clustering-level behavior of client𝑢 and
+is sent back to the client for local recommendation.
+4.3.2 Local recommendation on client.After receivingM (𝑢) from
+the server, each client𝑢 locally generates recommendations𝐿(𝑢) by
+combining local scores based on the semantics of consumed items
+inH (𝑢) with relation scores derived fromM(𝑢) .
+Collaborative relation score.We first define the collaborative
+relation score𝝆(𝑢)𝑗 for candidate item𝑗 by measuring how strongly
+it is supported by the cluster-level relations encoded inM(𝑢) . How-
+ever, directly usingM(𝑢) treats all cluster-level knowledge equally,
+even when some clusters are already well represented in H(𝑢) .
+We therefore introduce cluster complement weightsw (𝑢) ∈R 𝐶.
+Intuitively, less represented clusters inH(𝑢) receive larger weights,
+while well-represented clusters receive smaller weights as follows:
+w(𝑢)𝑐 =(𝜅 (𝑢)𝑐 −1)/(𝐶−1),(10)
+where ¯e(𝑢) =mean({ e𝑖|𝑖∈H (𝑢)}), and𝜅(𝑢)𝑐 denotes the rank of
+cos(p𝑐, ¯e(𝑢)) in the descending ordering of the 𝐶 clusters, with1
+indicating the highest rank and𝐶 the lowest. In other words, higher-
+ranked clusters (i.e., those with 𝜅(𝑢)𝑐 closer to1) receive smaller
+weights, whereas lower-ranked clusters receive larger weights.
+
+[PDF page 6]
+WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong Gwak et al.
+Table 1: Time complexity ofCollabBank, where |B| ,𝐶,𝑚,𝑏,
+𝑑, and𝑅 denote the numbers of buckets, clusters, hash func-
+tions, bands, dimensions, and sparsity budget respectively.
+CollabBank Time complexityClient Server
+Algorithm 1-𝑂(|I|𝐶𝑑)
+Algorithm 2𝑂(𝑛 𝑢+𝑚𝐶)𝑂(𝐶 2(|U|+|B|log𝐶))
+Algorithm 3𝑂(𝑛 𝑢(𝑑+𝐶𝑅|C (𝑢)|))𝑂(𝑏𝐶𝑅+𝐶 2 log𝑅)
+Usingw(𝑢) , we next measure how strongly each candidate is
+supported by the client memoryM(𝑢) . Since both an interacted item
+and a candidate can be associated with multiple clusters, we com-
+pute their relation by combining all cluster-level relations according
+to their item-cluster affinitiesA. Let C(𝑢) denote the candidate set
+(e.g., all unseen items for user𝑢). Specifically, for an interacted item
+𝑖∈H (𝑢) and a candidate item 𝑗∈C (𝑢) , we define the pairwise
+relation as:
+𝜙(𝑢)(𝑖,𝑗)=
+𝐶∑︁
+𝑎=1
+𝐶∑︁
+𝑏=1
+˜A𝑖𝑎 M(𝑢)𝑎𝑏 w(𝑢)𝑏 ˜A𝑗𝑏 = ˜a⊤𝑖 M(𝑢) D(𝑢) ˜a𝑗,(11)
+whereD(𝑢) =diag( w(𝑢)) is the diagonal matrix of cluster com-
+plement weights. Each term represents the support from item𝑖 to
+candidate 𝑗 through cluster pair(𝑎,𝑏) , where ˜A𝑖𝑎 and ˜A𝑗𝑏 capture
+their cluster affinities,M(𝑢)𝑎𝑏 captures the cluster relation, andw(𝑢)𝑏
+emphasizes less represented clusters.
+We assume thatH(𝑢) contains multiple unrelated interests, such
+that aggregating all interactions inH(𝑢) for𝝆(𝑢)𝑗 may dilute the
+evidence relevant to candidate item 𝑗. To preserve its strongest
+support, we use max aggregation as follows:
+𝝆(𝑢)𝑗 =max𝑖∈H(𝑢)𝜙(𝑢)(𝑖,𝑗).(12)
+Fusion with local score.We combine the relation score 𝝆(𝑢)𝑗 with
+its local scoreℓ(𝑢)𝑗 which is represented as follows:
+ℓ(𝑢)𝑗 =cos  ¯e(𝑢),e𝑗,(13)
+where ¯e(𝑢) is the averaged LRs of the items inH(𝑢) , and the score
+measures how well candidate item 𝑗 aligns with the user’s local
+semantic preference, without collaborative knowledge. The final
+scores(𝑢)𝑗 is defined as follows:
+s(𝑢)𝑗 =𝑧(𝑢)  ℓ(𝑢)𝑗 +𝛽·𝑧 (𝑢)  𝝆(𝑢)𝑗 ,(14)
+where𝑧(𝑢)(·) is client-level standardization over all candidate items,
+placing the local and collaborative scores on comparable scales,
+and𝛽≥ 0controls the contribution of the collaborative relation
+score𝝆(𝑢)𝑗 relative to the local scoreℓ(𝑢)𝑗 . Finally, we construct the
+recommendation list𝐿(𝑢) using the top-𝐾items ranked bys (𝑢) .
+4.4 Complexity Analysis
+We analyze the time and communication complexity ofCollab-
+Bank. The results are summarized in Tables 1 and 2, with detailed
+proofs provided in the online appendix. In this analysis,|U| and
+|I| are the numbers of users and items, resp. Let𝑛𝑢 =|H (𝑢)| and
+|C(𝑢)|be the number of candidate items for client𝑢.
+Table 2: Per-client communication complexities ofCollab-
+Bankand baselines. 𝜌 is the CoFedRec similar-group ra-
+tio, and𝑃M the number of non-item model parameters. Up
+and Down denote the uplink (client-to-server) and downlink
+(server-to-client) communication costs, respectively.
+MethodUp Down Rounds
+CoFedRec𝑂(|I|𝑑)𝑂(𝜌|I|𝑑)𝑇
+PFedRec𝑂(|I|𝑑)𝑂(|I|𝑑)𝑇
+GPFedRec𝑂(|I|𝑑)𝑂(|I|𝑑)𝑇
+FedNCF𝑂(|I|𝑑+𝑃 M)𝑂(|I|𝑑+𝑃 M)𝑇
+FedRecGEL𝑂(|I|𝑑+𝑃 M)𝑂(|I|𝑑+𝑃 M)𝑇
+FedCIA𝑂(|I| 2)𝑂(|I| 2)𝑇or 1
+CollabBank
+Algorithm 1 Algorithm 2 Algorithm 3
+Up Down Up Down Up Down
+−𝑂(|I|(𝑑+𝐶))𝑂(𝑚+𝐶) −𝑂(𝑚)𝑂(𝐶𝑅)
+Time complexity.Assuming all other parameters are fixed, Al-
+gorithm 1 is dominated by item-cluster construction at the server,
+with runtime linear in|I| . In Algorithm 2, server-side LSH index-
+ing scales linearly with|U| and|B| , while client-side sketching
+takes𝑂(𝑛𝑢+𝑚𝐶) time. In Algorithm 3, server-side client-memory
+retrieval is independent of dataset size, while client-side scoring
+takes𝑂(𝑛 𝑢|C(𝑢)|)time, typically with𝑛 𝑢≪|C (𝑢)|.
+Communication complexity.Table 2 summarizes the per-client
+communication complexity of each phase. Algorithm 1 requires
+a one-time catalog-dependent download of the shared item-side
+information. After the memory bank is constructed, each client
+uploads its compact signatureh (𝑢) and receives a sparse client-
+specific memoryM (𝑢) during recommendation. These messages
+incur𝑂(𝑚) uplink and 𝑂(𝐶𝑅) downlink payloads, respectively,
+both substantially smaller than𝑂(|I|) by operating in the compact
+cluster space rather than the full item catalog. We provide a detailed
+comparison with those methods in Section 5.6.
+5 Experiments
+We conducted experiments to answer the following questions:
+Q1. Recommendation performance (Section 5.2).How accu-
+rate isCollabBankcompared with federated baselines?
+Q2. Collaborative information construction (Section 5.3).
+DoesCollabBankconstruct meaningful collaborative infor-
+mation by representing and grouping clients in the shared
+semantic space?
+Q3. Complementarity of client memory (Section 5.4).Does
+the client collaborative memory provide complementary rec-
+ommendation signals beyond local recommendation?
+Q4. Adaptation to evolving client behavior (Section 5.5).How
+effectively can the client-specific collaborative memory be
+adapted to evolving client behavior without reconstructing
+the collaborative memory bank?
+Q5. Communication efficiency (Section 5.6).How much com-
+munication doesCollabBankrequire to construct and re-
+trieve collaborative memories compared with existing feder-
+ated recommendation methods?
+Note that we report results for all datasets in Table 3 but focus
+on Arts, Movies, and Video in subsequent analyses due to space
+
+[PDF page 7]
+CollabBank: Compact Collaborative Memory for Accurate Federated Recommendation WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong
+Table 3: Performance in terms of HR@10 (or HR) and NDCG@10 (or ND) across six datasets. The best results are in bold, and
+the second-best results are underlined. Numbers in parentheses indicate column-wise ranks.CollabBankachieves strong
+performance across all six datasets, attaining the best overall average rank among all methods.
+Beauty Arts Movies Video Sports Industrial Avg. Rank
+Method HR ND HR ND HR ND HR ND HR ND HR ND HR ND
+Local .174±.000 (2).098±.000 (1) .384±.000 (3).209±.000 (3) .345±.000 (4).197±.000 (4) .393±.000 (3).225±.000 (3) .368±.000 (2).196±.000 (3) .362±.000 (4).206±.000 (3) 3.0 2.8
+FedNCF .080±.012 (8).036±.004 (7) .230±.018 (7).123±.010 (7) .139±.006 (7).066±.004 (7) .286±.018 (7).161±.012 (7) .239±.016 (6).134±.010 (6) .365±.007 (3).216±.003 (1) 6.3 5.8
+FedCIA .086±.006 (6).046±.003 (5) – – – – – – – – – – 6.0 5.0
+CoFedRec .089±.020 (5).043±.013 (6) .266±.005 (5).141±.002 (5) .235±.001 (6).121±.001 (6) .330±.004 (4).185±.002 (5) – – – – 5.0 5.5
+GPFedRec .099±.036 (4).048±.020 (3) .263±.004 (6).140±.003 (6) .248±.019 (5).130±.010 (5) .329±.003 (5).185±.003 (5) .266±.011 (5).147±.006 (5) – – 5.0 4.8
+PFedRec .105±.044 (3).047±.020 (4) .327±.005 (4).183±.003 (4) .409±.005 (3).227±.003 (3) .328±.005 (6).190±.002 (4) .277±.001 (4).155±.000 (4) – – 4.0 3.8
+FedRecGEL .082±.028 (7).036±.012 (7) .387±.004 (2).219 ±.003 (2) .434±.005 (1).244±.002 (1) .400±.005 (2).229 ±.003 (2) .352±.004 (3).198 ±.003 (2) .373±.002 (2).204±.004 (4) 2.8 3.0
+CollabBank .178±.011 (1).093 ±.005 (2) .414∗±.002 (1).224 ∗±.002 (1) .417±.004 (2).235 ±.002 (2) .456∗±.003 (1).254 ∗±.001 (1) .383∗±.001 (1).204 ∗±.001 (1) .379∗±.001 (1).213 ±.001 (2) 1.2 1.5
+•“–” means that the corresponding baseline could not be evaluated on the dataset because its official implementation encountered an out-of-memory error under our setup.
+•“∗” indicates a statistically significant improvement over the best baseline under a paired𝑡-test across five random seeds (𝑝<0.05).
+•Localis deterministic given the fixed pretrained item representations and therefore has zero variance across runs.
+Table 4: Statistics of real-world recommendation datasets.
+Dataset # Users # Items # Inter. Spars.
+Beauty253 356 2,535 97.19%
+Arts11,734 8,319 188,984 99.81%
+Movies10,409 10,113 430,603 99.59%
+Video11,658 5,335 196,508 99.68%
+Sports17,906 11,247 267,830 99.87%
+Industrial50,985 25,847 412,938 99.97%
+constraints; results for the remaining datasets show similar trends
+and are provided in the online appendix.
+5.1 Experimental Settings
+Datasets.We used six real-world datasets [ 9], whose statistics
+are summarized in Table 4. These datasets cover diverse product
+categories in Amazon Reviews 1, namely Beauty, Arts, Movies,
+Video,Sports, andIndustrial.
+Baselines.We comparedCollabBankwith five model-based meth-
+ods, including FedNCF [40], PFedRec [55], GPFedRec [56], CoFe-
+dRec [8], and FedRecGEL [50], which cover federated neural col-
+laborative filtering, personalized collaboration under client hetero-
+geneity, and improved generalization of shared item embeddings.
+We also included FedCIA [7], a relation-based method that aggre-
+gates collaborative information through item-level relations while
+preserving client-specific representation spaces.
+Training and evaluation protocol.Following recent studies [ 8,
+55], we adopted a timestamp-based leave-last-out splitting, where
+each user’s most recent interaction was used for testing, the second
+most recent interaction for validation, and all remaining interac-
+tions for training. For each user, we constructed a candidate set
+consisting of one ground-truth item and 99 randomly sampled neg-
+ative items and ranked these items for evaluation [8, 55]. We used
+Hit Rate (HR@10) and Normalized Discounted Cumulative Gain
+(NDCG@10) as evaluation metrics. We selected hyperparameters
+based on HR@10 on the validation set and reported the test results
+averaged over five runs with different random seeds.
+1https://amazon-reviews-2023.github.io
+Language representations.We precomputed item embeddings
+forCollabBankby encoding each item’s title with the pretrained
+language modeltext-embedding-3-large[33, 43].
+We provide details on datasets, hyperparameter tuning, and other
+experimental settings in the online appendix.
+5.2 Recommendation Performance
+We compare the overall recommendation performance ofCollab-
+Bankwith the baselines in Table 3. Across datasets, our method
+achieves strong HR@10 and NDCG@10 performance, ranking first
+in 8 of the 12 dataset-metric pairs and second in the remaining
+four. It therefore achieves the best average ranks of 1.2 for HR@10
+and 1.5 for NDCG@10. Importantly,CollabBankalso outperforms
+Local, which uses the same item LRs and local scoring function
+without collaborative information, in 11 of 12 cases. This shows
+that the gains come from the retrieved collaborative memory be-
+yond the item LRs. Note that some baselines could not be evaluated
+on the larger datasets due to memory-intensive exchange structures
+or repeated communication. Overall, these results show that the
+collaborative memory bank stores and retrieves useful collaborative
+knowledge without iterative client-server communication.
+5.3 Collaborative Information Construction
+We examine how CollabBank constructs meaningful collaborative
+information. We first test whether semantic item clusters provide a
+shared space for client behaviors (Figure 4). We then test whether
+CWS-based LSH preserves behavioral similarity during client group-
+ing (Figure 5). Finally, we evaluate the recommendation utility of
+the resulting memories (Figure 6).
+5.3.1 Semantic item-cluster assignments.We first examine whether
+semantic item-cluster assignments provide a meaningful shared ba-
+sis for constructing collaborative information across clients, rather
+than merely compressing the item space. To isolate the effect of se-
+mantic structure, we randomize the item-cluster assignments while
+preserving the number of items assigned to each cluster and keep-
+ing the subsequent collaborative memory construction pipeline
+unchanged. As shown in Figure 4, randomized assignments consis-
+tently degrade recommendation performance across the evaluated
+
+[PDF page 8]
+WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong Gwak et al.
+Original Assignment Randomized Assignment
+HR@10
+0.260
+0.340
+0.420 17%
+(a) Arts
+0.130
+0.275
+0.420 42% (b) Movies
+0.150
+0.300
+0.450 32% (c) Video
+Figure 4: Recommendation performance under original and
+randomized item-cluster assignments. Randomization con-
+sistently degrades performance, highlighting the role of se-
+mantic item-cluster assignments in providing a common
+coordinate for collaborative information construction.
+CollabBank Random
+Bucket Sharing (%)
+J=0 Q1 Q2 Q3 Q4 Q5
+0%
+25%
+50%
+75%
+(a) Arts
+J=0 Q1 Q2 Q3 Q4 Q5
+0%
+25%
+50%
+75%
+ (b) Movies
+J=0 Q1 Q2 Q3 Q4 Q5
+0%
+25%
+50%
+75%
+ (c) Video
+Figure 5: Bucket sharing across behavioral similarity levels
+under LSH and random grouping. As behavioral similarity
+increases, clients are more likely to share an LSH bucket,
+unlike random grouping, indicating that LSH groups clients
+by behavioral similarity.
+datasets. This result indicates that preserving semantic item-cluster
+structure is important for collaborative information construction.
+5.3.2 Behavior-preserving LSH indexing.We next examine whether
+LSH groups behaviorally similar clients together under the seman-
+tic item-cluster assignments established above. Since CWS signa-
+tures are generated from the resulting client cluster representations,
+we first verify whether their behavioral similarity is preserved in
+the signatures. We use weighted Jaccard similarity to measure be-
+havioral similarity between client cluster representations and the
+fraction of matching entries to measure CWS signature similarity.
+The two measures are strongly aligned, with an average Spearman
+correlation of 0.98 across datasets. We then examine whether this
+preserved similarity translates into LSH bucket sharing. For LSH
+analysis, we separate client pairs with zero similarity (𝐽= 0) and di-
+vide the remaining pairs into five quantiles (𝑄1–𝑄5), ordered from
+low to high similarity. We then measure the fraction of pairs in each
+group that share at least one bucket. As shown in Figure 5, bucket
+sharing increases from𝑄1to 𝑄5, while random grouping shows no
+such pattern. These results show that CWS-based LSH preserves
+behavioral similarity for client grouping. We further provide LSH
+bucket statistics in the online appendix.
+5.3.3 Client-specific collaborative memory.We examine whether
+our collaborative memory design improves recommendation perfor-
+mance. We comparedCollabBankwith four variants. Local uses
+only the local semantic score in Eq. (13), Global uses associations
+estimated from all clients, and Random constructs memories from
+randomly assigned buckets while preserving the original bucket-
+size statistics. w/o Res. uses the same LSH buckets but does not
+remove global associations. As shown in Figure 6,CollabBank
+and w/o Res . consistently outperform Local, Global, and Random,
+CollabBank Local Global
+Random w/o Res.
+HR@10
+0.330
+0.375
+0.420
+(a) Arts
+0.250
+0.350
+0.450 (b) Movies
+0.350
+0.410
+0.470 (c) Video
+Figure 6: Recommendation performance across collaborative
+memory variants. Aggregating memories from LSH buckets
+that group behaviorally similar clients improves recommen-
+dation, with further gains from residualization.
+Retained Lost New Local
+HR@10
+.270
+.340
+.410 -.05 -.03
++.08 +.05
+Loc. Loc.Fin. Fin.
+w/ C.W. w/o C.W.
+(a) Arts
+.175
+.295
+.415
+-.07 -.04
++.15 +.07
+Loc. Loc.Fin. Fin.
+w/ C.W. w/o C.W. (b) Movies
+.250
+.350
+.450 -.05 -.03
++.11 +.06
+Loc. Loc.Fin. Fin.
+w/ C.W. w/o C.W. (c) Video
+Figure 7: Decomposition of recommendation gains with and
+without complement weights. Collaborative relation scoring
+yields more new than lost hits, while complement weights
+further increase the net gain.
+showing the importance of behavior-conditioned grouping.Global
+performs worse than Local, while Random shows inconsistent per-
+formance relative to Local, indicating that collaboration without
+behavior conditioning can introduce irrelevant information.Col-
+labBankfurther improves over w/o Res. , showing that residual-
+ization helps isolate bucket-specific collaborative information from
+global patterns.
+5.4 Complementarity of Client Memories
+We analyze how well our client-specific collaborative memory com-
+plements local recommendation.
+5.4.1 Decomposition of recommendation gains.Figure 7 decom-
+poses hits after fusion into retained, lost, and new hits, correspond-
+ing to locally correct hits that are preserved, displaced, or newly
+introduced by collaborative memory, respectively. The net gain is
+the difference between new and lost hits. Across all datasets, new
+hits exceed lost hits, showing that collaborative relation scoring
+recovers relevant items missed by the local model. Cluster com-
+plement weighting (C.W.) further increases this gap, indicating
+that it suppresses collaborative information redundant with local
+history and promotes information that better complements local
+recommendations.
+5.4.2 Sensitivity to the fusion weight.Figure 8 shows the effect of
+the fusion weight𝛽, which controls the contribution of collabora-
+tive memory. Performance initially improves as𝛽 increases, peaks
+at an intermediate value, and declines when𝛽 becomes too large.
+A small𝛽 underuses collaborative information, whereas an exces-
+sively large𝛽 weakens the contribution of local preference signals.
+The validation-selected values range from 0.4 to 0.8, with a median
+of 0.6, showing the importance of balancing the two scores.
+
+[PDF page 9]
+CollabBank: Compact Collaborative Memory for Accurate Federated Recommendation WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong
+HR@10
+0.0 0.5 1.0
+0.390
+0.410
+(a) Arts
+0.0 0.5 1.0
+0.360
+0.410
+ (b) Movies
+0.0 0.5 1.0
+0.400
+0.425
+0.450
+ (c) Video
+Figure 8: Sensitivity analysis of the fusion weight𝛽, with stars
+indicating validation-selected values. Performance peaks at
+intermediate values, highlighting the importance of balanc-
+ing the collaborative relation score with the local score.
+Local Reuse Re-query Update
+HR@10
+0.370
+0.385
+0.400
+0.415 5.1% 2.5%
+(a) Arts
+0.290
+0.333
+0.376
+0.419 5.1% 3.7% (b) Movies
+0.360
+0.392
+0.424
+0.456 7.6% 4.9% (c) Video
+Figure 9: Recommendation performance under different
+memory refresh strategies. Re-querying with accumulated
+interactions improves performance without updating the
+memory bank.
+5.5 Adaptation to Evolving Client Behavior
+Our main experiments assume fixed client histories, whereas new
+interactions may make previously retrieved client-specific memo-
+ries outdated. We therefore examine how wellCollabBankadapts
+to evolving client behavior.
+5.5.1 Performance under different refresh strategies.We chronolog-
+ically split each client’s interactions into old and new portions at
+7:3 ratio and construct the initial memory bank using only the old
+interactions. At evaluation time, all variants use the accumulated lo-
+cal history. Local uses no collaborative memory, Reuse retains the
+initially retrieved client memory, Re-query retrieves a new client
+memory using the updated client query, and Update rebuilds the
+memory bank before retrieval. Figure 9 shows that Reuse improves
+over Local, indicating that the initial memory remains useful, while
+Re-query further improves performance without reconstructing
+the memory bank. Update achieves the best performance at addi-
+tional rebuilding cost, indicating a trade-off between adaptation
+and system overhead.
+5.5.2 Effect of behavioral changes on memory retrieval.We divide
+clients into five groups based on the weighted Jaccard similarity
+between the normalized interaction histograms of their old (70%)
+and new (30%) histories. Q1 contains clients with the most similar
+behaviors before and after evolution, while Q5 contains those with
+the largest behavioral changes. Re-query bucket similarity measures
+the Jaccard similarity between the bucket sets retrieved before and
+after re-querying, while Re-query memory similarity measures
+the cosine similarity between the corresponding client memories.
+Figure 10 shows that both similarities decrease from Q1 to Q5
+across all datasets. As client behavior changes more substantially,
+Re-query selects different buckets and constructs a more distinct
+client memory. This confirms that Re-query adapts collaborative
+information to evolving client behavior.
+Re-query bucket similarity Re-query memory similarity
+Similarity
+Q1 Q2 Q3 Q4 Q5
+0.29
+0.46
+0.63
+0.80
+(a) Arts
+Q1 Q2 Q3 Q4 Q5
+0.30
+0.45
+0.60
+0.75
+ (b) Movies
+Q1 Q2 Q3 Q4 Q5
+0.30
+0.45
+0.60
+0.75
+ (c) Video
+Figure 10: Similarity of retrieved buckets and client memo-
+ries across behavioral change levels. As behavioral changes
+increase, re-query retrieves increasingly different buckets,
+resulting in more distinct client memories.
+FedNCF
+PFedRec
+GPFedRec
+CoFedRec
+FedRecGEL
+CollabBank
+Comm. Cost (MiB)
+Rounds
+0
+215
+430
+645
+50 100 150 200
+(a) Arts
+Rounds
+0
+320
+640
+960
+50 100 150 200
+ (b) Movies
+Rounds
+0
+175
+350
+525
+50 100 150 200
+ (c) Video
+Figure 11: Cumulative per-client communication cost across
+rounds, including one-time initialization.CollabBankre-
+quires only a single collaborative exchange (orange dot),
+while its compact payload keeps the cumulative cost low,
+with only a gradual increase under repeated exchanges.
+5.6 Communication Efficiency
+We compare the cumulative per-client communication cost ofCol-
+labBankwith the baselines across rounds in Figure 11, where
+FedCIA is omitted due to its𝑂(|I| 2) communication. ForCollab-
+Bank, we accumulate one query-response exchange per round
+after the one-time initialization, although only a single collabora-
+tive exchange is required for recommendation. Overall, its compact
+per-exchange payload causes only a small but nonzero increase in
+cumulative communication, keeping the cost substantially below
+iterative federated recommendation methods across rounds.
+6 Conclusion
+In this work, we proposeCollabBank, a memory-based approach
+that reformulates federated collaboration as retrieval over com-
+pact server-side memories.CollabBankorganizes semantically
+related items using pretrained language-model embeddings and
+distills collaborative evidence from clients with similar behavioral
+patterns into separate memories. For each target client, the server
+retrieves and combines only query-relevant memories, enabling
+client-specific knowledge transfer while reducing interference from
+irrelevant collaborative information. Moreover, once the memory
+bank has been constructed, each client can obtain complementary
+collaborative knowledge through a single communication round.
+Extensive experiments show thatCollabBankachieves strong
+recommendation accuracy compared with existing methods, while
+validating the effectiveness of its semantic grouping and collabo-
+rative memory design. These results suggest that retrieval-based
+memory offers an effective and communication-efficient direction
+for personalized collaboration in heterogeneous federated recom-
+mendation systems.
+
+[PDF page 10]
+WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong Gwak et al.
+Ethical Considerations
+A common design in existing federated recommendation is to keep
+raw interaction histories local while exchanging client-specific up-
+dates or representations derived from local interactions [ 55, 56].
+Prior studies have shown that such messages may still leak in-
+teraction or preference information [10].CollabBankrepresents
+each client’s behavior as a compact sketch over shared seman-
+tic clusters and does not directly transmit item identities or raw
+interaction histories. However, because the sketch preserves cluster-
+level behavior and client similarity for collaborative retrieval, it
+may reveal coarse-grained semantic preferences and behavioral
+similarities across clients. Thus, the current design avoids directly
+exposing fine-grained item-level behavior, but coarse-grained pref-
+erences may remain observable. Deployments with stronger pri-
+vacy requirements could apply local differential privacy to perturb
+client sketches before transmission or employ secure computation
+for similarity-based retrieval without directly exposing individual
+sketches to the server.
+Acknowledgments
+This work was supported by Korea Internet & Security Agency
+(KISA) grant funded by the Korea government (PIPC) (No.RS-2026-
+25526342). This work was supported by the Institute of Information
+& Communications Technology Planning & Evaluation (IITP) -
+Innovative Human Resource Development for Local Intellectualiza-
+tion program grant funded by the Korea government (MSIT) (IITP-
+2027-RS-2022-00156360) and the Convergence security core talent
+training business support program (IITP-2027-RS-2024-00426853).
+References
+[1] Kallista A. Bonawitz, Vladimir Ivanov, Ben Kreuter, Antonio Marcedone, H. Bren-
+dan McMahan, Sarvar Patel, Daniel Ramage, Aaron Segal, and Karn Seth. 2017.
+Practical Secure Aggregation for Privacy-Preserving Machine Learning. In2017
+ACM SIGSAC Conference on Computer and Communications Security (CCS). ACM,
+1175–1191. doi:10.1145/3133956.3133982
+[2] Andrei Z. Broder. 1997. On the resemblance and containment of documents.
+InCompression and Complexity of SEQUENCES 1997. IEEE, 21–29. doi:10.1109/
+SEQUEN.1997.666900
+[3] Di Chai, Leye Wang, Kai Chen, and Qiang Yang. 2021. Secure Federated Matrix
+Factorization.IEEE Intell. Syst.36, 5 (2021), 11–20. doi:10.1109/MIS.2020.3014880
+[4] Jaewan Chun, Geon Lee, Kijung Shin, and Jinhong Jung. 2024. Random walk with
+restart on hypergraphs: fast computation and an application to anomaly detection.
+Data Min. Knowl. Discov.38, 3 (2024), 1222–1257. doi:10.1007/S10618-023-00995-9
+[5] Gyeongmin Gu, Minseo Jeon, Hyun-Je Song, and Jinhong Jung. 2025. Effective
+and lightweight representation learning for signed bipartite graphs.Neural
+Networks192 (2025), 107708. doi:10.1016/J.NEUNET.2025.107708
+[6] Daewon Gwak, Jaehyun Park, Sunuk Kim, and Jinhong Jung. 2026. Revisiting
+Classic Graph Neural Networks for Hypergraph Node Classification: An Exten-
+sive Empirical Study.IEEE Access14 (2026), 158682–158700. doi:10.1109/ACCESS.
+2026.3740904
+[7] Mingzhe Han, Dongsheng Li, Jiafeng Xia, Jiahao Liu, Hansu Gu, Peng Zhang,
+Ning Gu, and Tun Lu. 2025. FedCIA: Federated Collaborative Information Ag-
+gregation for Privacy-Preserving Recommendation. In48th International ACM
+SIGIR Conference on Research and Development in Information Retrieval. ACM,
+1687–1696. doi:10.1145/3726302.3729977
+[8] Xinrui He, Shuo Liu, Jacky Keung, and Jingrui He. 2024. Co-clustering for
+Federated Recommender System. InACM Web Conference 2024 (WWW). ACM,
+3821–3832. doi:10.1145/3589334.3645626
+[9] Yupeng Hou, Jiacheng Li, Xiangjun Fu, Zhankui He, An Yan, Xiusi Chen, and
+Julian J. McAuley. 2026. Bridging Language and Items for Retrieval and Recom-
+mendation: Benchmarking LLMs as Semantic Encoders. In64th Annual Meeting of
+the Association for Computational Linguistics (Volume 1: Long Papers). Association
+for Computational Linguistics, 3251–3265. doi:10.18653/V1/2026.ACL-LONG.147
+[10] Qi Hu and Yangqiu Song. 2024. User Consented Federated Recommender
+System Against Personalized Attribute Inference Attack. In17th ACM Inter-
+national Conference on Web Search and Data Mining (WSDM). ACM, 276–285.
+doi:10.1145/3616855.3635830
+[11] Piotr Indyk and Rajeev Motwani. 1998. Approximate Nearest Neighbors: Towards
+Removing the Curse of Dimensionality. In30th Annual ACM Symposium on the
+Theory of Computing. ACM, 604–613. doi:10.1145/276698.276876
+[12] Sergey Ioffe. 2010. Improved Consistent Sampling, Weighted Minhash and L1
+Sketching. In10th IEEE International Conference on Data Mining (ICDM). IEEE
+Computer Society, 246–255. doi:10.1109/ICDM.2010.80
+[13] Minseo Jeon, Junwoo Jung, Daewon Gwak, and Jinhong Jung. 2026. AlphaFree:
+Recommendation Free from Users, IDs, and GNNs. InACM Web Conference 2026,
+WWW 2026. ACM, 6309–6320. doi:10.1145/3774904.3792355
+[14] Geonwoo Ko, Minseo Jeon, and Jinhong Jung. 2025. Personalized Ranking on
+Cascading Behavior Graphs for Accurate Multi-Behavior Recommendation.CoRR
+abs/2502.11335 (2025). arXiv:2502.11335 doi:10.48550/ARXIV.2502.11335
+[15] Taehyung Kwon, Jihoon Ko, Jinhong Jung, Jun-Gi Jang, and Kijung Shin. 2024.
+Compact Decomposition of Irregular Tensors for Data Compression: From Sparse
+to Dense to High-Order Tensors. In30th ACM SIGKDD Conference on Knowledge
+Discovery and Data Mining, KDD 2024. ACM, 1451–1462. doi:10.1145/3637528.
+3671846
+[16] Jong-whi Lee and Jinhong Jung. 2023. Time-Aware Random Walk Diffusion
+to Improve Dynamic Graph Learning. InThirty-Seventh AAAI Conference on
+Artificial Intelligence, AAAI 2023. AAAI Press, 8473–8481. doi:10.1609/AAAI.
+V37I7.26021
+[17] Seunghan Lee, Geonwoo Ko, Hyun-Je Song, and Jinhong Jung. 2024. MuLe:
+Multi-Grained Graph Learning for Multi-Behavior Recommendation. In33rd
+ACM International Conference on Information and Knowledge Management, CIKM
+2024. ACM, 1163–1173. doi:10.1145/3627673.3679709
+[18] Xiaohan Li, Mengqi Zhang, Shu Wu, Zheng Liu, Liang Wang, and Philip S.
+Yu. 2020. Dynamic Graph Collaborative Filtering. In20th IEEE International
+Conference on Data Mining, ICDM 2020. IEEE, 322–331. doi:10.1109/ICDM50108.
+2020.00041
+[19] Yuyuan Li, Junjie Fang, Fengyuan Yu, Xichun Sheng, Tianyu Du, Xuyang Teng,
+Shaowei Jiang, Linbo Jiang, Jianan Lin, and Chaochao Chen. 2026. FedAU2: At-
+tribute Unlearning for User-Level Federated Recommender Systems with Adap-
+tive and Robust Adversarial Training. In40th AAAI Conference on Artificial
+Intelligence. AAAI Press, 23310–23318. doi:10.1609/AAAI.V40I28.39500
+[20] Zhiwei Li, Guodong Long, and Tianyi Zhou. 2024. Federated Recommenda-
+tion with Additive Personalization. In12th International Conference on Learn-
+ing Representations (ICLR). OpenReview.net.https://openreview.net/forum?id=
+xkXdE81mOK
+[21] Zhiwei Li, Guodong Long, Tianyi Zhou, Jing Jiang, and Chengqi Zhang. 2025.
+Personalized Federated Collaborative Filtering: A Variational AutoEncoder Ap-
+proach. In39th AAAI Conference on Artificial Intelligence. AAAI Press, 18602–
+18610. doi:10.1609/AAAI.V39I17.34047
+[22] Yujie Lin, Pengjie Ren, Zhumin Chen, Zhaochun Ren, Dongxiao Yu, Jun Ma,
+Maarten de Rijke, and Xiuzhen Cheng. 2020. Meta Matrix Factorization for
+Federated Rating Predictions. In43rd International ACM SIGIR Conference on
+Research and Development in Information Retrieval. ACM, 981–990. doi:10.1145/
+3397271.3401081
+[23] Fan Liu, Zhiyong Cheng, Huilin Chen, Yinwei Wei, Liqiang Nie, and Mohan S.
+Kankanhalli. 2022. Privacy-Preserving Synthetic Data Generation for Recommen-
+dation Systems. In45th International ACM SIGIR Conference on Research and Devel-
+opment in Information Retrieval. ACM, 1379–1389. doi:10.1145/3477495.3532044
+[24] Ruixuan Liu, Yang Cao, Yanlin Wang, Lingjuan Lyu, Yun Chen, and Hong Chen.
+2023. PrivateRec: Differentially Private Model Training and Online Serving for
+Federated News Recommendation. In29th ACM SIGKDD Conference on Knowledge
+Discovery and Data Mining. ACM, 4539–4548. doi:10.1145/3580305.3599889
+[25] Shuchang Liu, Shuyuan Xu, Wenhui Yu, Zuohui Fu, Yongfeng Zhang, and Amélie
+Marian. 2021. FedCT: Federated Collaborative Transfer for Recommendation.
+In44th International ACM SIGIR Conference on Research and Development in
+Information Retrieval. ACM, 716–725. doi:10.1145/3404835.3462825
+[26] Zhufeng Lu, Chentao Jia, Ming Hu, Xiaofei Xie, and Mingsong Chen. 2025. Gra-
+dients as An Action: Towards Communication-Efficient Federated Recommender
+Systems via Adaptive Action Sharing. In31st ACM SIGKDD Conference on Knowl-
+edge Discovery and Data Mining, V.2. ACM, 1999–2009. doi:10.1145/3711896.
+3736987
+[27] Sichun Luo, Yuanzhang Xiao, and Linqi Song. 2022. Personalized Federated
+Recommendation via Joint Representation Learning, User Clustering, and Model
+Adaptation. In31st ACM International Conference on Information & Knowledge
+Management. ACM, 4289–4293. doi:10.1145/3511808.3557668
+[28] Peihua Mai, Youlong Ding, Ziyan Lyu, Minxin Du, and Yan Pang. 2025. Se-
+cEmb: Sparsity-Aware Secure Federated Learning of On-Device Recommender
+System with Large Embedding. In42nd International Conference on Machine
+Learning (ICML) (Proceedings of Machine Learning Research, Vol. 267). PMLR /
+OpenReview.net.https://proceedings.mlr.press/v267/mai25a.html
+[29] Brendan McMahan, Eider Moore, Daniel Ramage, Seth Hampson, and
+Blaise Agüera y Arcas. 2017. Communication-Efficient Learning of Deep Net-
+works from Decentralized Data. In20th International Conference on Artificial
+
+[PDF page 11]
+CollabBank: Compact Collaborative Memory for Accurate Federated Recommendation WSDM ’27, February 15–19, 2027, Hong Kong, Hong Kong
+Intelligence and Statistics (AISTATS) (Proceedings of Machine Learning Research,
+Vol. 54). PMLR, 1273–1282.http://proceedings.mlr.press/v54/mcmahan17a.html
+[30] Lorenzo Minto, Moritz Haller, Benjamin Livshits, and Hamed Haddadi. 2021.
+Stronger Privacy for Federated Collaborative Filtering With Implicit Feedback. In
+15th ACM Conference on Recommender Systems (RecSys). ACM, 342–350. doi:10.
+1145/3460231.3474262
+[31] Khalil Muhammad, Qinqin Wang, Diarmuid O’Reilly-Morgan, Elias Z. Tragos,
+Barry Smyth, Neil Hurley, James Geraci, and Aonghus Lawlor. 2020. FedFast:
+Going Beyond Average for Faster Training of Federated Recommender Systems.
+In26th ACM SIGKDD Conference on Knowledge Discovery and Data Mining. ACM,
+1234–1242. doi:10.1145/3394486.3403176
+[32] Milad Nasr, Reza Shokri, and Amir Houmansadr. 2019. Comprehensive Privacy
+Analysis of Deep Learning: Passive and Active White-box Inference Attacks
+against Centralized and Federated Learning. In2019 IEEE Symposium on Security
+and Privacy (SP). IEEE, 739–753. doi:10.1109/SP.2019.00065
+[33] Arvind Neelakantan, Tao Xu, Raul Puri, Alec Radford, Jesse Michael Han, Jerry
+Tworek, Qiming Yuan, Nikolas Tezak, Jong Wook Kim, Chris Hallacy, Johannes
+Heidecke, Pranav Shyam, Boris Power, Tyna Eloundou Nekoul, Girish Sastry,
+Gretchen Krueger, David Schnurr, Felipe Petroski Such, Kenny Hsu, Madeleine
+Thompson, Tabarak Khan, Toki Sherbakov, Joanne Jang, Peter Welinder, and
+Lilian Weng. 2022. Text and Code Embeddings by Contrastive Pre-Training.CoRR
+abs/2201.10005 (2022). arXiv:2201.10005https://arxiv.org/abs/2201.10005
+[34] Ngoc-Hieu Nguyen, Tuan-Anh Nguyen, Tuan Nguyen, Vu Tien Hoang, Dung D.
+Le, and Kok-Seng Wong. 2024. Towards Efficient Communication and Secure Fed-
+erated Recommendation System via Low-rank Training. InACM Web Conference
+2024 (WWW). ACM, 3940–3951. doi:10.1145/3589334.3645702
+[35] Julien Nicolas, César Sabater, Mohamed Maouche, Mark Coates, and Sonia Ben
+Mokhtar. 2025. PriviRec: Confidential and Decentralized Graph Filtering for
+Recommender Systems. In34th ACM International Conference on Information and
+Knowledge Management (CIKM). ACM, 2212–2221. doi:10.1145/3746252.3761152
+[36] Chaoyue Niu, Fan Wu, Shaojie Tang, Lifeng Hua, Rongfei Jia, Chengfei Lv, Zhihua
+Wu, and Guihai Chen. 2020. Billion-scale federated learning on mobile clients: a
+submodel design with tunable privacy. In26th Annual International Conference
+on Mobile Computing and Networking (MobiCom). ACM, 31:1–31:14. doi:10.1145/
+3372224.3419188
+[37] Haekyu Park, Jinhong Jung, and U Kang. 2017. A comparative study of matrix
+factorization and random walk with restart in recommender systems. In2017
+IEEE International Conference on Big Data (IEEE BigData 2017). IEEE Computer
+Society, 756–765. doi:10.1109/BIGDATA.2017.8257991
+[38] Jaehyun Park, Minseo Jeon, Daewon Gwak, Sunuk Kim, Hanvit Lee, and Jinhong
+Jung. 2026. Do All Nodes Benefit Equally from Knowledge Graphs? Adaptive
+Node-Aware KG Fusion for Recommendation. In35th ACM International Con-
+ference on Information and Knowledge Management. Association for Computing
+Machinery, 3884–3895. doi:10.1145/3799682.3840942
+[39] Ka Hyun Park, Junghun Kim, Jinhong Jung, and U Kang. 2025. PiGLeT:
+Probabilistic Message Passing for Semi-Supervised Link Sign Prediction. In
+IEEE International Conference on Data Mining, ICDM 2025. IEEE, 1485–1494.
+doi:10.1109/ICDM65498.2025.00158
+[40] Vasileios Perifanis and Pavlos S. Efraimidis. 2022. Federated Neural Collaborative
+Filtering.Knowl. Based Syst.242 (2022), 108441. doi:10.1016/J.KNOSYS.2022.
+108441
+[41] Tao Qi, Fangzhao Wu, Chuhan Wu, Yongfeng Huang, and Xing Xie. 2020. Privacy-
+Preserving News Recommendation Model Learning. InFindings of the Association
+for Computational Linguistics: EMNLP 2020 (Findings of ACL, Vol. EMNLP 2020).
+Association for Computational Linguistics, 1423–1432. doi:10.18653/V1/2020.
+FINDINGS-EMNLP.128
+[42] Liang Qu, Ningzhi Tang, Ruiqi Zheng, Quoc Viet Hung Nguyen, Zi Huang, Yuhui
+Shi, and Hongzhi Yin. 2023. Semi-decentralized Federated Ego Graph Learning
+for Recommendation. InACM Web Conference 2023 (WWW). ACM, 339–348.
+doi:10.1145/3543507.3583337
+[43] Leheng Sheng, An Zhang, Yi Zhang, Yuxin Chen, Xiang Wang, and Tat-Seng Chua.
+2025. Language Representations Can be What Recommenders Need: Findings and
+Potentials. In13th International Conference on Learning Representations (ICLR).
+OpenReview.net.https://openreview.net/forum?id=eIJfOIMN9z
+[44] Yong Song, Yuchen Xie, Hongwei Zhang, Yuxin Liang, Xiaozhou Ye, Aidong Yang,
+and Ye Ouyang. 2021. Federated Learning Application on Telecommunication-
+Joint Healthcare Recommendation. In21st International Conference on Communi-
+cation Technology (ICCT). IEEE, 1443–1448. doi:10.1109/ICCT52962.2021.9657870
+[45] Paul Voigt and Axel von dem Bussche. 2017.The EU General Data Protection
+Regulation (GDPR): A Practical Guide(1st ed.). Springer Publishing Company,
+Incorporated.
+[46] Zhihao Wang, Xiaoying Liao, Wenke Huang, Bingqian Liu, Tian Chen, Jian Wang,
+and Bing Li. 2026. Federated Context-Aware Personalized Recommendation.
+In40th AAAI Conference on Artificial Intelligence. AAAI Press, 26778–26786.
+doi:10.1609/AAAI.V40I31.39888
+[47] Penghui Wei, Hongjian Dou, Shaoguo Liu, Rongjun Tang, Li Liu, Liang Wang, and
+Bo Zheng. 2023. FedAds: A Benchmark for Privacy-Preserving CVR Estimation
+with Vertical Federated Learning. In46th International ACM SIGIR Conference
+on Research and Development in Information Retrieval. ACM, 3037–3046. doi:10.
+1145/3539618.3591909
+[48] Lianghao Xia, Chao Huang, and Chuxu Zhang. 2022. Self-Supervised Hypergraph
+Transformer for Recommender Systems. InKDD ’22: The 28th ACM SIGKDD
+Conference on Knowledge Discovery and Data Mining. ACM, 2100–2109. doi:10.
+1145/3534678.3539473
+[49] Jingwei Yi, Fangzhao Wu, Chuhan Wu, Ruixuan Liu, Guangzhong Sun, and Xing
+Xie. 2021. Efficient-FedRec: Efficient Federated Learning Framework for Privacy-
+Preserving News Recommendation. In2021 Conference on Empirical Methods in
+Natural Language Processing (EMNLP). Association for Computational Linguistics,
+2814–2824. doi:10.18653/V1/2021.EMNLP-MAIN.223
+[50] Fengyuan Yu, Xiaohua Feng, Yuyuan Li, Changwang Zhang, Jun Wang, and
+Chaochao Chen. 2026. Sharpness-Aware Minimization for Generalized Em-
+bedding Learning in Federated Recommendation. InACM Web Conference 2026
+(WWW). ACM, 6630–6641. doi:10.1145/3774904.3792579
+[51] Sanshi Lei Yu, Qi Liu, Fei Wang, Yang Yu, and Enhong Chen. 2023. Federated
+News Recommendation with Fine-grained Interpolation and Dynamic Clustering.
+In32nd ACM International Conference on Information and Knowledge Management
+(CIKM). ACM, 3073–3082. doi:10.1145/3583780.3614881
+[52] Haochen Yuan, Yang Zhang, Xiang He, Quan Z. Sheng, and Zhongjie Wang.
+2026. Plug-and-Play Parameter-Efficient Tuning of Embeddings for Federated
+Recommendation. In40th AAAI Conference on Artificial Intelligence. AAAI Press,
+16235–16243. doi:10.1609/AAAI.V40I19.38660
+[53] Wei Yuan, Hongzhi Yin, Fangzhao Wu, Shijie Zhang, Tieke He, and Hao Wang.
+2023. Federated Unlearning for On-Device Recommendation. In16th ACM In-
+ternational Conference on Web Search and Data Mining (WSDM). ACM, 393–401.
+doi:10.1145/3539597.3570463
+[54] Bo Zhang, Na Wang, and Hongxia Jin. 2014. Privacy Concerns in Online Recom-
+mender Systems: Influences of Control and User Data Input. In10th Symposium
+on Usable Privacy and Security (SOUPS). USENIX Association, 159–173.
+[55] Chunxu Zhang, Guodong Long, Tianyi Zhou, Peng Yan, Zijian Zhang, Chengqi
+Zhang, and Bo Yang. 2023. Dual Personalization on Federated Recommendation.
+In32nd International Joint Conference on Artificial Intelligence (IJCAI). ijcai.org,
+4558–4566. doi:10.24963/IJCAI.2023/507
+[56] Chunxu Zhang, Guodong Long, Tianyi Zhou, Zijian Zhang, Peng Yan, and Bo
+Yang. 2024. GPFedRec: Graph-Guided Personalization for Federated Recommen-
+dation. In30th ACM SIGKDD Conference on Knowledge Discovery and Data Mining.
+ACM, 4131–4142. doi:10.1145/3637528.3671702
+[57] Chunxu Zhang, Weipeng Zhang, Guodong Long, Zhiheng Xue, Riting Xia, and
+Bo Yang. 2026. Multimodal-enhanced Federated Recommendation: A Group-
+wise Fusion Approach. InACM Web Conference 2026 (WWW). ACM, 6597–6608.
+doi:10.1145/3774904.3792573
+[58] Honglei Zhang, Zhiwei Li, Haoxuan Li, Xin Zhou, Jie Zhang, and Yidong Li. 2026.
+TransFR: Transferable Federated Recommendation with Adapter Tuning on Pre-
+trained Language Models. In40th AAAI Conference on Artificial Intelligence. AAAI
+Press, 28212–28220. doi:10.1609/AAAI.V40I33.40048
+[59] Honglei Zhang, Fangyuan Luo, Jun Wu, Xiangnan He, and Yidong Li. 2023.
+LightFR: Lightweight Federated Recommendation with Privacy-preserving Ma-
+trix Factorization.ACM Trans. Inf. Syst.41, 4 (2023), 90:1–90:28. doi:10.1145/
+3578361
+[60] Jun Zhang, Dugang Liu, Xing Tang, Xiuqiang He, and Zhong Ming. 2026. FedMM:
+Federated Collaborative Signal Quantization for Multi-Market CTR Prediction.
+In49th International ACM SIGIR Conference on Research and Development in
+Information Retrieval. ACM, 2343–2353. doi:10.1145/3805712.3809654
+[61] Minxing Zhang, Zhaochun Ren, Zihan Wang, Pengjie Ren, Zhumin Chen, Pengfei
+Hu, and Yang Zhang. 2021. Membership Inference Attacks Against Recommender
+Systems. In2021 ACM SIGSAC Conference on Computer and Communications
+Security (CCS). ACM, 864–879. doi:10.1145/3460120.3484770
+[62] Shijie Zhang, Hongzhi Yin, Tong Chen, Zi Huang, Quoc Viet Hung Nguyen,
+and Lizhen Cui. 2022. PipAttack: Poisoning Federated Recommender Systems
+for Manipulating Item Promotion. In15th ACM International Conference on Web
+Search and Data Mining (WSDM). ACM, 1415–1423. doi:10.1145/3488560.3498386
+[63] Xiao Zhang, Ziming Ye, Jianfeng Lu, Fuzhen Zhuang, Yanwei Zheng, and
+Dongxiao Yu. 2023. Fine-Grained Preference-Aware Personalized Federated
+POI Recommendation with Data Sparsity. In46th International ACM SIGIR Con-
+ference on Research and Development in Information Retrieval. ACM, 413–422.
+doi:10.1145/3539618.3591688
+[64] Leqi Zheng, Chaokun Wang, Zixin Song, Cheng Wu, Shannan Yan, Ji-
+ajun Zhang, and Ziyang Liu. 2025. Negative Feedback Really Mat-
+ters: Signed Dual-Channel Graph Contrastive Learning Framework for
+Recommendation. InAdvances in Neural Information Processing Sys-
+tems 38: Annual Conference on Neural Information Processing Systems
+2025, NeurIPS 2025.http://papers.nips.cc/paper_files/paper/2025/hash/
+9a92ea37efa0d290bd7015558166c056-Abstract-Conference.html

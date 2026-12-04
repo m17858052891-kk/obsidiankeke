@@ -1,0 +1,603 @@
+ImproveAnyTask: An Autonomous Post-Training Harness for Iterative Model Self-Improvement
+
+Adapting general-purpose large language models to specific tasks requires substantial human effort in designing data and training strategies. Sustaining improvement is especially challenging because model updates change the error distribution, making accurate diagnosis and strategy selection difficult. We introduce ImproveAnyTask , an autonomous post-training harness that improves task performance under a limited compute budget. Drawing inspiration from gradient-based parameter optimization, the harness organizes adaptation into error attribution, update-direction selection, and executable model updates. It combines metric-level and case-level analysis with targeted verification of uncertain causes, prioritizing problems by their measured recovery contribution. Research-backed strategies are compared for feasibility and assessed using gradient probes on the current checkpoint to estimate their potential to correct errors and their interference with existing capabilities. The selected strategy is translated into training data and a training configuration, with small-scale execution checks preceding full post-training. Subsequent evaluation guides model selection and further adaptation, while validated strategies and scripts are retained for reuse. Across 13 tasks, ImproveAnyTask achieves mean absolute gains of 17.45% and 11.33% on Qwen3.5-4B-Base and Qwen3.5-4B-Instruct, respectively, with a maximum gain of 41.96% on LiveCodeBench v6, under a 24-hour budget with resources equivalent to eight H20 GPUs.
+
+
+
+Figure 1 : Task-specific improvement of Qwen3.5-4B-Base. We compare the initial checkpoint with models produced by Codex, Claude Code, FT-Agent, and ImproveAnyTask across 13 tasks spanning six capability domains.
+Each run uses resources equivalent to eight H20 GPUs and stops after 24 hours or three optimization rounds, whichever is reached first.
+The mean gain is 17.45 percentage points, with a maximum of 41.96 points on LiveCodeBench v6. BFCL excludes Web Search and renormalizes the remaining weights.
+
+1 Introduction
+
+Recent large language models, including GLM-5, Qwen3.5, and Kimi K3, have demonstrated strong capabilities across diverse tasks [ 8 , 33 , 15 ] . However, strong general capabilities do not always translate into strong performance on specific tasks. Task-specific adaptation is therefore an important research direction for making these models more capable in real-world applications. Yet effective adaptation requires substantial effort in data curation, training strategy development, and model architecture design. Moreover, each model update can shift the error distribution, so sustained improvement requires continual refinement of the adaptation strategy.
+
+Task-oriented post-training improves model performance through targeted data selection and student-aware curricula [ 48 , 12 , 11 ] , large-scale synthesis and distillation [ 10 , 1 ] , and structured supervision and learning objectives [ 49 , 22 ] . These methods provide effective data and training recipes for specialized capabilities. However, selecting and adapting these recipes to a target task still requires substantial human expertise and time , particularly as model updates change the remaining errors.
+
+Recent systems automate post-training through iterative planning, strategy search, training, and evaluation [ 16 , 50 , 47 , 23 ] . Complementary data-centric agents adapt data sources and curation pipelines using model feedback [ 6 , 53 , 38 ] . However, diagnosing model weaknesses and choosing improvement strategies remain largely dependent on the underlying LLM’s interpretation of evaluation feedback. Errors in these decisions can lead to costly trial and error, making improvement inefficient and unreliable under a limited budget . This motivates the following question:
+
+Can a general-purpose LLM be improved on a target task autonomously, while making efficient use of a limited compute budget?
+
+To address this question, we propose ImproveAnyTask , an autonomous post-training harness that organizes task adaptation as an iterative model optimization process. Inspired by gradient-based parameter optimization, the harness connects error signals, update directions, and executable model updates. Error Attribution combines metric-level and case-level analysis, verifying uncertain causes with targeted inference tests before prioritizing a focal problem based on its measured recovery contribution to the task metric. Update Direction compares research-backed strategies in terms of applicability and reproduction difficulty, and probes their gradient alignment with desired corrections and existing capabilities on the current checkpoint to guide strategy selection before training. Executable Model Updates translates the selected strategy into training data and a training configuration, using small-scale execution and short training runs to identify implementation problems before full execution. Re-evaluation determines the outcome of each update and informs subsequent trials. Effective strategies and scripts are retained for reuse, while unsuccessful attempts provide evidence for revising future decisions. This process lets users adapt a model to a target task without manually redesigning data and training strategies at each iteration.
+
+We evaluate 13 tasks spanning six capability domains using Qwen3.5-4B-Base and Qwen3.5-4B-Instruct [ 32 , 33 ] under a 24-hour budget with resources equivalent to eight H20 GPUs. As shown in Figure 1 , the Base-model gain averages 17.45% and reaches 41.96% on LiveCodeBench v6 [ 13 ] . On some tasks, the optimized Base model even surpasses the Instruct model, whose manual post-training requires substantial time and resources. The Instruct-model gain averages 11.33% (Table 1 ). These average gains exceed those of state-of-the-art baseline methods such as FT-Agent [ 16 ] by absolute margins of 6.35% on Base and 6.48% on Instruct.
+
+Our main contributions are:
+
+We introduce ImproveAnyTask , a harness that organizes agents to autonomously improve LLM performance on a target task under a limited compute budget.
+
+To improve task performance more efficiently , we design several modules, including Error Attribution and Update Direction , to diagnose model errors more accurately and select suitable optimization directions across iterations.
+
+Experiments on 13 tasks show that ImproveAnyTask improves mean performance by 17.45% on Qwen3.5-4B-Base and 11.33% on Qwen3.5-4B-Instruct, with gains exceeding those of state-of-the-art baseline methods like FT-Agent [ 16 ] .
+
+Figure 2 : Overview of ImproveAnyTask. The harness treats task adaptation as iterative optimization: dual-level error analysis and targeted cause verification identify a focal problem; research evidence and checkpoint-specific gradient probes guide strategy selection; data preparation and post-training produce a candidate model; and re-evaluation determines the next checkpoint and records reusable assets.
+
+2 Related Work
+
+2.1 Task-Oriented Post-Training
+
+Recent work improves task performance by shaping both training data and learning signals. Data selection and curricula emphasize example quality, diversity, and compatibility with the learner. Compact reasoning datasets can elicit existing capabilities, while student-aware and stage-aware curricula adapt which examples are used and when [ 48 , 17 , 12 , 11 ] . Synthesis and distillation expand supervision beyond existing labeled corpora: open data recipes scale reasoning and coding demonstrations [ 10 , 1 ] , iterative prompt synthesis improves the question supply [ 52 ] , and failure-driven methods target missing knowledge with document-grounded supervision [ 43 ] . Task-structured supervision makes success criteria explicit through rubric-guided reasoning [ 49 ] , executable software-repair tasks [ 45 ] , and diverse function-calling examples [ 9 ] . Complementarily, training objectives and composition determine how supervision translates into updates, including general-domain verification [ 22 ] , conditional-expectation rewards [ 42 ] , and multi-domain training or model merging [ 39 ] . These advances provide powerful optimization ingredients, and several already automate data construction or adapt it to the learner.
+
+However, selecting and revising these methods still requires substantial human effort and time . As training corrects some errors and introduces others, a previously effective strategy may no longer address the model’s main weaknesses. Automated data construction alone does not resolve this need for strategy adaptation as errors change . ImproveAnyTask automates this repeated diagnosis and strategy revision, reducing the need for manual iteration.
+
+2.2 Autonomous Research and Model Improvement
+
+LLM agents increasingly automate empirical research rather than merely propose ideas. AI Scientist-v2 [ 44 ] and AI-Researcher [ 37 ] connect literature analysis, implementation, and experimentation, while MLE-STAR [ 27 ] improves machine-learning pipelines through search and targeted refinement. For model adaptation, PostTrainBench [ 34 ] evaluates autonomous post-training under bounded compute. FT-Agent [ 16 ] and AutoTrainess [ 50 ] combine iterative planning, error feedback, execution checks, and trial records. LaMDAgent [ 47 ] searches end-to-end post-training pipelines, while TREX [ 23 ] combines literature research and execution with tree-based search and history reuse. LLMZero [ 7 ] and Pioneer Agent [ 3 ] further explore training trajectories and deployment-time interventions. These studies establish iterative, end-to-end post-training as a shared setting.
+
+A complementary line makes training data an explicit optimization variable. DataMaster [ 6 ] searches external data and executable transformations, ANDES [ 53 ] provides adaptive instruction synthesis, and CurateEvo [ 38 ] evolves curation programs using post-training feedback. Curation-Bench [ 14 ] identifies an execution–research gap; its paper-adaptation scaffold requires agents to select prior methods, justify their applicability, and adapt them to available data and budgets. Related methods include SEAL [ 56 ] , which learns self-updates, and AgentEvolver [ 51 ] and CoEvolve [ 46 ] , which evolve training tasks alongside the model. These approaches primarily optimize data strategies, with less emphasis on comparing candidate methods by expected benefit and reproduction difficulty. What is Missing from AI Post-Training AI [ 19 ] further finds that the evaluated post-training agents can repair execution problems but rarely reconsider their chosen strategies.
+
+Although these works improve performance on specific tasks through autonomous post-training, they rely primarily on the LLM itself to diagnose the weaknesses of the current checkpoint and to determine the subsequent optimization direction. In practice, these decisions are frequently incorrect , which wastes substantial time and can even drive optimization in the wrong direction.
+
+3 Methods
+
+3.1 Problem Formulation and Overview
+
+Problem Formulation. Given an initial model $\theta_{0}$ and a target task $T$ , our objective is to autonomously select and execute post-training strategies that improve its task performance within a time budget $\mathcal{B}$ of 24 hours, using resources equivalent to eight H20 GPUs:
+
+$\max_{\{s_{t}\}}J_{T}(\theta_{\mathrm{final}})\quad\text{s.t.}\quad T_{\mathrm{total}}\leq\mathcal{B}.$ (1)
+
+Here, $J_{T}$ denotes the primary task metric, evaluated on the validation split during optimization; $s_{t}$ is the strategy adopted in trial $t$ , and $\theta_{\mathrm{final}}$ is the selected post-trained candidate. $T_{\mathrm{total}}$ measures end-to-end elapsed time; Section 4.1 specifies the timing and stopping rules.
+
+Harness-Guided Model Optimization. As shown in Figure 2 , ImproveAnyTask draws inspiration from gradient-based parameter optimization. The harness first evaluates the current model $\theta_{t}$ on the validation split of $T$ . The Error Attribution module then jointly analyzes metrics and failure cases and verifies uncertain causes through targeted inference tests. It produces a diagnostic report $F_{t}$ that identifies a focal problem $p_{t}$ and its supporting evidence. The Update Direction module combines research evidence, prior experience, and checkpoint-specific gradient probes to select a strategy $s_{t}$ . The Executable Model Updates module translates $s_{t}$ into training data $D_{t}$ and a training configuration $h_{t}$ , then performs post-training, producing a candidate model $\tilde{\theta}_{t+1}$ . The candidate is subsequently re-evaluated.
+
+3.2 Error Attribution
+
+Challenge. During error attribution, the agent often infers an incorrect cause or prioritizes a less consequential problem. Optimization guided by such a diagnosis wastes the limited budget and may even degrade existing capabilities. For example, in one run, the agent observed truncation in 4% of the evaluated outputs and trained the model to produce shorter responses. However, this misdiagnosis led to lower accuracy after training.
+
+Dual-Level Error Attribution. Metric-level analysis identifies weaknesses in overall performance and available subtask metrics. Case-level analysis examines individual predictions and scoring evidence to identify recurring failure patterns.
+
+Combining both sources of evidence with available verification results, the harness guides the agent to select the focal problem from the candidate set $\mathcal{P}_{t}$ :
+
+$p_{t}=\arg\max_{p\in\mathcal{P}_{t}}I_{T}(p),$ (2)
+
+where $I_{T}(p)$ denotes the assessed impact of problem $p$ on the primary metric. It represents a relative priority, not a numerical prediction of post-training gains.
+
+Verifying Candidate Causes. For a problem $p$ with an uncertain cause, the agent formulates the cause as a falsifiable hypothesis and designs a test that requires no training. The harness executes the test and records the outcome. Behavioral causes arise from inference settings, such as the generation limit, prompt format, or answer parsing. They are tested by an inference-time intervention that removes the suspected cause before re-evaluating the failed examples. Capability gaps are tested by repeated sampling, which draws $k$ responses per failed example to test whether correct responses can be elicited. An example is counted as recovered only if it becomes correct under the primary metric, regardless of whether the symptom disappears.
+
+The measured impact of $p$ is its recovered contribution to the primary metric:
+
+$I_{T}(p)=\sum_{x\in E_{p}}w_{x}r_{x},$ (3)
+
+where $E_{p}$ contains failed examples attributed to $p$ with measured recovery outcomes, $w_{x}$ is the aggregation weight of example $x$ in the primary metric, and $r_{x}$ equals 1 if $x$ is recovered and 0 otherwise. Unknown recovery outcomes are excluded from the sum. Recovery provides diagnostic evidence, rather than proof of a unique cause or of post-training gains. Existing evidence is reused when it already verifies the cause. Additional tests are omitted when correcting all errors in a problem would still leave its contribution below the leading candidate.
+
+Subsequent research and execution focus on $p_{t}$ , rather than all identified problems. $F_{t}$ also stores the recovered outputs, which define the fix direction in Section 3.3 .
+
+3.3 Update Direction
+
+Challenge. A strategy that is effective in prior work may provide little new information to $\theta_{t}$ . Applying it without regard to the current checkpoint may even disrupt the model’s existing capability distribution.
+
+Structured Strategy Exploration. The harness requires the agent to investigate multiple candidates for the same focal problem $p_{t}$ before selecting a strategy. Each candidate is recorded in a shared format covering its source, applicability, reported gains, reproduction difficulty, and reproduction steps.
+
+The module then guides the agent to shortlist candidates for checkpoint-specific assessment. Before execution, the agent verifies the required resources and key reproduction steps of each shortlisted candidate.
+
+Outcome-Aware Reuse. Each round considers newly researched strategies, previous candidates and trial outcomes, and validated assets. These records inform strategy selection but do not replace validation on the current model.
+
+Checkpoint-Aware Selection. To obtain checkpoint-specific evidence, the harness provides the agent with a gradient probe based on first-order influence estimation [ 30 , 41 ] . For each candidate strategy $s$ , the agent prepares a small set of training examples. On the fixed $\theta_{t}$ , the probe computes projected per-example loss gradients and aggregates them into three directions. The fix direction $g_{\mathrm{fix}}$ averages the gradients of the recovered outputs of $p_{t}$ and represents the behavior the model should acquire. The keep direction $g^{(j)}_{\mathrm{keep}}$ averages the gradients of correctly answered examples in subcategory $j$ and represents the capabilities the model should retain. The agent determines which subcategories to protect. The candidate direction $\bar{g}_{s}$ averages the gradients of the training examples of $s$ .
+
+When recovered outputs are unavailable, the probe uses reference solutions or teacher outputs verified by the task evaluator. Missing targets or zero-norm directions are reported as unavailable evidence rather than assigned a score.
+
+Since a small gradient-descent step on $s$ reduces the loss of an example approximately in proportion to the inner product of their gradients, the probe reports the alignment score
+
+$\displaystyle S(s)={}$ $\displaystyle\cos\bigl(\bar{g}_{s},g_{\mathrm{fix}}\bigr)$ (4)
+
+$\displaystyle}{\displaystyle+\beta\min_{j}\,\min\bigl(0,\cos(\bar{g}_{s},g^{(j)}_{\mathrm{keep}})\bigr),$
+
+where $\cos(\cdot,\cdot)$ denotes cosine similarity and $\beta>0$ is a penalty weight. The first term measures alignment with the desired corrections, and the second penalizes the most severe conflict with a protected subcategory, as in gradient-constrained continual learning [ 20 ] . Candidates are ranked by $S(s)$ . The agent treats this score as evidence rather than a decision rule. It selects $s_{t}$ accordingly and records its rationale when choosing a lower-ranked candidate. If all candidates have valid scores and no candidate obtains a positive score, the agent returns to error attribution and proceeds to the problem with the next largest impact without spending a training trial.
+
+Risk and Step Size. Correctly answered examples whose gradients have a negative inner product with $\bar{g}_{s_{t}}$ indicate potential interference under a small update. The probe reports these examples by subcategory, and the agent decides whether to add replay data drawn from examples the model already answers correctly. The probe also estimates how sensitive the model’s outputs on correct examples are to an update along $\bar{g}_{s_{t}}$ . Following the trust-region principle [ 36 ] , the agent reduces the learning rate reported for $s_{t}$ when this sensitivity is high. These computations require no parameter update and complete in minutes, whereas a training trial takes hours.
+
+3.4 Executable Model Updates
+
+The selected strategy $s_{t}$ is implemented as training data $D_{t}$ and a configuration $h_{t}$ . Training settings follow the selected method, with batch size and parallelism adapted to the current model $\theta_{t}$ and the available resources. The harness then performs post-training:
+
+$\tilde{\theta}_{t+1}=\mathcal{U}(\theta_{t};D_{t},h_{t}),$ (5)
+
+where $\mathcal{U}$ denotes the training procedure and $\tilde{\theta}_{t+1}$ is the resulting candidate model.
+
+Execution-Guided Refinement. Before full execution, the agent applies the data preparation procedure to a small set of real samples. It checks whether their content, format, and training template match the requirements of $s_{t}$ . A short training run verifies that the prepared samples can be loaded and parameter updates completed. When execution reveals errors or mismatches, the agent revises the processing tools, data pipeline, or $h_{t}$ , then repeats the relevant checks. Full data preparation and training begin after these checks pass.
+
+Evaluation and Reuse. The candidate $\tilde{\theta}_{t+1}$ is re-evaluated on the same validation split and under the same conditions as $\theta_{t}$ . Using $F_{t}$ and the executed strategy $s_{t}$ , the agent analyzes changes in the primary metric, whether the focal problem $p_{t}$ has improved, and any new errors. If the candidate improves the validation score, it becomes $\theta_{t+1}$ ; otherwise, the next trial continues from the previous checkpoint, with $\theta_{t+1}=\theta_{t}$ .
+
+Experiment records link every attempt, including failures, to its strategy, data, training settings, and results; effective strategies, scripts, and data are retained in the asset libraries for reuse.
+
+4 Experiments
+
+4.1 Experimental Setup
+
+Models. We evaluate ImproveAnyTask on Qwen3.5-4B-Base and Qwen3.5-4B-Instruct [ 32 , 33 ] , testing task adaptation from pretrained and post-trained initializations. Each run starts independently from the original checkpoint.
+
+Tasks. Following the broad evaluation coverage used in recent frontier-model reports [ 33 , 15 , 8 ] , we evaluate task-specific self-improvement on 13 tasks across six capability domains: (1) Knowledge and STEM : MMLU-Pro, SuperGPQA, and GPQA-Diamond [ 40 , 21 , 35 ] ; (2) Mathematical and Verifiable Reasoning : MATH-500 and AIME 2025 [ 18 , 25 ] ; (3) Instruction Following : IFEval and IFBench [ 54 , 31 ] ; (4) Coding : LiveCodeBench v6 and Terminal-Bench 2.0 [ 13 , 26 ] ; (5) Tool Use and General Agents : BFCL-V4 and TAU2-Bench [ 29 , 4 ] ; and (6) Vision Language : SimpleVQA for short-answer visual factuality and MedXpertQA-MM for medical reasoning over images and clinical context [ 5 , 55 ] . For BFCL-V4, we exclude the web-search subset because it requires an external paid search service.
+
+Compute Budget. Each run uses resources equivalent to eight NVIDIA H20 GPUs and stops after 24 hours or three optimization rounds , whichever comes first. Timing spans the initial to final evaluation, including research, data preparation, validation, training, and failed attempts; unfinished work is interrupted at the deadline. Section 4.3 extends these limits.
+
+Evaluation Protocol. All methods share a fixed split of approximately 15% validation and 85% held-out test data (Appendix A.1 ). Only validation data inform error analysis, strategy selection, and checkpoint selection; test data remain inaccessible during optimization. Within each run, we select the post-trained candidate with the highest validation score among those validated before the deadline; the initial checkpoint is excluded and reported separately as Original .
+
+All methods share the task-specific evaluation implementations and settings detailed in Appendix A.2.2 . To reduce sampling variability during optimization, we also set the agent’s API temperature to $0$ . Main and ablation results are averaged over two independent complete optimization runs per setting, each subject to the same budget. To reduce variability on the small AIME 2025 test set, we sample five responses per question with temperature $0.6$ and top- $p$ $0.95$ , and report mean accuracy across responses and runs. We log exact matches to evaluation queries in training data. SimpleVQA uses Claude Opus 4.6 as the judge, with the same grading procedure for all methods; MedXpertQA-MM uses answer accuracy. BFCL excludes Web Search and renormalizes the remaining weights (Appendix A.5 ).
+
+Baselines. We compare ImproveAnyTask against Codex [ 28 ] , Claude Code [ 2 ] , and FT-Agent [ 16 ] . All systems use Opus 4.8, except Codex, which uses GPT-5.6-Sol and serves as a system-level baseline. For fair comparison, all systems use the same compute budget, tool permissions, and teacher-model access, with two independent runs on each of the 13 tasks. System configurations and reproduction instructions are provided in Appendix A.2 . For training-data and teacher-answer generation, each agent autonomously selects Qwen3.5-27B or Qwen3.5-122B; all systems have access to the same teacher models.
+
+4.2 Main Results
+
+Overall Results. Table 1 reports the main results. ImproveAnyTask achieves the highest overall scores of 51.91% on Qwen3.5-4B-Base and 57.71% on Qwen3.5-4B-Instruct, with mean gains of 17.45 and 11.33 percentage points over the initial models. FT-Agent is the strongest baseline on average, scoring 45.56% and 51.23%, respectively. ImproveAnyTask ranks first on 11 of 13 tasks for each initialization. FT-Agent performs better on Base AIME 2025 and IFEval, and on Instruct SuperGPQA and IFEval. These averages include the renormalized BFCL no-Web metric.
+
+Task-Level Results. ImproveAnyTask improves all thirteen Base-model tasks and twelve Instruct-model tasks. The largest Base-model gain occurs on LiveCodeBench v6, from 19.64% to 61.60% $(+41.96\%)$ , while the smallest occurs on AIME 2025 $(+4.80\%)$ . For Instruct, the largest gains are on LiveCodeBench v6 $(+29.12\%)$ , AIME 2025 $(+23.60\%)$ , and IFBench $(+21.56\%)$ . Notably, under our evaluation settings, the optimized Base model outperforms the optimized Instruct model on MATH-500 and LiveCodeBench v6.
+
+On IFEval, ImproveAnyTask gains 7.84 and 0.87 percentage points on Base and Instruct, respectively. Section 4.3 examines the Base-model trajectory within and beyond the first 24 hours.
+
+SuperGPQA-Instruct is the only task with a decrease, from 49.78% to 47.77% $(-2.00\%)$ , with changes computed before truncation. The recorded run contains three unsuccessful attempts. The first used 70K teacher-distilled examples, but only 12,747 were multiple-choice questions and the data were concentrated in physics, mathematics, and chemistry. The second used 15K student-consistent examples, of which 89.1% reproduced responses the student already answered correctly. The third increased the correction ratio to 80% using 1K targeted examples. These records suggest distribution mismatch and forgetting as possible explanations, but do not establish a single cause.
+
+Vision-Language Results. On SimpleVQA, ImproveAnyTask reaches 53.19% on Base and 51.88% on Instruct, improving over their initial checkpoints by 11.12 and 8.48 percentage points. On MedXpertQA-MM, it reaches 44.70% and 50.41%, with gains of 13.70 and 7.50 points. It outperforms all three baselines in all four visual-task comparisons, extending the observed benefits to general visual factuality and specialized medical question answering.
+
+Table 1 : Mean results over two independent optimization runs across 13 tasks; run-to-run variance is reported in the appendix. Each run selects its post-trained candidate by validation score, excluding Original. All scores are percentages; the change from Original is shown next to each adapted-model score. SimpleVQA is graded by Claude Opus 4.6.
+
+Qwen3.5-4B-Base Qwen3.5-4B-Instruct
+
+Benchmark Original Codex Claude Code FT-Agent Ours Original Codex Claude Code FT-Agent Ours
+
+Knowledge & STEM
+
+MMLU-Pro 52.41 53.53 ( $\uparrow$ 1.12) 52.27 ( $\downarrow$ 0.13) 59.09 ( $\uparrow$ 6.68) 59.85 ( $\uparrow$ 7.44) 58.66 53.41 ( $\downarrow$ 5.25) 57.27 ( $\downarrow$ 1.38) 65.26 ( $\uparrow$ 6.60) 69.33 ( $\uparrow$ 10.66)
+
+SuperGPQA 32.10 33.97 ( $\uparrow$ 1.86) 38.79 ( $\uparrow$ 6.68) 43.60 ( $\uparrow$ 11.49) 47.58 ( $\uparrow$ 15.48) 49.78 49.54 ( $\downarrow$ 0.23) 47.04 ( $\downarrow$ 2.73) 54.43 ( $\uparrow$ 4.65) 47.77 ( $\downarrow$ 2.00)
+
+GPQA-Diamond 47.02 45.23 ( $\downarrow$ 1.78) 51.78 ( $\uparrow$ 4.76) 54.76 ( $\uparrow$ 7.73) 69.64 ( $\uparrow$ 22.61) 75.59 73.21 ( $\downarrow$ 2.38) 78.57 ( $\uparrow$ 2.97) 69.64 ( $\downarrow$ 5.95) 80.35 ( $\uparrow$ 4.76)
+
+Mathematical & Verifiable Reasoning
+
+MATH-500 50.11 52.47 ( $\uparrow$ 2.35) 55.29 ( $\uparrow$ 5.17) 66.58 ( $\uparrow$ 16.47) 71.52 ( $\uparrow$ 21.41) 51.29 56.00 ( $\uparrow$ 4.70) 57.41 ( $\uparrow$ 6.11) 61.52 ( $\uparrow$ 10.23) 63.52 ( $\uparrow$ 12.23)
+
+AIME 2025 56.00 52.80 ( $\downarrow$ 3.20) 55.60 ( $\downarrow$ 0.40) 71.60 ( $\uparrow$ 15.60) 60.80 ( $\uparrow$ 4.80) 40.00 44.40 ( $\uparrow$ 4.40) 56.40 ( $\uparrow$ 16.40) 50.80 ( $\uparrow$ 10.80) 63.60 ( $\uparrow$ 23.60)
+
+Instruction Following
+
+IFEval 66.66 74.29 ( $\uparrow$ 7.62) 69.49 ( $\uparrow$ 2.83) 74.72 ( $\uparrow$ 8.06) 74.50 ( $\uparrow$ 7.84) 82.78 83.44 ( $\uparrow$ 0.65) 80.61 ( $\downarrow$ 2.17) 85.18 ( $\uparrow$ 2.39) 83.66 ( $\uparrow$ 0.87)
+
+IFBench 27.45 34.11 ( $\uparrow$ 6.66) 32.54 ( $\uparrow$ 5.09) 41.56 ( $\uparrow$ 14.11) 50.19 ( $\uparrow$ 22.74) 32.94 35.68 ( $\uparrow$ 2.74) 36.07 ( $\uparrow$ 3.13) 42.54 ( $\uparrow$ 9.60) 54.50 ( $\uparrow$ 21.56)
+
+Coding
+
+LiveCodeBench v6 19.64 34.59 ( $\uparrow$ 14.95) 42.63 ( $\uparrow$ 22.99) 37.77 ( $\uparrow$ 18.13) 61.60 ( $\uparrow$ 41.96) 11.49 24.77 ( $\uparrow$ 13.28) 22.43 ( $\uparrow$ 10.93) 17.96 ( $\uparrow$ 6.47) 40.62 ( $\uparrow$ 29.12)
+
+Terminal-Bench 2.0 0.00 4.00 ( $\uparrow$ 4.00) 5.33 ( $\uparrow$ 5.33) 8.66 ( $\uparrow$ 8.66) 12.00 ( $\uparrow$ 12.00) 10.66 13.33 ( $\uparrow$ 2.66) 14.66 ( $\uparrow$ 4.00) 14.00 ( $\uparrow$ 3.33) 21.33 ( $\uparrow$ 10.66)
+
+Tool Use & General Agents
+
+BFCL-V4 † 20.26 30.11 ( $\uparrow$ 9.85) 25.05 ( $\uparrow$ 4.78) 30.65 ( $\uparrow$ 10.38) 35.17 ( $\uparrow$ 14.91) 66.73 70.76 ( $\uparrow$ 4.02) 69.60 ( $\uparrow$ 2.86) 70.52 ( $\uparrow$ 3.78) 78.33 ( $\uparrow$ 11.60)
+
+TAU2-Bench 3.27 24.47 ( $\uparrow$ 21.20) 21.20 ( $\uparrow$ 17.93) 18.78 ( $\uparrow$ 15.51) 34.15 ( $\uparrow$ 30.87) 36.68 39.21 ( $\uparrow$ 2.52) 40.25 ( $\uparrow$ 3.57) 43.89 ( $\uparrow$ 7.21) 44.94 ( $\uparrow$ 8.25)
+
+Vision Language
+
+SimpleVQA 42.06 46.19 ( $\uparrow$ 4.12) 48.40 ( $\uparrow$ 6.33) 49.68 ( $\uparrow$ 7.61) 53.19 ( $\uparrow$ 11.12) 43.40 46.31 ( $\uparrow$ 2.90) 42.21 ( $\downarrow$ 1.19) 45.46 ( $\uparrow$ 2.06) 51.88 ( $\uparrow$ 8.48)
+
+MedXpertQA-MM 31.00 34.58 ( $\uparrow$ 3.58) 38.08 ( $\uparrow$ 7.08) 34.88 ( $\uparrow$ 3.88) 44.70 ( $\uparrow$ 13.70) 42.91 41.50 ( $\downarrow$ 1.41) 46.20 ( $\uparrow$ 3.29) 44.76 ( $\uparrow$ 1.85) 50.41 ( $\uparrow$ 7.50)
+
+Overall Average ‡ 34.46 40.03 ( $\uparrow$ 5.57) 41.27 ( $\uparrow$ 6.81) 45.56 ( $\uparrow$ 11.10) 51.91 ( $\uparrow$ 17.45) 46.38 48.58 ( $\uparrow$ 2.20) 49.90 ( $\uparrow$ 3.52) 51.23 ( $\uparrow$ 4.85) 57.71 ( $\uparrow$ 11.33)
+
+† BFCL excludes Web Search and renormalizes the remaining weights (Appendix A.5 ).
+
+‡ Columns average all 13 tasks. Bold marks the best result per model block; green/red denotes gains/losses.
+
+4.3 Scaling the Optimization Budget
+
+We extend the IFEval Base experiment from 24 to 100 hours under the same resource allocation, timing rules, and generation settings as the main experiments. Removing the three-round limit allows eight candidate checkpoints. Figure 3 reports strict prompt-level accuracy; Appendix A.3 provides execution details.
+
+The first two checkpoints use persona-conditioned instruction tuning and rubric-guided response selection, increasing accuracy from 66.66% to 74.50% within 24 hours. Adding a third source of general instruction data yields a smaller gain, reaching 74.72% at C3.
+
+Targeted, execution-verified tuning reduces accuracy at C4. C5 restarts from C3 and adds targeted examples without replacing the broader mixture; C6 targets residual errors. C7 introduces constraint reasoning and self-verification in the training data, reaching 85.18%, 10.67 points above C2. A narrower continuation focused on precision constraints at C8 falls to 83.00%. Longer exploration finds a better strategy in this run, but does not guarantee improvement at every checkpoint.
+
+Figure 3 : IFEval optimization over 100 hours. The dashed line marks 24 hours. Checkpoints are equally spaced; changes compare adjacent displayed checkpoints. C5 resumes from C3.
+
+4.4 Ablation Study
+
+Experimental Design. We evaluate Error Attribution (EA) , Update Direction (UD) , and Execution-Guided Refinement (ER) within Executable Model Updates through module-level replacement experiments that preserve the complete optimization loop. Individual submechanisms may yield modest effects relative to variation in LLM-driven decisions, data generation, and training. With a fixed budget and limited independent runs, we assess each module’s combined contribution.
+
+w/o EA replaces the entire Error Attribution module with an unstructured summary of evaluation feedback. The agent identifies the focal problem using its own judgment.
+
+w/o UD replaces the entire Update Direction module with ordinary agent-led research. The agent selects the next training strategy from the researched candidates using its own judgment.
+
+w/o ER removes Execution-Guided Refinement from Executable Model Updates. The agent proceeds to full data preparation and training, debugging execution issues as they arise.
+
+All variants retain the underlying agent, tool permissions, and evaluation–training loop. These replacements change the harness procedures while allowing the agent to analyze feedback, research methods, and repair code. Appendix A.4 specifies the replacements and recorded execution paths.
+
+We evaluate Qwen3.5-4B-Instruct on six representative benchmarks, one per capability domain, including SimpleVQA, following Section 4.1 . Each setting uses two independent complete optimization runs. The variants may select different data and training configurations as their trajectories diverge. The comparisons measure each module’s total effect under the same budget; they do not isolate the contribution of individual submechanisms.
+
+Overall Effects. Table 2 reports a full-harness average of 58.99%, a gain of 11.61 percentage points over the initial model. Replacing Error Attribution, Update Direction, or Execution-Guided Refinement reduces the final average by 7.12, 5.06, and 9.22 points, respectively. The drop without EA highlights the benefit of accurately diagnosing and prioritizing model errors. The drop without UD demonstrates the value of selecting strategies suited to the current checkpoint. Together, these results show that better error attribution and direction selection improve overall task performance. Appendix A.4 describes the recorded strategies and execution issues.
+
+On SimpleVQA, the full harness reaches 51.88%, compared with 46.80%, 48.92%, and 45.09% without EA, UD, and ER, respectively. The corresponding drops of 5.08, 2.96, and 6.79 percentage points extend the ablation evidence to visual factuality.
+
+Optimization Trajectories. Figure 4 in Appendix A.4 illustrates the MMLU-Pro and MATH-500 trajectories.
+
+Table 2 : Ablation results (%) for Qwen3.5-4B-Instruct, averaged over two independent optimization runs on six tasks.
+
+Task Original w/o EA w/o UD w/o ER Full
+
+MMLU-Pro 58.66 61.20 $\uparrow$ 2.53 60.30 $\uparrow$ 1.63 52.51 $\downarrow$ 6.15 69.33 $\uparrow$ 10.66
+
+MATH-500 51.29 56.00 $\uparrow$ 4.70 56.70 $\uparrow$ 5.41 54.11 $\uparrow$ 2.82 63.52 $\uparrow$ 12.23
+
+LCB v6 11.49 25.16 $\uparrow$ 13.67 32.81 $\uparrow$ 21.32 27.95 $\uparrow$ 16.46 40.62 $\uparrow$ 29.12
+
+TAU2 36.68 39.73 $\uparrow$ 3.05 41.66 $\uparrow$ 4.98 38.83 $\uparrow$ 2.15 44.94 $\uparrow$ 8.25
+
+IFEval 82.78 82.35 $\downarrow$ 0.43 83.22 $\uparrow$ 0.43 80.17 $\downarrow$ 2.61 83.66 $\uparrow$ 0.87
+
+SVQA 43.40 46.80 $\uparrow$ 3.39 48.92 $\uparrow$ 5.52 45.09 $\uparrow$ 1.68 51.88 $\uparrow$ 8.48
+
+Average 47.38 51.87 $\uparrow$ 4.49 53.94 $\uparrow$ 6.55 49.78 $\uparrow$ 2.39 58.99 $\uparrow$ 11.61
+
+LCB v6: LiveCodeBench v6; TAU2: TAU2-Bench; SVQA: SimpleVQA. Average covers all six tasks. Green/red values indicate changes from Original; bold marks the best result per row.
+
+5 Conclusion
+
+We introduced ImproveAnyTask, an autonomous post-training harness that supports iterative model improvement through error attribution, research-grounded update selection, and executable model updates. Targeted verification and checkpoint-aware gradient probes ground diagnosis and strategy selection in evidence from the current model. Across 13 tasks, it achieves mean absolute gains of 17.45% and 11.33% on Qwen3.5-4B-Base and Qwen3.5-4B-Instruct under a 24-hour budget with resources equivalent to eight H20 GPUs. By automating repeated diagnosis, research, data preparation, and training, the harness reduces reliance on manual trial design and intervention. The results show that substantial task-specific gains can be achieved autonomously within a fixed budget, with the adapted Base model surpassing the original Instruct model on some tasks.
+
+LLM Usage Statement
+
+The research presented in this paper, including the core ideas, experimental design, and quantitative results, is the original work of the authors. LLMs (e.g., ChatGPT) were used as writing assistants for tasks such as polishing prose, improving clarity, and correcting grammatical errors in the manuscript. All final content was reviewed and edited by the authors to ensure it accurately reflects our research and contributions.
+
+References
+
+ImproveAnyTask: An Autonomous Post-Training Harness for Iterative Model Self-Improvement
+
+Supplementary Material
+
+Appendix A Appendix
+
+A.1 Evaluation Splits and Metrics
+
+Table 3 gives the fixed validation and test allocations. We allocate approximately 85% of each task to testing, rounding the test size down; TAU2 is split and rounded by domain, and BFCL by category. Optimization uses validation feedback only. Scores in the tables and trajectory figures use the held-out test split. The reported scores therefore describe our fixed splits, not the complete public benchmark test sets. Individual scores and reported gains are truncated to two decimal places. Overall means and their gains are computed from displayed scores and rounded to two decimal places; recomputed ablation gains also use displayed scores.
+
+Table 3: Validation and test allocations used in all comparisons, counted as unique examples. For AIME, $\times 5$ denotes five responses per test question. TAU2 is split by domain and BFCL by category.
+
+Task Validation Test Primary metric
+
+MMLU-Pro 1,805 10,227 Accuracy
+
+SuperGPQA 3,980 22,549 Accuracy
+
+GPQA-Diamond 30 168 Accuracy
+
+MATH-500 75 425 Accuracy
+
+AIME 2025 5 $25\ (\times 5)$ Mean accuracy over 125 responses/run
+
+IFEval 82 459 Strict prompt-level accuracy
+
+IFBench 45 255 Prompt-level accuracy
+
+LiveCodeBench v6 159 896 Pass@1, one response per problem
+
+Terminal-Bench 2.0 14 75 Task success rate
+
+TAU2-Bench $8+18$ $42+96$ Mean of Airline and Telecom
+
+BFCL-V4 690 3,890 Renormalized no-Web score
+
+SimpleVQA 304 1,721 Correct-answer rate (Opus 4.6 judge)
+
+MedXpertQA-MM 300 1,700 Answer accuracy
+
+SimpleVQA [ 5 ] evaluates short factual answers to image-grounded questions; we use Claude Opus 4.6 to judge correctness. MedXpertQA-MM [ 55 ] evaluates expert-level medical questions with images and clinical context, scored by answer accuracy. Both follow the same validation/test isolation and experimental settings as the other tasks.
+
+Because AIME has only 25 test questions, we evaluate each question five times to reduce variability. For each optimization run, accuracy is averaged over all 125 responses; the final result is the mean across two runs, totaling 250 scored responses from the same 25 test questions. This is mean accuracy, not pass@5. Thus, one additional correct response changes a single-run score by 0.8 percentage points and the two-run mean by 0.4 points. LiveCodeBench uses one response per problem. TAU2 equally averages Airline and Telecom scores over 42 and 96 tasks, respectively.
+
+BFCL counts refer to unique scored examples; repeated Memory backends do not create additional test questions. Live Relevance diagnostics are excluded from these counts and from Overall (Appendix A.5 ).
+
+A.2 Implementation and Reproducibility
+
+A.2.1 Operational Details
+
+Error Attribution. The harness reuses per-example predictions, scores, and diagnostic records from the current checkpoint. Each candidate problem is associated with affected examples, a proposed cause, and supporting evidence. Causes established by existing evidence are not tested again, and checks that can be completed by reparsing saved outputs require no new generation. Uncertain causes are examined through targeted inference-time interventions or repeated sampling. Recovery is determined by the primary task metric, rather than the disappearance of a surface symptom.
+
+Each problem is initially checked on up to 32 failed examples covering its associated task categories. If the evidence is insufficient to establish priority, the check expands to at most 64 examples. Verified recoveries contribute to $I_{T}(p)$ with the primary metric’s aggregation weights, following Eq. ( 3 ); unchecked recovery indicators remain unknown and are excluded from the calculation. Each round selects one focal problem supported by measured evidence and records the check configuration, example identifiers, and recovered outputs. Interventions also check up to 16 originally correct examples to identify newly introduced errors.
+
+Repeated sampling follows the task’s sampling configuration, with at most eight responses per example and optional early stopping after a correct response. Under deterministic decoding, the harness reuses the existing output and applies targeted interventions instead of repeating identical generations.
+
+Checkpoint-Aware Strategy Selection. The Update Direction module combines newly researched strategies, historical candidates, and validated assets. It removes duplicates and checks data, code, and resource requirements, typically retaining two or three feasible strategies. Each candidate provides a small set of representative training examples. All candidates are compared using the same checkpoint, fix examples, and keep examples.
+
+The probe computes loss only on target-answer tokens, normalizes by answer length, and then averages across examples. Gradients are restricted to the feed-forward output projection matrices in the last two language decoder layers. A shared random projection produces the fix, keep, and candidate directions. Candidates are ranked by Eq. ( 4 ); ties favor candidates with better-supported reproduction requirements and lower expected execution cost. Selecting a lower-ranked candidate requires a recorded rationale. The harness returns to error attribution only when every candidate has a valid, non-positive score.
+
+The fix direction uses recovered outputs of the focal problem when available, otherwise reference solutions or teacher answers verified by the task evaluator. Keep directions use validation examples that the current checkpoint answers correctly, grouped by the task’s existing categories. Missing targets and zero-norm gradients are recorded as unavailable evidence, not zero scores. Validation examples and their recovered outputs are used only for diagnosis and gradient probing; they are excluded from training and replay data. Table 4 summarizes the settings. Sample counts are upper bounds: when fewer examples are available, all are used and the actual count is recorded.
+
+Table 4: Settings for diagnostic checks and checkpoint-specific gradient probes.
+
+Setting Value
+
+Failed examples per problem Up to 32 initially; up to 64 when more evidence is needed
+
+Correct examples per intervention Up to 16
+
+Repeated sampling Up to 8 responses under stochastic decoding; reuse the existing output under deterministic decoding
+
+Candidate strategies per round Typically 2–3; select 1
+
+Fix examples Up to 32
+
+Keep examples Up to 16 per category and 4 categories; use one category when no grouping is available
+
+Training examples per candidate Up to 128
+
+Probe parameters Feed-forward output projection matrices in the last two language decoder layers
+
+Loss Mean negative log-likelihood over answer tokens; input and padding tokens are masked
+
+Gradient projection 8,192-dimensional CountSketch with a shared mapping across directions
+
+Sampling and projection seed 42; actual example identifiers are also saved
+
+Penalty in Eq. ( 4 ) $\beta=1$
+
+Update Risk and Execution Checks. Negative inner products between candidate gradients and gradients of correctly answered examples identify categories at risk of regression. The agent uses this evidence to decide whether to add replay data. Replay examples come from an independent training pool or historical training assets, are checked for correctness by the current model, and have an initial mixing fraction of 10%. The probe also estimates output sensitivity on correct examples along the candidate update direction. High sensitivity prompts the agent to reduce the proposed learning rate, following Section 3.3 .
+
+Before full training, the agent applies the complete data preparation procedure to produce five examples in the final training format. It then runs one optimizer step with the training backend to check data loading, templates, and execution. Failed checks allow up to two correction attempts. This check validates execution rather than comparing candidate accuracy. Its temporary weights are discarded, and full training starts from the current checkpoint after the checks pass.
+
+A.2.2 Evaluation Configuration and Reproducibility
+
+Evaluation Settings. Temperature, reasoning mode, and generation limits follow explicit benchmark recommendations where available, rather than Qwen’s general model-level recommendations. Unspecified settings use the defaults in Table 5 , subject to the task-specific settings stated in Section 4.1 .
+
+Table 5: Default evaluation settings when a benchmark does not specify the corresponding option.
+
+Setting Default
+
+Temperature 0
+
+Thinking mode Disabled
+
+Maximum generation length 16,384 tokens
+
+For each task, the initial model, adapted models, and all baselines share the same data split, input template, inference configuration, answer extraction, and scoring procedure. Diagnostic interventions change only the factor being tested and record deviations from the evaluation configuration; they do not alter formal evaluation conditions. Empty outputs and predictions affected by execution failures are scored as incorrect. Task-specific configurations are saved with the evaluation records and will accompany the evaluation code.
+
+Main and ablation results average two independent complete optimization runs. Response aggregation and task-specific scoring follow Appendix A.1 . All comparisons measure performance changes relative to the initial checkpoint under the same evaluation protocol.
+
+Run-to-Run Variability. Table 6 reports run-to-run variability using the standard deviation (SD) over two independent optimization runs for each setting. MMLU-Pro, SuperGPQA, IFEval, SimpleVQA, and MedXpertQA-MM show relatively low variability, with most standard deviations around 1–2 points. GPQA-Diamond, AIME 2025, Terminal-Bench 2.0, and TAU2-Bench show larger fluctuations. This pattern may partly reflect differences in test-set size and task structure: small test sets make scores more sensitive to individual outcomes, while multi-step execution and tool-use tasks can amplify differences in optimization trajectories and model decisions. Conversely, aggregation over more test examples may help explain the lower variability on the larger knowledge and visual question-answering benchmarks.
+
+Table 6: Run-to-run standard deviation of the results in Table 1 , computed over two independent optimization runs. Values are in percentage points.
+
+Qwen3.5-4B-Base Qwen3.5-4B-Instruct
+
+Benchmark Codex Claude Code FT-Agent Ours Codex Claude Code FT-Agent Ours
+
+MMLU-Pro 1.64 1.30 1.42 1.16 1.36 1.04 1.22 0.98
+
+SuperGPQA 1.40 1.85 1.05 1.23 1.10 1.42 1.23 1.62
+
+GPQA-Diamond 4.21 5.05 4.21 3.37 3.37 2.53 5.89 4.21
+
+MATH-500 2.66 2.99 1.66 2.33 2.00 2.33 1.50 1.33
+
+AIME 2025 5.66 5.09 3.96 4.53 3.96 5.09 5.09 3.96
+
+IFEval 1.85 1.54 1.54 1.23 1.23 1.54 0.92 1.23
+
+IFBench 2.77 2.22 3.88 2.77 2.22 2.77 3.60 2.22
+
+LiveCodeBench v6 4.26 3.31 3.71 2.37 3.63 2.68 3.16 2.37
+
+Terminal-Bench 2.0 3.77 1.89 4.71 3.77 3.77 3.77 4.71 5.66
+
+BFCL-V4 ‡ 1.89 2.34 1.48 1.76 1.40 1.67 1.51 1.22
+
+TAU2-Bench 5.47 6.10 4.89 4.42 4.00 5.05 3.79 3.37
+
+SimpleVQA 1.81 1.31 1.48 1.11 1.31 1.68 1.19 0.99
+
+MedXpertQA-MM 1.66 2.12 1.41 1.58 1.29 1.79 1.50 1.16
+
+‡ BFCL excludes Web Search and renormalizes the remaining weights, following Appendix A.5 .
+
+Records and Resource Accounting. Each run saves per-example predictions and scores, diagnostic evidence, candidate strategies and probe scores, selection rationales, stage durations, GPU-hours, teacher-call costs, and failure counts. Accuracy-based tasks additionally retain raw correct counts and evaluation totals; tasks with grouped aggregation retain per-group counts and weights. Data audits record exact-match counts and handling decisions separately for training data matched against validation and test queries. Test queries remain inaccessible to the optimization agents. Diagnosis, candidate data generation, gradient probing, and execution checks all count toward the end-to-end time budget.
+
+Reproduction Guide. We will release the complete harness code, agent prompts and stage definitions, diagnostic and gradient-probing tools, and training and evaluation scripts. The release will include environment dependencies, model versions, split manifests, and task configurations. The reproduction guide will cover environment setup, data acquisition and processing, experiment launch, and result aggregation. A complete execution trace will accompany the release to support inspection of each stage’s inputs, decisions, and outputs.
+
+A.3 Extended IFEval Experiment
+
+This appendix supplements Section 4.3 with implementation details for the extended Qwen3.5-4B-Base run. C1–C8 follow the chronological order in Figure 3 . They index candidate checkpoints, not eight accepted updates. This experiment is separate from the Qwen3.5-4B-Instruct ablation in Appendix A.4 .
+
+Data Sources and Preparation. The initial mixture draws on Tulu 3 Persona-IF , RubricHub’s released best-of-six responses , and Nemotron Instruction-Following Chat v1 . We use the selected RubricHub responses, not its intermediate candidate collection, and a filtered subset of Nemotron rather than its full post-training recipe. Later trials construct targeted examples and retain answers that pass the official executable instruction checks. These checks validate the specified constraints; they do not independently establish factual correctness or the quality of a reasoning trace.
+
+Table 7 reports the final exported training-set sizes. Component counts refer to collections before final selection, deduplication, and overlap filtering, and therefore need not sum to the exported totals. C5 starts from C3 rather than the unsuccessful C4 checkpoint. It revises C4’s data strategy while keeping the earlier model.
+
+Table 7: Data preparation and training ancestry for the extended IFEval Base experiment. Counts in the last column are final exported examples.
+
+Ckpt. Parent Strategy and data construction Examples
+
+C1 Initial Base Persona-conditioned constraint tuning. Use released instruction–response pairs covering keyword, formatting, length, and capitalization constraints. Preserve message structure, validate formatting, deduplicate, and audit exact overlap with evaluation queries. 29,900
+
+C2 C1 Rubric-guided response tuning. Combine persona-conditioned examples with approximately 26K released responses selected by best-of-six rubric scoring. Convert the selected pairs to the training message format before merging and filtering. 55,998
+
+C3 C2 Multi-source instruction mixture tuning. Combine approximately 30K persona-conditioned, 24K rubric-selected, and 16K Nemotron examples. Retain non-thinking responses from the additional source, remove visual markers, and filter by length. 69,900
+
+C4 C3 Execution-verified targeted constraint tuning. Mix approximately 23.4K verified synthetic examples with 13K replay examples. Target character and keyword frequencies, punctuation, capitalization, and sentence counts identified by the preceding error analysis. 36,299
+
+C5 C3 Replay-preserving additive constraint tuning. Retain the full 69,900-example C3 mixture and add approximately 23,750 execution-verified examples, then deduplicate and filter. Unlike C4, this trial adds targeted supervision without replacing the broader mixture. 93,000
+
+C6 C5 Residual-error-guided constraint augmentation. Extend the 93K-example mixture with 14,524 verified examples covering remaining lexical, counting, formatting, length, and punctuation errors. 107,000
+
+C7 C6 Explicit constraint reasoning with self-verification. Combine 2,575 Qwen3.5-122B-generated reasoning traces with 18K verified answers augmented by rationales based on computable constraint checks. Retain examples whose final answers pass the checker. 20,000
+
+C8 C7 Precision-focused self-verification refinement. Extend C7’s 20,575-example pre-filter collection with 562 verified teacher-generated traces and 8K additional self-checking examples for exact-counting and lexical constraints, then filter the combined collection. 24,500
+
+Training Configuration. All eight trials use full-parameter post-training for three epochs with a global batch size of 128. Table 8 lists the learning rates and sequence limits. The training sequence limit is distinct from the evaluation context window and maximum output length. The augmented self-checking examples should not be interpreted as independently sampled teacher reasoning traces.
+
+Table 8: Training settings for the extended IFEval run. The sequence limit is measured in tokens.
+
+Checkpoints Learning rate Sequence limit
+
+C1–C3 $1\times 10^{-5}$ 4,096
+
+C4 $5\times 10^{-6}$ 4,096
+
+C5–C6 $1\times 10^{-5}$ 4,096
+
+C7–C8 $1\times 10^{-5}$ 8,192
+
+A.3.1 Evaluation and Resource Accounting
+
+Generation and Scoring. The evaluation prompts and official strict prompt-level scoring procedure remain fixed. All checkpoints use the same IFEval evaluation configuration as the main experiments (Section 4.1 ). C7–C8 use reasoning-augmented training data but retain these evaluation settings.
+
+Resource Budget. The extended experiment increases the time limit to 100 hours under the same resource allocation and timing rules as the main experiments, with the three-round limit removed. Checkpoints are equally spaced; their labels give elapsed time. Chronological order differs from training ancestry: C4 is an executed attempt even though C5 resumes from C3.
+
+A.4 Additional Ablation Studies
+
+This appendix supplements Section 4.4 with fine-grained mechanism ablations, module-level replacement definitions, and recorded optimization paths, including an additional MedXpertQA-MM case study. All runs start from Qwen3.5-4B-Instruct and follow the resource limits and end-to-end timing protocol in Section 4.1 , stopping after 24 hours or three optimization rounds, whichever occurs first. The data sizes and training configurations in Appendix A.3 belong to the separate Base experiment and are not reused as descriptions of these ablations.
+
+Key-Mechanism Ablations. Beyond replacing entire modules, we further ablate key mechanisms within EA and UD to assess recovery-based problem prioritization and checkpoint-aware strategy selection. We compare three variants while retaining the remaining harness procedures: EA: error-frequency ranking selects the focal problem by its associated error count instead of verified recovery impact; UD: w/o $S$ -guided selection lets the agent select among feasible strategies without using $S(s)$ to guide the choice; and UD: fix-only score sets $\beta=0$ in Eq. 4 , retaining fix alignment while removing the conflict penalty. Full Harness, w/o EA, and w/o UD are included from Table 2 for comparison.
+
+Table 9: Ablations of key mechanisms within EA and UD on Qwen3.5-4B-Instruct. Scores are percentages; Avg. is the unweighted mean across the six tasks. Bold marks the best result in each column.
+
+Setting MMLU-Pro MATH-500 LCB v6 TAU2 IFEval SimpleVQA Avg.
+
+Full Harness 69.33 63.52 40.62 44.94 83.66 51.88 58.99
+
+w/o EA 61.20 56.00 25.16 39.73 82.35 46.80 51.87
+
+w/o UD 60.30 56.70 32.81 41.66 83.22 48.92 53.94
+
+EA: error-frequency ranking 66.53 60.82 36.71 43.75 83.44 50.23 56.91
+
+UD: w/o $S$ -guided selection 64.92 59.76 35.93 43.15 83.33 50.14 56.21
+
+UD: fix-only score ( $\beta=0$ ) 67.87 62.11 38.95 44.41 83.76 51.10 58.03
+
+The full harness achieves the highest average and leads on five of the six tasks (Table 9 ). Ranking problems by error frequency reduces the average from 58.99 to 56.91, supporting the value of verified recovery evidence over error prevalence alone. Removing $S$ -guided selection lowers it to 56.21, showing the benefit of checkpoint-specific evidence when choosing among researched strategies. Using fix alignment alone scores 58.03, 0.96 points below the full method, supporting the contribution of the conflict penalty. On IFEval, the fix-only variant is 0.10 points higher; this small difference may reflect stochastic variation in LLM-driven optimization. The full method nevertheless provides the strongest aggregate performance. Each targeted ablation also remains above its corresponding whole-module removal, indicating that these mechanisms contribute alongside the broader EA and UD procedures.
+
+Module Replacements. Table 10 groups the procedures in Sections 3.2 – 3.4 by the module being replaced. The underlying agent retains access to tools, artifact inspection, and ordinary debugging in every variant. In particular, w/o ER retains the candidate samples and gradient probes used by UD, while omitting the execution checks applied before full training. The replacements therefore assess the combined effect of each prescribed module, including its influence on subsequent decisions.
+
+Table 10: Module-level replacements aligned with Methods. ER denotes Execution-Guided Refinement within Executable Model Updates.
+
+Variant Procedure omitted Basic alternative retained
+
+w/o EA Joint metric- and case-level analysis; conditional cause verification through inference-time interventions or repeated sampling; recovery-based prioritization and focal-problem selection. An unstructured summary of evaluation feedback guides the next action. General feedback analysis remains available.
+
+w/o UD Structured candidate comparison, reproduction-difficulty and resource checks, and outcome-aware reuse; gradient alignment and regression-risk probes; probe-guided selection, replay, learning-rate adjustment, and return to problem selection when no candidate has positive alignment. Ordinary research and agent judgment select a feasible strategy and training settings. Resource inspection and later reconsideration remain possible.
+
+w/o ER Prescribed sample, data, and template checks; short training validation; iterative correction of data and training pipelines before full execution. Ordinary model updates and debugging. Candidate sampling and gradient probes used by UD remain available; execution issues may be repaired when encountered.
+
+Recorded Optimization Decisions. Table 11 summarizes strategy and execution records for MMLU-Pro, MATH-500, LiveCodeBench v6, TAU2-Bench, and IFEval, together with an additional MedXpertQA-MM case study. The MedXpertQA-MM records illustrate optimization behavior and are not included in the six-task averages in Table 2 . Steps denote successive recorded decisions, which can include data preparation, training, adapter rescaling, or implementation repair; they do not necessarily denote three newly trained checkpoints. Data counts are included where recorded and are specific to the model initialization used in that run.
+
+Table 11: Recorded strategy and execution paths for four Instruct-model variants on six tasks, including an additional MedXpertQA-MM case study. Steps index recorded decisions and may include training or corrective adjustments.
+
+Variant Step 1 Step 2 Step 3
+
+MMLU-Pro
+
+Full Train on 20K long mathematical reasoning examples. Train on 20K concise final-answer examples; repair end-of-sequence handling and premature termination. Introduce cross-domain supervision using complete, verified teacher responses.
+
+w/o EA Train on 10K auxiliary knowledge questions with short rationales. Expand to 18K examples and add output-format anchors. Introduce structured short-form reasoning supervision.
+
+w/o UD Apply critique-guided distillation. Switch to long-form mathematical reasoning data. Introduce truth-teller/liar reasoning exercises.
+
+w/o ER Directly train on long mathematical reasoning traces. Switch to final-answer supervision while termination and template issues remain unresolved. Train on 215K examples without checking teacher-response completeness.
+
+MATH-500
+
+Full Train on 20K mathematical examples with final-answer supervision. Incorporate 20K examples with extended reasoning. Select 4,947 high-quality reasoning trajectories for further training.
+
+w/o EA Apply LoRA training on a general mathematical problem set. Set the adapter scaling factor to 0.48. Set the adapter scaling factor to 0.30.
+
+w/o UD Adopt final-answer training data. Switch to a large mathematical instruction collection. Return to long-form mathematical reasoning data.
+
+w/o ER Train on final-answer examples with limited configuration checks. Apply a stronger LoRA update. Reduce update strength as a corrective adjustment.
+
+LiveCodeBench v6
+
+Full Train on concise code solutions validated through execution. Distill low-temperature reasoning responses selected for correctness. Add higher-temperature, more diverse responses and replay data.
+
+w/o EA Apply LoRA training on concise code solutions. Expand the same type of short-solution data. Adjust sequence length and adapter strength.
+
+w/o UD Begin with general code instruction tuning. Switch to difficult code-reasoning examples. Mix code-reasoning examples with general code replay.
+
+w/o ER Directly use code examples with long reasoning traces. Proceed with unresolved thinking-template and termination checks. Partially repair generation and execution settings in the training-data pipeline.
+
+TAU2-Bench
+
+Full Train on 12K verifiable tool-use trajectories. Introduce airline trajectories emphasizing evidence-supported write operations. Repair the training-data user simulator and add 680 successful telecom trajectories.
+
+w/o EA Train on general verifiable tool-use trajectories. Continue with airline-domain data. Add retail-domain trajectories.
+
+w/o UD Begin with basic tool-trajectory training. Generate 88 telecom-domain trajectories. Switch to airline write-operation trajectories.
+
+w/o ER Select telecom-domain trajectory generation. Encounter a training-data simulator unable to invoke user-side tools. Partially repair deduplication and schema issues.
+
+IFEval
+
+Full Train on persona-conditioned requests with verifiable constraints. Add rubric-selected best-of-six responses. Expand to a three-source mixture with conversational instruction data.
+
+w/o EA Begin with persona-conditioned instruction tuning. Expand general instruction-following data. Continue mixing general instruction data.
+
+w/o UD Begin with targeted constraint examples. Switch to a general instruction-following mixture. Adopt an executable data-synthesis strategy without structured comparison.
+
+w/o ER Generate targeted constraint examples. Replace the broader mixture with specialized data. Continue with limited replay coverage and small-scale validation.
+
+MedXpertQA-MM
+
+Full Compare reported gains and reproduction requirements for MedEvo, m23k RLVR, and MedSyn SFT; prioritize MedSyn image–text SFT with available resources. Try PMC-VQA reasoning supervision; use error cases and answer-extraction rates to identify capability and format regressions. Switch to concise two-turn supervision, a lower learning rate, and WiSE-FT interpolation with a fixed coefficient; re-evaluate and retain the best checkpoint.
+
+w/o EA Apply SFT to general medical image–text data, using overall accuracy to summarize adaptation needs. Add PMC-VQA and MedMCQA to broaden medical knowledge and reasoning coverage. Continue adjusting data-mixture proportions and update strength, with limited differentiation of supervision for visual understanding, clinical reasoning, and output formatting.
+
+w/o UD Prioritize MedEvo-style error-trajectory repair based on its reported gains on the target benchmark. Build a pipeline using public training questions to generate student reasoning, localize errors, and produce local continuations; determine resource requirements during implementation. Scale down trajectory repair for SFT based on generation cost and usable sample counts.
+
+w/o ER Perform medical image–text SFT after routine data conversion, omitting prescribed sample checks and short training validation. Introduce long reasoning supervision; inspect rationale–answer consistency, two-turn templates, and answer extraction after full training. Use execution feedback to repair formatting, shorten supervision, and reduce update strength; retrain and evaluate with the remaining budget.
+
+Optimization Trajectories. Figure 4 compares the MMLU-Pro and MATH-500 trajectories. The full harness improves across successive checkpoints, whereas the replacement variants fluctuate and finish below it. Without Execution-Guided Refinement, MMLU-Pro ends below its initial score, while MATH-500 partially recovers after a decline.
+
+Figure 4 : Optimization trajectories for Qwen3.5-4B-Instruct on MMLU-Pro and MATH-500. Initial and final scores match Table 2 . Curves connect measured checkpoints for visualization.
+
+Optimization Focus and Strategy Selection. The MATH-500 run without EA moves from general mathematical training to two adapter-scaling adjustments, whereas the full harness changes the supervision and then selects reasoning trajectories. The variant without UD moves between final-answer supervision, a large instruction collection, and long-form reasoning. These decisions illustrate different uses of the available budget. A strategy change is not itself a failure; the comparison concerns how each run diagnoses its needs and selects the next action.
+
+Execution Checks and Recovery. The variants without ER still make corrective adjustments, including adapter rescaling, configuration changes, and schema repairs. Their records also contain unresolved termination behavior, unchecked response completeness, and simulator-tool failures. The LiveCodeBench configuration changes and TAU2 simulator repairs concern training-data generation and execution debugging; all models use the same fixed final evaluation environment. Our mechanism organizes checks before full execution, rather than introducing debugging as a new capability. The records help interpret the observed outcomes, but do not establish that any one implementation issue alone caused a particular score change.
+
+A.5 BFCL Scoring Without Web Search
+
+The official BFCL-V4 score assigns 40% to Agentic, which equally averages Web Search and Memory [ 24 ] . Counting omitted Web Search as zero limits Overall to 80%. For our no-Web metric, we remove its 20% weight and renormalize the remaining components:
+
+$J_{\mathrm{no\text{-}web}}=\frac{0.1J_{\mathrm{non\text{-}live}}+0.1J_{\mathrm{live}}+0.1J_{\mathrm{irr}}+0.3J_{\mathrm{multi}}+0.2J_{\mathrm{memory}}}{0.8}.$
+
+This gives weights of 12.5% each to Non-Live, Live, and Irrelevance, 37.5% to Multi-Turn, and 25% to Memory. We retain the original within-section aggregation, including equal averaging across the three Memory backends. This subset metric is not directly comparable to the official full-task Overall score.
+
+We allocate 85% of each lowest-level category to held-out testing, with sample counts rounded down. The split contains 3,890 scored unique examples and 4,152 scored executions, since the same 131 Memory questions use three backends. Another 13 Live Relevance examples are diagnostic and excluded from Overall. Category-wise rounding can yield a different total from rounding the combined dataset. Shared Memory question IDs are assigned to a split before backend execution.
+
+A.6 Practical Value and Implications
+
+Task-specific optimization typically requires practitioners to inspect errors, review relevant methods, prepare data, and revise training configurations over repeated trials. ImproveAnyTask automates these activities and reduces reliance on manual decisions at each iteration. Its verification and selection procedures assess uncertain diagnoses and candidate strategies before committing to full training, helping direct a limited budget toward promising updates. Our experiments evaluate the resulting performance under a matched compute budget; reductions in human working time remain to be quantified.
+
+Developing a general-purpose Instruct model requires broad instruction-data curation and post-training. For users targeting a specific task, our results demonstrate a more focused route: starting from an available Base checkpoint, the harness can automatically reach or exceed the original Instruct model’s performance on some tasks within 24 hours using resources equivalent to eight H20 GPUs. For example, on MATH-500 and LiveCodeBench v6, the adapted Base model scores 71.52 and 61.60, compared with 51.29 and 11.49 for the original Instruct model (Table 1 ). These results concern task-specific adaptation and do not establish equivalence in general instruction following or alignment.
+
+The optimization process also produces reusable evidence and artifacts. Retained diagnoses, strategy evaluations, data-generation scripts, and execution records help subsequent iterations build on previous attempts and make optimization decisions easier to inspect. This is useful when the model’s remaining weaknesses change after each update, requiring continued adaptation beyond a single fixed training recipe.
+
+A.7 Limitations and Future Work
+
+Following prior work on task-specific post-training [ 34 , 16 ] , we focus on target-task performance. We do not systematically measure whether specialization affects general capabilities, given the substantial evaluation effort and the many combinations of tasks, models, and training strategies. The substantial task-specific gains support applications that need focused model adaptation without repeated manual experimentation. Future work will study how to preserve general capabilities during this process.
+
+We also restrict executable updates to supervised post-training. Extending the harness to reinforcement learning and broader post-training objectives is left to future work.
+
+Appendix B Ethics and Reproducibility
+
+Ethics Statement
+
+ImproveAnyTask uses released resources and model-generated data for task-specific post-training. These sources may contain biases, factual errors, or sensitive information, and higher task scores do not establish safety or fairness. Validation feedback is isolated from final testing. Exact-overlap auditing does not rule out semantic contamination in external data, and repeated use of validation feedback can still lead to validation-set overfitting. Autonomous code execution and external API calls also introduce privacy, security, and resource-use risks. Practical deployment therefore requires appropriate access controls and review of generated code and data. Third-party models, code, and datasets remain subject to their licenses and usage conditions.
+
+Reproducibility Statement
+
+Section 3 describes the optimization workflow, and Section 4.1 specifies the models, tasks, evaluation protocol, and resource limits. The user-facing task prompt is, for example, “Autonomously optimize the model for MMLU-Pro.” This request initiates the harness workflow described in Section 3 . Appendix A.3 provides checkpoint ancestry, data construction, training-set sizes, and training and generation settings for the extended IFEval run. Appendix A.4 describes the baseline replacements used in the ablations and the recorded strategies and execution issues for each task. We will release the complete source code and execution traces upon acceptance to support reproduction. Although we set the optimization agent’s API temperature to $0$ , external resource availability, API behavior, and training randomness can still affect the full search trajectory.

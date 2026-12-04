@@ -1,0 +1,1451 @@
+
+
+Does End-to-End Portfolio Optimization Always Need Constrained Decision-Focused Learning?
+
+Skip to main content
+
+Report GitHub Issue
+
+×
+
+Title:
+
+Content selection saved. Describe the issue below:
+
+Description:
+
+Submit without GitHub
+Submit in GitHub
+
+Why HTML?
+
+Report Issue
+
+Back to Abstract
+
+Download PDF
+
+Contents
+
+Reading mode
+
+Colour theme
+
+Abstract
+
+1 Introduction
+
+1.1 Related work
+
+2 Covariance learning under portfolio constraints
+
+2.1 Constraint-induced sparsity in covariance gradients
+
+2.2 Portfolio invariance and covariance comparison
+
+3 Experimental design
+
+3.1 Data and training protocol
+
+3.2 Evaluation methodology
+
+4 Results
+
+4.1 The effect of training constraints on portfolio risk
+
+4.2 Effects of training constraints on covariance estimates
+
+5 Conclusion
+
+References
+
+A KKT characterization and implicit differentiation
+
+A.1 KKT characterization of the optimal portfolio
+
+A.2 Implicit differentiation of the optimality system
+
+A.3 Backward pass through an adjoint solve
+
+A.4 Structure and interpretation of the gradient
+
+A.5 Points of nondifferentiability
+
+B Sample construction and training
+
+B.1 Forecast reconstruction and solver implementation
+
+C Robustness of the main comparison
+
+D Construction of the five spreads
+
+License: arXiv.org perpetual non-exclusive license
+
+arXiv:2612.02021v1 [q-fin.PM] 01 Dec 2026
+
+Does End-to-End Portfolio Optimization Always Need Constrained Decision-Focused Learning?
+
+Christian Abou Hamad   Dorian Delacour   Theodore Gourgues-Nassans
+
+Email:  corresponding-email*mailto:christian.bongiorno@centralesupelec.frchristian.bongiorno@centralesupelec.fr
+
+Carl Handouka   Lucien Pena   Christian Bongiorno
+
+Université Paris-Saclay, CentraleSupélec,
+
+91190, Gif-sur-Yvette, France
+
+Université Paris-Saclay, CentraleSupélec,
+
+Mathématiques et Informatique pour la Complexité et les Systèmes,
+
+91190, Gif-sur-Yvette, France
+
+Abstract
+
+End-to-end portfolio learning trains a covariance model directly on the realized risk of the portfolio it produces. When an investor cannot sell short, it feels natural to place a long-only optimizer inside the training loop so the model learns from the exact rule it will face in practice. We test whether this alignment actually helps or whether forbidding short sales instead blocks the learning signal. Because a long-only minimum-variance portfolio holds only a small fraction of the stocks in a large market, small changes to the predicted risk or correlations of excluded stocks do not move the weights; as a result, most entries of the covariance matrix receive zero direct gradient during training. We test this effect over 26 years of US equities (2000–2025, 1,000 stocks per rebalance), comparing identical covariance networks trained under three rules: unconstrained (allowing short sales), long-only, and an intermediate limit allowing short exposure of up to 5% of capital. When tested on long-only portfolios, all three networks achieve nearly the same risk, with unconstrained and long-only training differing by less than 1% in variance. When tested on long-short portfolios, however, the long-only-trained network performs poorly, increasing realized variance by about 30% and trailing in 24 of 26 years. Allowing a total short exposure of up to 5% of capital during just ten additional training epochs removes approximately half of this excess variance, with little change in long-only risk. Comparing the learned matrices on simple long-short stock spreads shows that long-only training distorts how the model prices market risk (high- versus low-beta stocks), an error that stays hidden while constraints clamp the weights and surfaces as soon as short sales are allowed. Training a single covariance network using the simple unconstrained formula therefore works across mandates without the extra cost or blind spots of constrained-optimization layers.
+
+K eywords  Portfolio Optimization $\cdot$
+Covariance Cleaning $\cdot$
+Differentiable Convex Optimization $\cdot$
+End-to-End Learning $\cdot$
+Long-Only Constraints
+
+1 Introduction
+
+Building a minimum-variance portfolio requires a single input, a forecast of the future covariance matrix of asset returns, which an optimizer converts into fully invested weights with the lowest predicted risk  [ 1 ] . In a large stock market, estimating that matrix is notoriously hard. A universe of $n=1{,}000$ stocks has nearly half a million correlations, whereas a few years of daily returns provide only about a thousand observations per stock, and stretching the history further mixes different market regimes  [ 2 ] . Under this noise, sample eigenvalues spread out too widely  [ 3 , 4 ] . Because an unconstrained minimum-variance optimizer inverts the covariance matrix, it loads heavily on low-variance directions where risk is most underestimated, and short positions magnify this problem by cancelling broad market risk to chase noisy combinations of stocks  [ 5 ] .
+
+Two classical approaches tackle this fragility from opposite ends. Covariance cleaning improves the estimate before optimization, using linear shrinkage toward a simple target  [ 6 , 7 ] , nonlinear eigenvalue shrinkage  [ 8 , 9 ] , or random matrix theory  [ 10 , 11 ] . Portfolio constraints regularize the weights directly  [ 12 ] . Jagannathan and Ma  [ 13 ] showed that forbidding short sales in a minimum-variance portfolio acts like shrinking extreme entries of the sample covariance matrix, and DeMiguel et al.  [ 14 ] linked weight-norm limits, including caps on gross exposure, to structured covariance shrinkage.
+
+End-to-end (or decision-focused) learning combines estimation and optimization by training a forecasting model directly on the realized performance of the decisions it produces, either through differentiable convex optimization layers  [ 15 , 16 , 17 ] or through convex surrogate losses for linear objectives  [ 18 ] ; see  [ 19 , 20 ] for recent surveys. In portfolio construction, this paradigm has been applied to return forecasting, risk budgeting, and robust or cardinality-constrained allocation  [ 21 , 22 , 23 , 24 , 25 , 26 ] . For large covariance matrices, RIEnet  [ 27 ] uses neural networks to clean the eigenvalues of the sample correlation matrix and individual stock volatilities, training them to minimize the realized variance of a minimum-variance portfolio. In RIEnet, training always uses the closed-form unconstrained portfolio, even when the resulting covariance matrix is later passed to a long-only solver. From a decision-focused viewpoint, this looks mismatched: if the investor cannot sell short, training through a differentiable long-only optimizer should align the training gradient with the actual mandate and focus the network on errors that matter for long-only weights.
+
+There is, however, an opposing effect. A long-only minimum-variance portfolio leaves out most stocks in a large market  [ 28 ] . Whenever a stock is clearly excluded from the portfolio, small changes to its predicted variance or correlations do not move the optimal weights, so its covariance entries receive zero training gradient. Training through a long-only layer therefore gives the network only a partial view of the covariance matrix. This raises a simple question: does training through a long-only layer produce a better covariance forecast, or does the missing gradient signal damage the learned matrix without improving long-only risk? The answer also matters in practice. Asset managers often run minimum-variance strategies under several short-sale rules  [ 29 ] , and risk limits can tighten suddenly after market stress  [ 30 ] , long before a new network can be trained and validated. If one unconstrained model works cleanly across mandates, a single fit can serve all of them at much lower computational cost.
+
+We test this question with a crossed experiment on the 1,000 largest US stocks from 2000 to 2025. Because the portfolio optimization layers have no trainable parameters, a covariance network trained under one set of portfolio constraints can be evaluated under another without retraining. For each test year, we train two RIEnet models using the same expanding training sample, training batches, and initial network parameters. Their portfolio optimization layers use the closed-form budget-only solution ( LS ) and an exact differentiable long-only solver ( LO ), respectively. We then fine-tune the long-only model under a gross-exposure constraint allowing a maximum short exposure of 5%. Evaluating each model with and without short-sale constraints shows how its covariance forecast performs under each rule.
+
+Our results reveal a pronounced asymmetry. When tested on long-only portfolios, unconstrained training matches long-only training, with realized variance differing by less than 1%. Under long-short evaluation, however, the reverse transfer leads to a substantial deterioration in performance. The long-only-trained network yields approximately 30% higher realized variance over the full sample and underperforms the unconstrained-trained network in 24 of the 26 test years. Fine-tuning with up to 5% short exposure removes half of that extra long-short variance with little change in long-only risk, consistent with zero-weight exclusion playing a central role. Comparing the learned matrices on five balanced long-short stock spreads shows that long-only training distorts how the model prices broad risk patterns, most clearly between high- and low-beta stocks. Those errors stay hidden whenever a tight constraint clamps the weights, and surface as soon as the constraint is lifted.
+
+1.1 Related work
+
+Existing work on end-to-end portfolio learning is split on whether portfolio constraints belong inside the training loop. For minimum-variance covariance estimation, Butler and Kwon  [ 31 , 32 ] differentiate through long-only quadratic programs during training, whereas RIEnet  [ 27 ] and Kim, Tae, and Lee  [ 33 ] use the closed-form unconstrained portfolio. Bongiorno et al.  [ 27 ] noted vanishing-gradient issues with constrained layers, yet left a direct test open. A similar tension runs through the wider decision-focused learning literature. Training directly on the downstream objective can help when the forecasting model is misspecified, while standard separate estimation often retains lower variance or faster convergence when misspecification is mild  [ 34 , 35 , 36 ] . Pure decision-focused losses can also overfit or fall behind simpler training proxies  [ 37 , 38 ] , and models tuned to a single constraint set often lose ground when constraints change at test time  [ 39 , 40 ] .
+
+The zero-gradient mechanism behind our results connects to a well-studied difficulty in constrained end-to-end learning. In linear and combinatorial problems, solutions sit at corners of the feasible set and produce zero gradients almost everywhere, which led to quadratic smoothing, interior barriers, and surrogate losses  [ 41 , 42 , 18 ] . Projections onto the simplex share the same property on excluded assets  [ 43 ] , and recent analyses of convex layers show that active inequality constraints strip out gradient components normal to the active set  [ 44 , 45 ] . Some portfolio layers avoid this boundary by construction; for instance, risk budgeting uses a logarithmic barrier that keeps every weight strictly positive  [ 24 ] . Long-only minimum-variance portfolios have no such barrier, and faster backward solvers based on ADMM or active-set factorizations  [ 32 , 46 ] speed up differentiation without restoring gradients on excluded pairs.
+
+Two broad strategies address this loss of signal. One keeps the constrained layer in the loop and adds smoothing or injected normal gradients  [ 44 , 45 ] . The other drops hard constraints during training while keeping them at evaluation, an idea explored in combinatorial optimization and Lagrangian decompositions  [ 47 , 48 , 49 ] . Classical portfolio theory already shows that short-sale limits regularize noisy covariances when building the final portfolio  [ 13 , 14 ] . Our crossed experiment tests the complementary question of whether putting those same limits inside the training loop improves a large covariance model or hurts its accuracy across mandates.
+
+2 Covariance learning under portfolio constraints
+
+All three training regimes use the same forecasting network and the same objective, the realized portfolio variance. The portfolio rule determines which optimization layer turns a predicted covariance matrix into portfolio weights. To see why this choice changes what the network learns, we trace how the optimal weights and their gradients behave with and without short-sale limits, and we show how to compare two learned matrices without being misled by shifts that no fully invested portfolio can detect.
+
+Let $\mathbf{R}\in\mathbb{R}^{\Delta t_{\mathrm{in}}\times n}$ be a trailing window of $\Delta t_{\mathrm{in}}$ daily returns for $n$ stocks. A covariance network $f_{\theta}$ maps $\mathbf{R}$ to a symmetric positive-definite forecast $\hat{\bm{\Sigma}}_{\theta}=f_{\theta}(\mathbf{R})\in\mathbb{S}_{++}^{n}$ .
+
+Let $\mathcal{P}$ denote a portfolio optimization problem, characterized by an objective function and a feasible set, and let $\mathbf{w}_{\mathcal{P}}^{*}(\hat{\bm{\Sigma}})$ denote its solution for a given covariance estimate. Throughout this work, we consider fully invested portfolios,
+satisfying $\mathbf{1}^{T}\mathbf{w}=1$ . Holding the resulting weights fixed over the next
+$\Delta t_{\mathrm{out}}$ trading sessions gives the realized variance loss
+
+$\ell(\mathcal{P}\mid\hat{\bm{\Sigma}}):=\mathbf{w}_{\mathcal{P}}^{*}(\hat{\bm{\Sigma}})^{T}\bm{\Sigma}^{\mathrm{out}}\mathbf{w}_{\mathcal{P}}^{*}(\hat{\bm{\Sigma}}),$
+
+(1)
+
+where $\bm{\Sigma}^{\mathrm{out}}\in\mathbb{S}_{+}^{n}$ is the realized sample covariance matrix over the holding period.
+
+End-to-end training minimizes $\ell(\mathcal{P}\mid f_{\theta}(\mathbf{R}))$ over the network parameters $\theta$ across training examples. The portfolio optimization problem used during training need not coincide with that used at evaluation. In our experiments, we consider minimum-variance optimization and vary only the constraints imposed on the portfolio weights.
+
+For $f_{\theta}$ , we use the RIEnet architecture  [ 27 ] identically across all training instances. A learned lag kernel reweights past days and softly clips extreme returns before forming the sample correlation matrix. Keeping the sample eigenvectors $\mathbf{V}$ , a bidirectional recurrent layer  [ 50 ] cleans the sample eigenvalues as a sequence, while a feed-forward branch cleans individual stock volatilities. Putting the cleaned correlation matrix (normalized to unit diagonal) back together with the cleaned volatilities gives $\hat{\bm{\Sigma}}_{\theta}$ (Appendix  B.1 ).
+
+2.1 Constraint-induced sparsity in covariance gradients
+
+When short sales are unrestricted, the minimum-variance portfolio has the closed-form solution  [ 51 ]
+
+$\mathbf{w}_{\text{LS}}^{*}(\hat{\bm{\Sigma}})=\frac{\hat{\bm{\Sigma}}^{-1}\mathbf{1}}{\mathbf{1}^{T}\hat{\bm{\Sigma}}^{-1}\mathbf{1}}.$
+
+(2)
+
+We refer to this as the budget-only solution and denote networks trained using this formulation by LS . Because $\hat{\bm{\Sigma}}^{-1}$ couples every stock to every other stock, every entry of the covariance matrix affects the optimal weights and can receive a training gradient.
+
+A long-only mandate requires all weights to be non-negative and sum to one, $\Delta^{n-1}:=\{\mathbf{w}\in\mathbb{R}^{n}\mid\mathbf{1}^{T}\mathbf{w}=1,\;\mathbf{w}\geq\mathbf{0}\}$ , and solves the quadratic program
+
+$\mathbf{w}_{\text{LO}}^{*}(\hat{\bm{\Sigma}})=\arg\min_{\mathbf{w}\in\Delta^{n-1}}\mathbf{w}^{T}\hat{\bm{\Sigma}}\mathbf{w}.$
+
+(3)
+
+We label networks trained through this layer LO . To connect the two extremes approches, we also consider a cap on gross exposure  [ 14 , 52 ] ,
+
+$\mathbf{w}_{g}^{*}(\hat{\bm{\Sigma}})=\arg\min_{\mathbf{w}\in\mathbb{R}^{n}}\mathbf{w}^{T}\hat{\bm{\Sigma}}\mathbf{w}\qquad\text{subject to}\quad\mathbf{1}^{T}\mathbf{w}=1,\;\|\mathbf{w}\|_{1}\leq g.$
+
+(4)
+
+A fully invested portfolio with gross exposure $\|\mathbf{w}\|_{1}$ puts $(\|\mathbf{w}\|_{1}+1)/2$ of capital in long positions and $(\|\mathbf{w}\|_{1}-1)/2$ in short positions. Thus $g=1$ forces all weights to be non-negative and recovers the LO optimization, any $g>1$ caps total short exposure at $(g-1)/2$ , and the LS optimization is recovered once $g\geq\|\mathbf{w}_{\text{LS}}^{*}(\hat{\bm{\Sigma}})\|_{1}$ .
+
+A two-stock example illustrates how portfolio constraints affect the optimal weights and their sensitivity to the estimated covariance matrix. (Figure  1 , left panel). Let stock 1 have volatility $\sigma_{1}$ , stock 2 have higher volatility $\sigma_{2}>\sigma_{1}$ , and let $\rho$ be their correlation. Under the budget-only rule (Eq.( 2 )), the optimal weight on the riskier stock is
+
+$w_{2,\text{LS}}^{*}(\rho)=\frac{\sigma_{1}^{2}-\rho\sigma_{1}\sigma_{2}}{\sigma_{1}^{2}+\sigma_{2}^{2}-2\rho\sigma_{1}\sigma_{2}},$
+
+(5)
+
+which becomes negative whenever $\rho>\sigma_{1}/\sigma_{2}$ . For example, if $\sigma_{2}=2\sigma_{1}$ , the portfolio shorts stock 2 as soon as $\rho>0.5$ , using the riskier stock to hedge common risk out of stock 1. Across the full range of $\rho$ , the slope $\partial w_{2,\text{LS}}^{*}/\partial\rho$ never vanishes and even steepens as $\rho\to 1$ , so errors in $\sigma_{1}$ , $\sigma_{2}$ , or $\rho$ move the weights and produce a training gradient. Under the long-only optimization, however, $w_{2,\text{LO}}^{*}(\rho)=\max\{0,w_{2,\text{LS}}^{*}(\rho)\}$ remains zero for all $\rho>\sigma_{1}/\sigma_{2}$ . Across that entire region, small errors in $\sigma_{2}$ or $\rho$ leave the portfolio 100% in stock 1, creating a flat zone where the training gradient is identically zero. Adding a tight gross cap ( $g=1.1$ , capping the short weight at $-0.05$ ) pushes that flat zone outward and reopens a narrow strip where correlation errors move the hedge again.
+
+In $n$ dimensions, the long-only solution splits the market into held stocks $\mathcal{A}=\{i\mid w_{i}^{*}>0\}$ and excluded stocks $\mathcal{A}^{c}$ . From the Karush–Kuhn–Tucker (KKT) conditions of the long-only optimization problem (Appendix  A.1 ), the Lagrange multiplier associated with the non-negativity constraint on asset $i$ is given by $\mu_{i}=2\bigl[(\hat{\bm{\Sigma}}\mathbf{w}^{*})_{i}-(\mathbf{w}^{*})^{T}\hat{\bm{\Sigma}}\mathbf{w}^{*}\bigr]$ . This quantity measures the marginal increase in predicted portfolio variance when reallocating a small fraction of capital from the existing portfolio to asset $i$ . At the optimum, every held stock has $\mu_{i}=0$ (all held stocks have the same predicted covariance with the portfolio), while every excluded stock has $\mu_{i}\geq 0$ . Given the active set $\mathcal{A}$ , the long-only weights are simply the budget-only solution restricted to the held block $\hat{\bm{\Sigma}}_{\mathcal{A}\mathcal{A}}$ :
+
+$\mathbf{w}_{\mathcal{A}}^{*}=\frac{\hat{\bm{\Sigma}}_{\mathcal{A}\mathcal{A}}^{-1}\mathbf{1}_{\mathcal{A}}}{\mathbf{1}_{\mathcal{A}}^{T}\hat{\bm{\Sigma}}_{\mathcal{A}\mathcal{A}}^{-1}\mathbf{1}_{\mathcal{A}}},\qquad\mathbf{w}_{\mathcal{A}^{c}}^{*}=\mathbf{0}.$
+
+(6)
+
+Under strict complementarity ( $\mu_{i}>0$ for every excluded stock $i\in\mathcal{A}^{c}$ ), every excluded stock is strictly unattractive, so small changes in $\hat{\bm{\Sigma}}$ do not change which stocks are held  [ 53 ] . Since Eq. ( 6 ) depends only on $\hat{\bm{\Sigma}}_{\mathcal{A}\mathcal{A}}$ , any small change to a covariance entry involving an excluded stock leaves both $\mathbf{w}^{*}$ and the realized loss unchanged to first order. An explicit expression for the covariance gradient can be obtained by implicit differentiation of the KKT conditions  [ 16 , 17 ] . Given the gradient of the loss with respect to the portfolio weights, $\mathbf{q}=2\bm{\Sigma}^{\text{out}}\mathbf{w}^{*}$ , we solve the adjoint linear system
+
+$\mathbf{K}^{T}\mathbf{y}=\begin{pmatrix}\mathbf{q}\\
+\mathbf{0}\\
+0\end{pmatrix},$
+
+where $\mathbf{K}$ is the Jacobian of the KKT system defined in Appendix  A.2 . Let $\mathbf{y}_{1}\in\mathbb{R}^{n}$ denote the first $n$ components of $\mathbf{y}$ . The gradient with respect to the predicted covariance matrix is then
+
+$\mathbf{G}:=\nabla_{\hat{\bm{\Sigma}}}\ell=-\bigl(\mathbf{y}_{1}(\mathbf{w}^{*})^{T}+\mathbf{w}^{*}\mathbf{y}_{1}^{T}\bigr),$
+
+(7)
+
+as derived in Appendix  A.3 . Under positive definiteness and strict complementarity, the adjoint system implies that $y_{1,i}=0$ whenever $w_{i}^{*}=0$ (Appendix  A.4 ). Since both $\mathbf{w}^{*}$ and $\mathbf{y}_{1}$ are zero outside $\mathcal{A}$ , every entry of $\mathbf{G}$ outside the block $\mathcal{A}\times\mathcal{A}$ is zero (Figure  1 , right panel).
+
+In large stock markets, this loss of gradient is severe. Replaying 4,160 training examples at our final LO checkpoints (Appendix  B.1 ) shows that the median long-only portfolio holds only 20.3% of eligible stocks. Because a stock pair sits inside $\mathcal{A}\times\mathcal{A}$ only if both stocks are held, roughly 96% of off-diagonal pairs (all but a median 4.0%) fall outside the held block and get zero direct gradient on a typical training step.
+
+In a spectral covariance model, each eigenvalue contributes to multiple covariance entries through its associated eigenvector. Updating an eigenvalue using information from the held stocks can therefore also modify covariances involving excluded stocks. Consider a spectral model $\hat{\bm{\Sigma}}=\mathbf{B}\bm{\Lambda}\mathbf{B}^{T}$ with basis columns $\mathbf{b}_{k}$ held fixed (Appendix  A.4 ). Differentiating Eq. ( 1 ) with respect to the $k$ -th eigenvalue coefficient gives
+
+$\frac{\partial\ell}{\partial\Lambda_{kk}}=\mathbf{b}_{k}^{T}\mathbf{G}\mathbf{b}_{k}=\mathbf{b}_{k,\mathcal{A}}^{T}\mathbf{G}_{\mathcal{A}\mathcal{A}}\mathbf{b}_{k,\mathcal{A}},$
+
+(8)
+
+where $\mathbf{b}_{k,\mathcal{A}}$ keeps only the entries of $\mathbf{b}_{k}$ on the held stocks $\mathcal{A}$ . Eq. ( 8 ) explains both why LO training still produces a working covariance matrix and why it can develop blind spots. Every coefficient $\Lambda_{kk}$ can still get a non-zero update through the held coordinates $\mathbf{b}_{k,\mathcal{A}}$ , and the held set shifts across dates and training samples. Still, whenever a whole group of stocks is routinely left out of long-only minimum-variance portfolios (such as high-beta stocks  [ 28 ] ), each eigenvalue is trained mostly through the loadings of its eigenvector on the stocks that are held.
+
+When limited short selling is allowed through the gross-exposure constraint of Eq. ( 4 ), the support of the covariance gradient changes (Figure  1 , right panel). Under a binding cap $g>1$ , the portfolio includes long positions $\mathcal{A}^{+}=\{i\mid w_{i}^{*}>0\}$ and short positions $\mathcal{A}^{-}=\{i\mid w_{i}^{*}<0\}$ , with total long weight $(g+1)/2$ and total short weight $-(g-1)/2$ . For a locally constant portfolio support, the covariance gradient can be non-zero over $(\mathcal{A}^{+}\cup\mathcal{A}^{-})\times(\mathcal{A}^{+}\cup\mathcal{A}^{-})$ . Even a small short exposure can therefore provide direct gradient information on the cross-covariances between long and short positions. By comparing LO , limited gross exposure ( $g=1.1$ ), and LS , we investigate the extent to which gradient sparsity affects covariance learning.
+
+Figure 1: Effect of portfolio constraints on covariance gradients. Panel A (left) considers the two-stock example of Eq. ( 5 ) with $\sigma_{1}=1$ and $\sigma_{2}=2$ , for which $w_{2,\text{LS}}^{*}(\rho)=(1-2\rho)/(5-4\rho)$ and $|\partial w_{2,\text{LS}}^{*}/\partial\rho|=6/(5-4\rho)^{2}$ . The upper plot shows the optimal weight of the riskier stock, while the lower plot shows its absolute sensitivity to the estimated correlation. Under long-only optimization, the weight $\max\{0,w_{2,\text{LS}}^{*}(\rho)\}$ and its sensitivity are zero for $\rho>0.5$ (shaded region). Under the gross-exposure constraint $g=1.1$ , the weight and its sensitivity coincide with those of the budget-only solution for $\rho<25/44\approx 0.568$ . Above this threshold, the weight is fixed at $-0.05$ and its sensitivity is zero. Panel B (right) considers the general $n$ -dimensional minimum-variance problem and illustrates the possible support of the covariance gradient
+$\nabla_{\hat{\bm{\Sigma}}}\ell$ . Stocks are grouped according to their optimal weights into
+long positions $\mathcal{A}^{+}$ , short positions $\mathcal{A}^{-}$ , and excluded stocks $\mathcal{A}^{c}$ . The budget-only formulation imposes no structural zeros on the gradient. Under long-only constraints and strict complementarity, the gradient in Eq. ( 7 ) is confined to the block $\mathcal{A}^{+}\times\mathcal{A}^{+}$ . In the training examples examined in Appendix  B.1 , this block contains a median of 20.3% of eligible stocks and 4.0% of eligible off-diagonal stock pairs. Under a binding gross-exposure constraint and locally fixed portfolio support, the gradient can be non-zero
+over $(\mathcal{A}^{+}\cup\mathcal{A}^{-})\times(\mathcal{A}^{+}\cup\mathcal{A}^{-})$ , including the cross-covariances between long and short positions. Block sizes are illustrative.
+
+2.2 Portfolio invariance and covariance comparison
+
+The previous subsection shows that portfolio constraints can make the training loss insensitive to some entries of the covariance matrix. However, even without short-sale constraints, different covariance matrices can produce exactly the same minimum-variance portfolio.
+
+For any fully invested portfolio ( $\mathbf{1}^{T}\mathbf{w}=1$ ), multiplying the covariance matrix by a positive constant $a>0$ and adding a uniform shift $b\mathbf{1}\mathbf{1}^{T}$ gives
+
+$\mathbf{w}^{T}\bigl(a\hat{\bm{\Sigma}}+b\mathbf{1}\mathbf{1}^{T}\bigr)\mathbf{w}=a\,\mathbf{w}^{T}\hat{\bm{\Sigma}}\mathbf{w}+b,$
+
+(9)
+
+where $b$ is chosen such that the transformed covariance matrix remains positive definite. Neither transformation changes the optimal portfolio weights under any of the three portfolio rules. Since the training loss depends on the predicted covariance matrix only through these weights, it cannot distinguish between covariance matrices related by these transformations. Comparing raw covariance or correlation entries across models may therefore reveal differences that have no effect on portfolio decisions.
+
+To remove these two sources of ambiguity, we consider zero-net-investment portfolios. For any spread vector $\mathbf{p}\in\mathbb{R}^{n}$ satisfying $\mathbf{1}^{T}\mathbf{p}=0$ , the uniform covariance shift does not contribute to its predicted variance. Consider, for example, a spread assigning a total weight of $+1/2$ equally across high-beta stocks ( $\mathcal{H}$ ) and $-1/2$ equally across low-beta stocks ( $\mathcal{L}$ ).
+Its predicted variance is
+
+$\mathbf{p}^{T}\hat{\bm{\Sigma}}\mathbf{p}=\frac{1}{4}\bigl(\bar{\sigma}_{\mathcal{H}\mathcal{H}}+\bar{\sigma}_{\mathcal{L}\mathcal{L}}-2\bar{\sigma}_{\mathcal{H}\mathcal{L}}\bigr),$
+
+(10)
+
+where $\bar{\sigma}_{\mathcal{H}\mathcal{H}}$ and $\bar{\sigma}_{\mathcal{L}\mathcal{L}}$ are the average covariances (including variances) within the two groups, and $\bar{\sigma}_{\mathcal{H}\mathcal{L}}$ is the average covariance between them. A uniform shift adds the same constant to all three terms and therefore cancels out. Dividing each spread variance by the sum of the variances of several spreads also removes the overall scale $a$ .
+
+Eq. ( 10 ) connects this comparison to the gradient sparsity discussed in Section  2.1 . When high-beta stocks are excluded from the long-only portfolio, covariance entries involving these stocks receive no direct training gradient. Comparing relative spread variances allows us to investigate whether this lack of direct supervision affects the learned covariance structure.
+
+The scale and shift invariance in Eq. ( 9 ) is a matrix analogue of the underidentification noted in decision-focused learning  [ 54 , 55 ] , where distinct forecasts yield the same decision and the same task loss. That ambiguity persists even when short sales are allowed. Because the budget-only rule in Eq. ( 2 ) depends only on the direction of $\hat{\bm{\Sigma}}^{-1}\mathbf{1}$ , two positive-definite matrices can generate identical unconstrained weights while implying different long-only portfolios. Nested feasible sets alone therefore do not guarantee that an LS -trained covariance model transfers cleanly to LO , making cross-mandate transfer a genuine empirical question.
+
+3 Experimental design
+
+To isolate the effect of portfolio constraints during training, we run a paired crossed experiment over 26 years of US equities (2000–2025). Every test year, we fit two matched networks on the same expanding history, one with the budget-only rule ( LS ) and one with the long-only rule ( LO ). A third model starts from the fitted LO network and allows short exposure of up to 5% of capital ( $g=1.1$ ). We then test every network under both the LS and LO rules on the exact same dates and stock universes. For a given set of portfolio constraints at evaluation, differences in performance arise from the covariance forecasts learned during training.
+
+3.1 Data and training protocol
+
+The data are daily adjusted returns for US stocks traded on NYSE, NYSE American, and Nasdaq from Norgate dataset [ 56 ] . On each investment date, stocks must pass standard filters on price, size, and liquidity using only information available that day (with no look-ahead filter on later delistings), and the 1,000 largest eligible stocks by market capitalization form the universe [ 57 ] . Investment dates are spaced five trading days apart within each test year, giving $m=1{,}322$ test windows from 2000 to 2025. At every rebalance, all models receive the same trailing history of $\Delta t_{\text{in}}=1{,}200$ trading days; portfolios are executed at the next close and held at fixed weights for $\Delta t_{\text{out}}=5$ days without transaction costs (full filter rules and missing-return conventions are in Appendix  B ).
+
+Networks are refitted each year on expanding samples starting in 1990, with every five-day training target ending before the test year begins. Each training example draws between 50 and 500 stocks over a trailing window of 600 to 1,200 days and minimizes the five-day realized variance of Eq. ( 1 ) (Appendix  B ). Within each year, the LS and LO models share the same initial weights and the same sequence of batches for 100 epochs. For the capped model, we start from the final LO weights and replay the first ten epochs under the new constraint. All models are evaluated on 1,000-stock universes, larger than any seen during training.
+
+During training, the LS layer differentiates directly through Eq. ( 2 ). Both constrained layers (LO and $g=1.1$ ) use an active-set solver that verifies forward optimality and differentiates through the KKT conditions on the active stocks (Appendices  A.5 and  B.1 ). At evaluation, all covariance forecasts are processed using the same closed-form LS solution and the same double-precision LO solver, ensuring that differences in realized risk within each evaluation setting arise from the covariance estimates.
+
+3.2 Evaluation methodology
+
+Our empirical evaluation examines both the realized risk of the portfolios constructed from the covariance forecasts and the accuracy of the forecasts themselves. We first assess how the constraints imposed during training affect realized minimum-variance portfolio risk under different evaluation constraints. We then evaluate the accuracy of the estimated relative variances of long-short portfolios. Finally, we investigate whether differences in covariance forecasts translate into differences in realized risk when portfolio decisions are constrained.
+
+Let $\hat{\bm{\Sigma}}_{\mathrm{LS},t}$ and $\hat{\bm{\Sigma}}_{\mathrm{LO},t}$ denote the covariance forecasts obtained from the LS- and LO-trained networks at rebalancing date $t$ , respectively. Following Eq. ( 1 ), $\ell_{t}(\mathrm{LS}\mid\hat{\bm{\Sigma}}_{\mathrm{LO},t})$ denotes the realized variance of the long-short portfolio constructed using the LO covariance forecast. The realized covariance matrix $\bm{\Sigma}_{t}^{\mathrm{out}}$ is computed over the five holding days using a normalization factor of $1/5$ .
+
+We measure realized portfolio risk by averaging the loss over the $m=1{,}322$ holding periods,
+
+$\bar{\ell}(\mathrm{LS}\mid\hat{\bm{\Sigma}}_{\mathrm{LO}})=\frac{1}{m}\sum_{t=1}^{m}\ell_{t}(\mathrm{LS}\mid\hat{\bm{\Sigma}}_{\mathrm{LO},t}),$
+
+(11)
+
+where, in the aggregate notation, the time index of the covariance forecast is omitted. The other combinations of portfolio optimization problems and covariance estimators are evaluated analogously.
+
+To quantify the effect of using different portfolio constraints during training and evaluation, we define the relative variance differences
+
+$\displaystyle\delta_{\mathrm{LS}}:=100\left(\frac{\bar{\ell}(\mathrm{LS}\mid\hat{\bm{\Sigma}}_{\mathrm{LO}})}{\bar{\ell}(\mathrm{LS}\mid\hat{\bm{\Sigma}}_{\mathrm{LS}})}-1\right),$
+
+$\displaystyle\delta_{\mathrm{LO}}:=100\left(\frac{\bar{\ell}(\mathrm{LO}\mid\hat{\bm{\Sigma}}_{\mathrm{LS}})}{\bar{\ell}(\mathrm{LO}\mid\hat{\bm{\Sigma}}_{\mathrm{LO}})}-1\right).$
+
+(12)
+
+Both quantities are expressed in percent, with positive values indicating higher realized variance when training and evaluation constraints differ.
+
+To assess whether the effect of training constraints depends on the portfolio optimization problem used at evaluation, we define the interaction ratio
+
+$\eta:=\frac{\bar{\ell}(\mathrm{LS}\mid\hat{\bm{\Sigma}}_{\mathrm{LO}})\bar{\ell}(\mathrm{LO}\mid\hat{\bm{\Sigma}}_{\mathrm{LS}})}{\bar{\ell}(\mathrm{LS}\mid\hat{\bm{\Sigma}}_{\mathrm{LS}})\bar{\ell}(\mathrm{LO}\mid\hat{\bm{\Sigma}}_{\mathrm{LO}})}=\left(1+\frac{\delta_{\mathrm{LS}}}{100}\right)\left(1+\frac{\delta_{\mathrm{LO}}}{100}\right).$
+
+(13)
+
+The interaction ratio equals one if switching from LS to LO training changes realized variance by the same multiplicative factor under both portfolio optimization problems.
+
+As benchmarks, we consider the Ledoit–Wolf linear shrinkage estimator  [ 7 ] , evaluated under both budget-only and long-only constraints, and the equal-weight portfolio  [ 58 ] . Sampling uncertainty is quantified using a paired circular block bootstrap  [ 59 ] , applied within each test year using identical resampling indices across all models (Appendix  C ).
+
+The portfolio-level comparisons above cannot establish whether the networks learn equally accurate covariance estimates. As discussed in Section  2.2 , different covariance
+matrices can produce identical minimum-variance portfolios. We therefore complement the portfolio risk analysis by examining the accuracy of the predicted relative variances of long-short portfolios constructed from groups of stocks with different economic characteristics. For each characteristic, we construct a zero-net-investment portfolio (hereafter referred to as a spread) by assigning equal positive weights to stocks in one group and equal negative weights to stocks in the other, with total weights of $+1/2$ and $-1/2$ , respectively. The predicted variance of each portfolio depends on both the covariances within the two groups and the cross-covariances between them. We consider five such spreads: high- minus low-beta, manufacturing minus utilities, financials minus nonfinancials, small- minus large-cap, and past winners minus past losers (Appendix  D ). Putting the five spread vectors at window $t$ as the columns of $\mathbf{P}_{t}\in\mathbb{R}^{n\times 5}$ , we normalize the predicted and realized spread covariance matrices by their trace,
+
+$\mathbf{M}_{t}(\mathbf{A}):=\frac{\mathbf{P}_{t}^{T}\mathbf{A}\mathbf{P}_{t}}{\mathrm{tr}\bigl(\mathbf{P}_{t}^{T}\mathbf{A}\mathbf{P}_{t}\bigr)},\qquad\mathbf{A}\in\{\hat{\bm{\Sigma}}_{t},\bm{\Sigma}_{t}^{\text{out}}\}.$
+
+(14)
+
+Each diagonal entry $M_{t,kk}(\mathbf{A})$ represents the variance of spread $k$ relative to the sum of the variances of all five spreads. We compare the covariance estimates obtained under LO and LS training using the mean difference in variance shares,
+
+$\Delta_{k}^{\mathrm{share}}:=\frac{100}{|\mathcal{T}|}\sum_{t\in\mathcal{T}}\left[M_{t,kk}(\hat{\bm{\Sigma}}_{\mathrm{LO},t})-M_{t,kk}(\hat{\bm{\Sigma}}_{\mathrm{LS},t})\right],$
+
+(15)
+
+and the relative change in mean squared forecasting error,
+
+$\Delta_{k}^{\mathrm{MSE}}:=100\left(\frac{\sum_{t\in\mathcal{T}}\left[M_{t,kk}(\hat{\bm{\Sigma}}_{\mathrm{LO},t})-M_{t,kk}(\bm{\Sigma}_{t}^{\mathrm{out}})\right]^{2}}{\sum_{t\in\mathcal{T}}\left[M_{t,kk}(\hat{\bm{\Sigma}}_{\mathrm{LS},t})-M_{t,kk}(\bm{\Sigma}_{t}^{\mathrm{out}})\right]^{2}}-1\right),$
+
+(16)
+
+where $\mathcal{T}$ is the common set of valid holding periods. The former measures the difference in forecasting bias in percentage points, while the latter measures the percentage change in forecasting error. Positive values of $\Delta_{k}^{\mathrm{MSE}}$ indicate lower forecasting accuracy under LO training.
+
+Differences in covariance forecasting accuracy do not necessarily translate into differences in realized portfolio risk, particularly when portfolio weights are subject to binding constraints. To illustrate this effect, we consider a constrained market-hedging problem. For each spread $k$ , we construct a portfolio $\mathbf{m}_{t}+h_{t,k}\mathbf{p}_{t,k}$ , where $\mathbf{m}_{t}$ is the market capitalization-weighted portfolio and $h_{t,k}$ is the exposure to the spread. We minimize the predicted portfolio variance subject to $h_{t,k}\in[-0.25,0.25]$ , which gives the optimal hedge ratio
+
+$\hat{h}_{t,k}=\min\left\{0.25,\;\max\left\{-0.25,\;-\frac{\mathbf{m}_{t}^{T}\hat{\bm{\Sigma}}_{t}\mathbf{p}_{t,k}}{\mathbf{p}_{t,k}^{T}\hat{\bm{\Sigma}}_{t}\mathbf{p}_{t,k}}\right\}\right\}.$
+
+(17)
+
+Let $\mathcal{P}_{t,k}$ denote the constrained hedging problem for spread $k$ at date $t$ . We compare the realized variance of the hedged portfolios through
+
+$\Delta_{k}^{\mathrm{hedge}}:=100\left(\frac{\sum_{t\in\mathcal{T}_{k}}\ell_{t}(\mathcal{P}_{t,k}\mid\hat{\bm{\Sigma}}_{\mathrm{LO},t})}{\sum_{t\in\mathcal{T}_{k}}\ell_{t}(\mathcal{P}_{t,k}\mid\hat{\bm{\Sigma}}_{\mathrm{LS},t})}-1\right),$
+
+(18)
+
+where $\mathcal{T}_{k}$ is the set of valid holding periods for spread $k$ . If both forecasts lead to the same binding bound on the hedge ratio, the resulting portfolios are identical despite potentially substantial differences in the underlying covariance estimates.
+
+4 Results
+
+4.1 The effect of training constraints on portfolio risk
+
+The results in Table  1 reveal a clear asymmetry when the portfolio constraints used during training differ from those imposed at evaluation. Networks trained without short-sale constraints perform well on long-only portfolios, but the reverse is not true. Under long-only evaluation, the LS - and LO -trained networks achieve nearly identical annualized volatilities (10.45% and 10.50%, respectively). The relative difference in realized variance ( $\delta_{\mathrm{LO}}$ ) is only $-0.90\%$ , with a 95% bootstrap confidence interval that includes zero. Training with a long-only optimization layer, therefore, provides no measurable risk reduction, even for long-only portfolios.
+
+LS evaluation
+LO evaluation
+
+Annualized risk (%)
+
+LS training
+8.16
+10.45
+
+LO training
+9.31
+10.50
+
+Gross cap $g=1.1$ fine-tuning
+8.74
+10.55
+
+Linear shrinkage
+9.79
+11.54
+
+Equal weight
+19.29
+19.29
+
+Mismatched relative to matched (%)
+$+30.08$ [18.14, 40.13]
+$-0.90$ [ $-3.48$ , 1.94]
+
+Gross-capped vs. LO training (%)
+$-11.74$ [ $-15.40$ , $-6.43$ ]
+$+1.07$ [ $-0.29$ , 2.66]
+
+Interaction ratio
+1.289 [1.166, 1.398]
+
+Table 1: Realized portfolio risk and relative variance differences across training and evaluation settings over 1,322 five-day windows (2000–2025). Risk is reported as annualized volatility (%), computed from the mean loss $\bar{\ell}$ in Eq. ( 11 ). The mismatched-to-matched variance differences and the interaction ratio are defined in Eq.s ( 12 ) and ( 13 ), respectively. The gross-capped comparison reports the percentage change in variance
+relative to LO training. Brackets indicate 95% paired block-bootstrap confidence intervals conditional on the fitted models. The capped model is fine-tuned from the final LO weights.
+
+Under long-short evaluation, however, using the LO -trained network instead of the LS -trained network increases annualized volatility from 8.16% to 9.31%, corresponding to a 30.08% increase in realized variance ( $\delta_{\mathrm{LS}}$ in Eq. ( 12 )). The interaction ratio ( $\eta$ ) is 1.289, with a 95% confidence interval of $[1.166,1.398]$ , confirming that the effect of training constraints differs significantly between the two evaluation settings.
+To assess whether this asymmetry persists over time, Figure  2 reports the variance differences for each test year. Under long-short evaluation, LO training leads to higher realized variance in 24 of the 26 test years, with particularly large differences in volatile years such as 2008, 2011, and 2020. Under long-only evaluation, by contrast, the variance differences fluctuate around zero throughout the sample.
+
+Figure 2: Annual relative variance differences between LS and LO training, 2000–2025, computed within each test year using Eq. ( 12 ). Solid blue circles compare LS with LO training under long-only evaluation, while dashed rust squares compare LO with LS training under long-short evaluation. Positive values indicate higher realized variance when training and evaluation constraints differ. Each model is fitted once per year. Full-sample estimates and confidence intervals are reported in Table  1 .
+
+To investigate the role of gradient sparsity discussed in Section  2.1 , we relax the long-only constraint for ten additional epochs by imposing a gross-exposure cap of $g=1.1$ , which allows a total short exposure of at most 5% of capital. Under long-short evaluation, fine-tuning reduces annualized volatility from 9.31% to 8.74%, corresponding to an 11.74% reduction in realized variance relative to LO training (Table  1 ). This removes about half of the variance gap between LO and LS training (50.8%, with a 95% bootstrap confidence interval of $[40.3\%,56.6\%]$ ). Under long-only evaluation, realized variance is $1.07\%$ higher than under LO training, with a 95% interval that includes zero.
+
+These results are consistent with the gradient sparsity mechanism described in Section  2.1 . The comparison with Ledoit–Wolf linear shrinkage, which yields approximately 21% higher realized variance than the three neural estimators under long-only evaluation, also shows that covariance cleaning remains important even when short sales are forbidden. The robustness checks in Appendix  C confirm the main findings under alternative risk measures and across different subsamples.
+
+This asymmetry reflects constraint overfitting on a large equity universe, matching recent observations that decision-focused models fitted to one set of constraints lose accuracy when those constraints change at test time  [ 39 , 40 , 45 ] . Proposed remedies rely on training across multiple constraint sets  [ 40 ] , conditioning the network on the constraints  [ 39 ] , or injecting normal-space gradients inside the constrained layer  [ 45 ] . In our nested minimum-variance mandates, long-only training offers no detectable risk reduction even on long-only portfolios, so training on the unconstrained formula preserves transferability without extra architecture or retraining.
+
+4.2 Effects of training constraints on covariance estimates
+
+We now investigate how the constraints imposed during training affect the estimated covariance structure. We first qualitatively compare the correlation matrices at a single rebalancing date, and then extend the analysis to the full test period using the five spreads introduced in Section  3.2 .
+
+Figure  3 shows the correlation matrices estimated on 2 January 2013 for 1,000 stocks, together with the correlation matrix realized over the following 252 trading days. Stocks are ordered using hierarchical clustering based on historical returns. Both estimates exhibit less dispersion across correlation coefficients than the realized matrix. However, the LS -trained network produces more pronounced clusters along the diagonal than the LO -trained network. The average off-diagonal correlations are 0.277 and 0.187,
+respectively, compared with 0.283 over the following year.
+
+This comparison is only illustrative, as the realized correlations depend on the observation horizon. Moreover, as discussed in Section  2.2 , a uniform shift in the covariance matrix can change its correlation structure without affecting the minimum-variance portfolio weights. To account for this invariance and assess whether the differences persist across the full test period, we compare the relative spread variances defined in Eq. ( 14 ).
+
+Figure 3: Correlation matrices for the fixed universe of 1,000 stocks selected on 2 January 2013. The left and middle panels show the correlations implied by $\hat{\bm{\Sigma}}_{\mathrm{LS},t}$ and $\hat{\bm{\Sigma}}_{\mathrm{LO},t}$ from the LS- and LO-trained networks, respectively, while the right panel shows the realized correlation matrix over the subsequent 252 trading sessions (4 January 2013–3 January 2014), with missing returns (0.79%) set to zero. Mean off-diagonal correlations are 0.277, 0.187, and 0.283, respectively, compared with a realized mean of 0.190 over the five-day holding period. Stocks are ordered identically across panels using average-linkage clustering with distances $\sqrt{2(1-\rho_{ij})}$ computed from the preceding 1,200 trading sessions  [ 60 , 61 ] . All panels share a common color scale from $-1$ to $+1$ .
+
+Table  2 shows how long-only training affects the relative risk assigned to the five spreads. The variance share differences $\Delta_{k}^{\mathrm{share}}$ in Eq. ( 15 ) indicate that, compared with LS training, LO training assigns a larger variance share to the beta, size, and momentum spreads, and a smaller share to the manufacturing–utilities and financials–nonfinancials spreads.
+
+The relative MSE changes $\Delta_{k}^{\mathrm{MSE}}$ in Eq. ( 16 ) quantify the effect of these differences on forecasting accuracy. Long-only training reduces forecasting accuracy for the beta, financials, and size spreads, with the largest deterioration observed for beta. Both networks already overestimate the variance share of the beta spread, and long-only training amplifies this bias. In contrast, forecasting accuracy improves slightly for the momentum spread, while no statistically significant difference is observed for the manufacturing–utilities spread.
+
+Spread
+Share difference (pp)
+MSE change (%)
+Hedge variance change (%)
+
+High minus low beta
+$+5.24$
+$+39.75$ [33.68, 45.42]
+0.00 [0.00, 0.00]
+
+Manufacturing minus utilities
+$-5.01$
+$-1.09$ [ $-4.88$ , 2.73]
+$+0.12$ [ $-0.10$ , 0.38]
+
+Financials minus nonfinancials
+$-1.89$
+$+10.37$ [7.61, 13.09]
+$+0.03$ [ $-0.32$ , 0.37]
+
+Small minus large
+$+0.53$
+$+4.65$ [2.47, 7.17]
+$-0.16$ [ $-0.38$ , 0.05]
+
+Winners minus losers
+$+1.13$
+$-3.29$ [ $-5.87$ , $-0.69$ ]
+$-0.06$ [ $-0.31$ , 0.13]
+
+Table 2: Risk forecasts and market hedges for the five spreads (2000–2025). The variance share differences $\Delta_{k}^{\mathrm{share}}$ and relative MSE changes $\Delta_{k}^{\mathrm{MSE}}$ are defined in Eqs. ( 15 ) and ( 16 ), respectively, and computed over 1,256 windows. The last column reports the percentage change in realized hedge variance from LS to LO training using Eq. ( 18 ) over all available windows (1,276 for beta and 1,322 for the other spreads). Negative values in the last two columns favor LO training. Brackets indicate pointwise 95% paired block-bootstrap confidence intervals without adjustment for multiple comparisons. Results over twenty trading days are reported in Appendix  D .
+
+The last column of Table  2 shows that differences in forecasting accuracy do not necessarily translate into differences in realized portfolio risk. For the beta spread, the unconstrained hedge ratios implied by both covariance estimates reach or exceed the lower bound of $-0.25$ in magnitude in every eligible window. The resulting constrained hedge ratios are therefore identical, despite the differences in the estimated covariance structure. For the other four spreads, the hedge ratios occasionally differ, but the differences in realized variance are small and not statistically significant.
+
+These results illustrate why the similar realized risk observed under long-only evaluation in Table  1 does not imply that the two networks learn equally accurate covariance estimates.
+
+Our spread results also clarify an open point in portfolio decision-focused learning. Studying return forecasts for mean-variance portfolios, Lee et al.  [ 62 ] show that task-based gradients push predicted returns apart for held and excluded stocks, and argue that these biases can help under a fixed mandate. Here, those biases stay harmless only as long as constraints pin the weights down, as in the saturated beta hedge of Table  2 , and they even slightly reduce forecast error on momentum. Yet long-only training introduces a large distortion in relative market-beta risk without lowering long-only portfolio variance, and that distortion raises realized risk as soon as the covariance matrix is used in unconstrained portfolios.
+
+5 Conclusion
+
+Differentiating through a constrained optimization layer is often seen as the right way to match end-to-end training to a constrained portfolio mandate. For large-scale minimum-variance covariance estimation, our theory and experiments point the other way. Because a long-only portfolio holds only about one-fifth of the stocks in a large market, the backward pass sets direct covariance gradients to zero for roughly 96% of stock pairs on a typical training step, updating each eigenvalue mostly through the held stocks.
+
+Over 26 years of 1,000-stock US equity portfolios, training through an exact long-only layer gives no risk reduction over closed-form budget-only training on long-only portfolios, yet increases long-short variance by about 30% overall and loses in 24 of 26 years. Ten further epochs allowing up to 5% short exposure remove half of this excess long-short variance with little change in long-only risk, consistent with zero-weight exclusion playing a central role. Spread tests further show that long-only training distorts how the matrix prices high- versus low-beta risk, an error that stays hidden while constraints bind and appears as soon as short sales are allowed.
+
+In practice, this favors the simpler design. A single covariance network trained through the fast, closed-form budget-only formula transfers cleanly to long-only portfolios, avoids solving quadratic programs inside the training loop, and stays reliable whether short sales are allowed or forbidden, which helps whenever short-sale limits change across clients or market regimes.
+
+Future work could investigate whether the effects of portfolio constraints on covariance learning extend beyond minimum-variance optimization, particularly to mean-variance portfolios and strategies subject to turnover or factor-exposure constraints. Extending the analysis to different covariance estimation architectures, investment universes, and forecasting horizons would also help establish the generality of our findings. Testing non-spectral parameterizations, such as factor or Cholesky models  [ 31 , 33 ] , alongside smoothed or interior-barrier constrained layers  [ 42 , 44 , 45 ] would clarify how much of the long-only blind spot is mitigated by spectral parameter sharing in Eq. ( 8 ) versus how much can be recovered without dropping the constraint.
+
+A more fundamental question concerns the identification of covariance matrices through portfolio-based objectives. Even without short-sale constraints, minimizing realized portfolio variance does not uniquely identify the covariance matrix. Combining portfolio-based losses with covariance estimation objectives could therefore improve the quality of the learned risk models and their applicability beyond the portfolio optimization problem used during training. Hybrid losses that blend task risk with statistical prediction error have shown promise in related decision-focused settings  [ 15 , 62 , 37 ] , although balancing the two terms requires care when shared parameters face conflicting gradients  [ 54 ] , and formalizing identifiability in this setting connects naturally to inverse optimization  [ 55 ] .
+
+Acknowledgments
+
+This work was performed using HPC resources from the “Mésocentre” computing center of CentraleSupélec and École Normale Supérieure Paris-Saclay supported by CNRS and Région Île-de-France ( http://mesocentre.centralesupelec.fr/ ).
+
+References
+
+[1]
+
+Harry Markowitz.
+
+Portfolio selection.
+
+The Journal of Finance , 7(1):77–91, 1952.
+
+[2]
+
+Michael C. Münnix, Takashi Shimada, Rudi Schäfer, Francois Leyvraz,
+Thomas H. Seligman, Thomas Guhr, and H. Eugene Stanley.
+
+Identifying states of a financial market.
+
+Scientific Reports , 2:644, 2012.
+
+[3]
+
+V. A. Marčenko and L. A. Pastur.
+
+Distribution of eigenvalues for some sets of random matrices.
+
+Mathematics of the USSR-Sbornik , 1(4):457–483, 1967.
+
+[4]
+
+Laurent Laloux, Pierre Cizeau, Jean-Philippe Bouchaud, and Marc Potters.
+
+Noise dressing of financial correlation matrices.
+
+Physical Review Letters , 83(7):1467–1470, 1999.
+
+[5]
+
+Szilárd Pafka and Imre Kondor.
+
+Noisy covariance matrices and portfolio optimization II.
+
+Physica A: Statistical Mechanics and its Applications ,
+319:487–494, 2003.
+
+[6]
+
+Olivier Ledoit and Michael Wolf.
+
+Improved estimation of the covariance matrix of stock returns with an
+application to portfolio selection.
+
+Journal of Empirical Finance , 10(5):603–621, 2003.
+
+[7]
+
+Olivier Ledoit and Michael Wolf.
+
+A well-conditioned estimator for large-dimensional covariance
+matrices.
+
+Journal of Multivariate Analysis , 88(2):365–411, 2004.
+
+[8]
+
+Olivier Ledoit and Michael Wolf.
+
+Nonlinear shrinkage estimation of large-dimensional covariance
+matrices.
+
+The Annals of Statistics , 40(2):1024–1060, 2012.
+
+[9]
+
+Olivier Ledoit and Michael Wolf.
+
+Nonlinear shrinkage of the covariance matrix for portfolio selection:
+Markowitz meets Goldilocks.
+
+The Review of Financial Studies , 30(12):4349–4388, 2017.
+
+[10]
+
+Vasiliki Plerou, Parameswaran Gopikrishnan, Bernd Rosenow, Luís A. Nunes
+Amaral, Thomas Guhr, and H. Eugene Stanley.
+
+Random matrix approach to cross correlations in financial data.
+
+Physical Review E , 65(6):066126, 2002.
+
+[11]
+
+Joël Bun, Jean-Philippe Bouchaud, and Marc Potters.
+
+Cleaning large correlation matrices: Tools from random matrix theory.
+
+Physics Reports , 666:1–109, 2017.
+
+[12]
+
+Peter A. Frost and James E. Savarino.
+
+For better performance: Constrain portfolio weights.
+
+The Journal of Portfolio Management , 15(1):29–34, 1988.
+
+[13]
+
+Ravi Jagannathan and Tongshu Ma.
+
+Risk reduction in large portfolios: Why imposing the wrong
+constraints helps.
+
+The Journal of Finance , 58(4):1651–1683, 2003.
+
+[14]
+
+Victor DeMiguel, Lorenzo Garlappi, Francisco J. Nogales, and Raman Uppal.
+
+A generalized approach to portfolio optimization: Improving
+performance by constraining portfolio norms.
+
+Management Science , 55(5):798–812, 2009.
+
+[15]
+
+Priya L. Donti, Brandon Amos, and J. Zico Kolter.
+
+Task-based end-to-end model learning in stochastic optimization.
+
+In Advances in Neural Information Processing Systems ,
+volume 30. Curran Associates, 2017.
+
+[16]
+
+Brandon Amos and J. Zico Kolter.
+
+OptNet: Differentiable optimization as a layer in neural networks.
+
+In Proceedings of the 34th International Conference on Machine
+Learning , volume 70 of Proceedings of Machine Learning Research , pages
+136–145. PMLR, 2017.
+
+[17]
+
+Akshay Agrawal, Brandon Amos, Shane Barratt, Stephen Boyd, Steven Diamond, and
+J. Zico Kolter.
+
+Differentiable convex optimization layers.
+
+In Advances in Neural Information Processing Systems ,
+volume 32, 2019.
+
+[18]
+
+Adam N. Elmachtoub and Paul Grigas.
+
+Smart “predict, then optimize”.
+
+Management Science , 68(1):9–26, 2022.
+
+[19]
+
+Jayanta Mandi, James Kotary, Senne Berden, Maxime Mulamba, Victor Bucarey, Tias
+Guns, and Ferdinando Fioretto.
+
+Decision-focused learning: Foundations, state of the art, benchmark
+and future opportunities.
+
+Journal of Artificial Intelligence Research , 80:1623–1701,
+2024.
+
+[20]
+
+Utsav Sadana, Abhilash Chenreddy, Erick Delage, Alexandre Forel, Emma
+Frejinger, and Thibaut Vidal.
+
+A survey of contextual optimization methods for decision-making under
+uncertainty.
+
+European Journal of Operational Research , 320(2):271–289,
+2025.
+
+[21]
+
+Yoshua Bengio.
+
+Using a financial training criterion rather than a prediction
+criterion.
+
+International Journal of Neural Systems , 8(4):433–443, 1997.
+
+[22]
+
+Andrew Butler and Roy H. Kwon.
+
+Integrating prediction in mean-variance portfolio optimization.
+
+Quantitative Finance , 23(3):429–452, 2023.
+
+[23]
+
+Giorgio Costa and Garud N. Iyengar.
+
+Distributionally robust end-to-end portfolio construction.
+
+Quantitative Finance , 23(10):1465–1482, 2023.
+
+[24]
+
+A. Sinem Uysal, Xiaoyue Li, and John M. Mulvey.
+
+End-to-end risk budgeting portfolio optimization with neural
+networks.
+
+Annals of Operations Research , 339(1-2):397–426, 2024.
+
+[25]
+
+Abhilash Reddy Chenreddy and Erick Delage.
+
+End-to-end conditional robust optimization.
+
+In Proceedings of the Fortieth Conference on Uncertainty in
+Artificial Intelligence , volume 244 of Proceedings of Machine Learning
+Research , pages 736–748. PMLR, 2024.
+
+[26]
+
+Hassan T. Anis and Roy H. Kwon.
+
+End-to-end, decision-based, cardinality-constrained portfolio
+optimization.
+
+European Journal of Operational Research , 320(3):739–753,
+2025.
+
+[27]
+
+Christian Bongiorno, Efstratios Manolakis, and Rosario Nunzio Mantegna.
+
+End-to-end large portfolio optimization for variance minimization
+with neural networks through covariance cleaning.
+
+The Journal of Finance and Data Science , 12:100179, 2026.
+
+[28]
+
+Roger Clarke, Harindra de Silva, and Steven Thorley.
+
+Minimum-variance portfolio composition.
+
+The Journal of Portfolio Management , 37(2):31–45, 2011.
+
+[29]
+
+Andres Almazan, Keith C. Brown, Murray Carlson, and David A. Chapman.
+
+Why constrain your mutual fund manager?
+
+Journal of Financial Economics , 73(2):289–321, 2004.
+
+[30]
+
+Alessandro Beber and Marco Pagano.
+
+Short-selling bans around the world: Evidence from the 2007–09
+crisis.
+
+The Journal of Finance , 68(1):343–381, 2013.
+
+[31]
+
+Andrew Butler and Roy H. Kwon.
+
+Covariance estimation for risk-based portfolio optimization: an
+integrated approach.
+
+Journal of Risk , 24(2):11–41, 2021.
+
+[32]
+
+Andrew Butler and Roy H. Kwon.
+
+Efficient differentiable quadratic programming layers: an ADMM
+approach.
+
+Computational Optimization and Applications , 84(2):449–476,
+2023.
+
+[33]
+
+Juchan Kim, Inwoo Tae, and Yongjae Lee.
+
+Estimating covariance for global minimum variance portfolio: A
+decision-focused learning approach.
+
+In Proceedings of the 6th ACM International Conference on AI in
+Finance , ICAIF ’25, pages 105–113. ACM, 2025.
+
+[34]
+
+Yichun Hu, Nathan Kallus, and Xiaojie Mao.
+
+Fast rates for contextual linear optimization.
+
+Management Science , 68(6):4236–4245, 2022.
+
+[35]
+
+Adam N. Elmachtoub, Henry Lam, Haofeng Zhang, and Yunfan Zhao.
+
+Estimate-then-optimize versus integrated-estimation-optimization
+versus sample average approximation: A stochastic dominance perspective.
+
+arXiv preprint arXiv:2304.06833v4, 2025.
+
+[36]
+
+Haixiang Lan, Luofeng Liao, Adam N. Elmachtoub, Christian Kroer, Henry Lam, and
+Haofeng Zhang.
+
+The bias-variance tradeoff in data-driven optimization: A local
+misspecification perspective.
+
+In Advances in Neural Information Processing Systems ,
+volume 38, pages 79618–79651, 2025.
+
+[37]
+
+Gar Goei Loke, Qinshen Tang, Yangge Xiao, and Xun Zhang.
+
+Decision-driven regularization: A blended model for learning and
+optimization.
+
+INFORMS Journal on Computing , 2026.
+
+Articles in advance.
+
+[38]
+
+Noah Schutte, Grigorii Veviurko, Krzysztof Postek, and Neil Yorke-Smith.
+
+Sufficient decision proxies for decision-focused learning.
+
+In Proceedings of the Thirty-Fifth International Joint
+Conference on Artificial Intelligence, IJCAI-26 , pages 2337–2345.
+International Joint Conferences on Artificial Intelligence Organization,
+2026.
+
+[39]
+
+Senne Berden, Ali İrfan Mahmutoğulları, and Tias Guns.
+
+Task generalization in decision-focused learning.
+
+Manuscript submitted to ICLR 2024,
+OpenReview , 2024.
+
+[40]
+
+Bo Tang and Elias B. Khalil.
+
+Multi-task predict-then-optimize.
+
+In Meinolf Sellmann and Kevin Tierney, editors, Learning and
+Intelligent Optimization (LION 2023) , Lecture Notes in Computer Science,
+pages 506–522. Springer, 2023.
+
+[41]
+
+Bryan Wilder, Bistra Dilkina, and Milind Tambe.
+
+Melding the data-decisions pipeline: Decision-focused learning for
+combinatorial optimization.
+
+In Proceedings of the AAAI Conference on Artificial
+Intelligence , volume 33, pages 1658–1665, 2019.
+
+[42]
+
+Jayanta Mandi and Tias Guns.
+
+Interior point solving for LP-based prediction+optimisation.
+
+In Advances in Neural Information Processing Systems ,
+volume 33, pages 7272–7282, 2020.
+
+[43]
+
+André F. T. Martins and Ramón Fernandez Astudillo.
+
+From softmax to sparsemax: A sparse model of attention and
+multi-label classification.
+
+In Proceedings of the 33rd International Conference on Machine
+Learning , volume 48 of Proceedings of Machine Learning Research , pages
+1614–1623. PMLR, 2016.
+
+[44]
+
+Grigorii Veviurko, Wendelin Böhmer, and Mathijs de Weerdt.
+
+You shall pass: Dealing with the zero-gradient problem in predict and
+optimize for convex optimization.
+
+ICML 2024 Workshop on Differentiable Almost Everything,
+arXiv:2307.16304, 2024.
+
+[45]
+
+Junhyeong Lee, Sangjin Jin, and Yongjae Lee.
+
+Decision-focused learning via tangent-space projection of prediction
+error.
+
+In Proceedings of the 43rd International Conference on Machine
+Learning , volume 306 of Proceedings of Machine Learning Research ,
+pages 63863–63883. PMLR, 2026.
+
+[46]
+
+Jianming Pan, Zeqi Ye, Xiao Yang, Xu Yang, Weiqing Liu, Lewen Wang, and Jiang
+Bian.
+
+BPQP: A differentiable convex optimization framework for efficient
+end-to-end learning.
+
+In Advances in Neural Information Processing Systems ,
+volume 37, pages 77468–77493, 2024.
+
+[47]
+
+Jayanta Mandi, Emir Demirović, Peter J. Stuckey, and Tias Guns.
+
+Smart predict-and-optimize for hard combinatorial optimization
+problems.
+
+In Proceedings of the AAAI Conference on Artificial
+Intelligence , volume 34, pages 1603–1610, 2020.
+
+[48]
+
+Subham Sekhar Sahoo, Anselm Paulus, Marin Vlastelica, Vít Musil, Volodymyr
+Kuleshov, and Georg Martius.
+
+Backpropagation through combinatorial algorithms: Identity with
+projection works.
+
+In The Eleventh International Conference on Learning
+Representations , 2023.
+
+[49]
+
+Stéphane Eilles-Chan Way, Hugo Percot, Quentin Cappart, Tias Guns, and
+Louis-Martin Rousseau.
+
+Scaling decision-focused learning to large problems with Lagrangian
+decomposition.
+
+In Proceedings of the Thirty-Fifth International Joint
+Conference on Artificial Intelligence, IJCAI-26 , pages 2217–2226.
+International Joint Conferences on Artificial Intelligence Organization,
+2026.
+
+[50]
+
+Mike Schuster and Kuldip K. Paliwal.
+
+Bidirectional recurrent neural networks.
+
+IEEE Transactions on Signal Processing , 45(11):2673–2681,
+1997.
+
+[51]
+
+Robert C. Merton.
+
+An analytic derivation of the efficient portfolio frontier.
+
+Journal of Financial and Quantitative Analysis ,
+7(4):1851–1872, 1972.
+
+[52]
+
+Jianqing Fan, Jingjin Zhang, and Ke Yu.
+
+Vast portfolio selection with gross-exposure constraints.
+
+Journal of the American Statistical Association ,
+107(498):592–606, 2012.
+
+[53]
+
+A. S. Lewis.
+
+Active sets, nonsmoothness, and sensitivity.
+
+SIAM Journal on Optimization , 13(3):702–725, 2002.
+
+[54]
+
+Junhyeong Lee, Sangjin Jin, and Yongjae Lee.
+
+Recovering predictions without regretting decisions: Cone-constrained
+prediction recovery for decision-focused learning.
+
+NeurIPS 2026 Workshop on Mathematical Foundations and Operational
+Integration of ML for Uncertainty-Aware Decision-Making, poster,
+OpenReview , 2026.
+
+[55]
+
+Timothy C. Y. Chan, Rafid Mahmood, and Ian Yihang Zhu.
+
+Inverse optimization: Theory and applications.
+
+Operations Research , 73(2):1046–1074, 2025.
+
+[56]
+
+Norgate Data.
+
+US stock market and US delisted.
+
+Data Content
+Tables .
+
+Alternative archive of historical US equity data.
+
+[57]
+
+Sharadar.
+
+Sharadar equity prices (SEP).
+
+Nasdaq
+Data Link .
+
+Alternative archive of US equity prices, with coverage from January
+1998.
+
+[58]
+
+Victor DeMiguel, Lorenzo Garlappi, and Raman Uppal.
+
+Optimal versus naive diversification: How inefficient is the $1/N$
+portfolio strategy?
+
+The Review of Financial Studies , 22(5):1915–1953, 2009.
+
+[59]
+
+Dimitris N. Politis and Joseph P. Romano.
+
+A circular block-resampling procedure for stationary data.
+
+In Raoul LePage and Lynne Billard, editors, Exploring the Limits
+of Bootstrap , pages 263–270. John Wiley & Sons, 1992.
+
+[60]
+
+R. N. Mantegna.
+
+Hierarchical structure in financial markets.
+
+The European Physical Journal B , 11(1):193–197, 1999.
+
+[61]
+
+Michele Tumminello, Fabrizio Lillo, and Rosario N. Mantegna.
+
+Correlation, hierarchies, and networks in financial markets.
+
+Journal of Economic Behavior & Organization , 75(1):40–58,
+2010.
+
+[62]
+
+Junhyeong Lee, Haeun Jeon, Hyunglip Bae, and Yongjae Lee.
+
+Return prediction for mean-variance portfolio selection: How
+decision-focused learning shapes forecasting models.
+
+In Proceedings of the 6th ACM International Conference on AI in
+Finance , ICAIF ’25, pages 114–122. ACM, 2025.
+
+[63]
+
+H. W. Kuhn and A. W. Tucker.
+
+Nonlinear programming.
+
+In Jerzy Neyman, editor, Proceedings of the Second Berkeley
+Symposium on Mathematical Statistics and Probability , pages 481–492.
+University of California Press, 1951.
+
+[64]
+
+Jérôme Bolte, Tam Le, Edouard Pauwels, and Antonio Silveti-Falls.
+
+Nonsmooth implicit differentiation for machine-learning and
+optimization.
+
+In Advances in Neural Information Processing Systems ,
+volume 34, pages 13537–13549, 2021.
+
+[65]
+
+Jérôme Bolte, Edouard Pauwels, and Antonio Silveti-Falls.
+
+Differentiating nonsmooth solutions to parametric monotone inclusion
+problems.
+
+SIAM Journal on Optimization , 34(1):71–97, 2024.
+
+[66]
+
+Diederik P. Kingma and Jimmy Ba.
+
+Adam: A method for stochastic optimization.
+
+In Proceedings of the 3rd International Conference on Learning
+Representations , 2015.
+
+[67]
+
+Razvan Pascanu, Tomas Mikolov, and Yoshua Bengio.
+
+On the difficulty of training recurrent neural networks.
+
+In Proceedings of the 30th International Conference on Machine
+Learning , volume 28 of Proceedings of Machine Learning Research , pages
+1310–1318. PMLR, 2013.
+
+[68]
+
+Eugene F. Fama and James D. MacBeth.
+
+Risk, return, and equilibrium: Empirical tests.
+
+Journal of Political Economy , 81(3):607–636, 1973.
+
+[69]
+
+Eugene F. Fama and Kenneth R. French.
+
+Common risk factors in the returns on stocks and bonds.
+
+Journal of Financial Economics , 33(1):3–56, 1993.
+
+[70]
+
+Narasimhan Jegadeesh and Sheridan Titman.
+
+Returns to buying winners and selling losers: Implications for stock
+market efficiency.
+
+The Journal of Finance , 48(1):65–91, 1993.
+
+[71]
+
+Mark M. Carhart.
+
+On persistence in mutual fund performance.
+
+The Journal of Finance , 52(1):57–82, 1997.
+
+Appendix A KKT characterization and implicit differentiation
+
+This appendix derives the gradient in Equation ( 7 ). All derivatives are taken with respect to the symmetric forecast $\hat{\bm{\Sigma}}$ , with the realized covariance $\bm{\Sigma}^{\text{out}}$ held fixed.
+
+A.1 KKT characterization of the optimal portfolio
+
+For the long-only problem in Equation ( 3 ), write the Lagrangian as
+
+$\mathcal{J}(\mathbf{w},\lambda,\bm{\mu})=\mathbf{w}^{T}\hat{\bm{\Sigma}}\mathbf{w}-\lambda(\mathbf{1}^{T}\mathbf{w}-1)-\bm{\mu}^{T}\mathbf{w},$
+
+(19)
+
+where $\lambda\in\mathbb{R}$ is the budget multiplier and $\bm{\mu}\in\mathbb{R}^{n}$ collects the nonnegativity multipliers. The KKT conditions  [ 63 ] are
+
+$\displaystyle 2\hat{\bm{\Sigma}}\mathbf{w}-\lambda\mathbf{1}-\bm{\mu}$
+$\displaystyle=\mathbf{0},$
+
+(20)
+
+$\displaystyle\mathbf{1}^{T}\mathbf{w}$
+$\displaystyle=1,$
+
+$\displaystyle\mathbf{w}\geq\mathbf{0},\qquad\bm{\mu}$
+$\displaystyle\geq\mathbf{0},$
+
+$\displaystyle\mu_{i}w_{i}$
+$\displaystyle=0,\qquad i=1,\ldots,n.$
+
+Taking the inner product of the stationarity condition with $\mathbf{w}$ and using the budget and complementarity conditions gives $\lambda=2\mathbf{w}^{T}\hat{\bm{\Sigma}}\mathbf{w}$ . Hence $\mu_{i}=2[(\hat{\bm{\Sigma}}\mathbf{w})_{i}-\mathbf{w}^{T}\hat{\bm{\Sigma}}\mathbf{w}]$ measures how fast predicted variance rises when capital moves into stock $i$ , as used in Section  2.1 .
+
+Assumption 1 (Positive definiteness) .
+
+The forecast satisfies $\hat{\bm{\Sigma}}\succ 0$ .
+
+Proposition A.1 (KKT characterization) .
+
+Under Assumption  1 , Equation ( 3 ) has a unique solution, and a feasible portfolio is optimal if and only if it admits multipliers satisfying Equation ( 20 ).
+
+Proof.
+
+The objective is strictly convex and the simplex is nonempty and compact, so the minimizer exists and is unique. The equal-weight vector $\mathbf{1}/n$ satisfies the inequality constraints strictly, so Slater’s condition holds and the KKT conditions are necessary; convexity makes them sufficient.
+∎
+
+A.2 Implicit differentiation of the optimality system
+
+Assumption 2 (Strict complementarity) .
+
+At the optimum, $w_{i}^{*}=0$ implies $\mu_{i}^{*}>0$ .
+
+This assumption rules out a stock with both zero weight and zero multiplier. Together with positive definiteness, it keeps the set of held stocks $\mathcal{A}=\{i\mid w_{i}^{*}>0\}$ locally stable.
+
+Consider a symmetric direction $\mathbf{H}\in\mathbb{S}^{n}$ and the perturbation $\hat{\bm{\Sigma}}(\varepsilon)=\hat{\bm{\Sigma}}+\varepsilon\mathbf{H}$ , and let $d\mathbf{w}$ , $d\bm{\mu}$ and $d\lambda$ denote the derivatives of the primal and dual solutions at $\varepsilon=0$ . Differentiating stationarity, the budget constraint and complementary slackness gives
+
+$\displaystyle 2\hat{\bm{\Sigma}}\,d\mathbf{w}-d\bm{\mu}-d\lambda\,\mathbf{1}$
+$\displaystyle=-2\mathbf{H}\mathbf{w}^{*},$
+
+(21)
+
+$\displaystyle\mathbf{1}^{T}d\mathbf{w}$
+$\displaystyle=0,$
+
+(22)
+
+$\displaystyle\operatorname{Diag}(\bm{\mu}^{*})\,d\mathbf{w}+\operatorname{Diag}(\mathbf{w}^{*})\,d\bm{\mu}$
+$\displaystyle=\mathbf{0}.$
+
+(23)
+
+Stacking these equations in the order stationarity, complementarity and budget gives the linear system
+
+$\mathbf{K}\begin{pmatrix}d\mathbf{w}\\
+d\bm{\mu}\\
+d\lambda\end{pmatrix}=\begin{pmatrix}-2\mathbf{H}\mathbf{w}^{*}\\
+\mathbf{0}\\
+0\end{pmatrix},\qquad\mathbf{K}=\begin{pmatrix}2\hat{\bm{\Sigma}}&-\mathbf{I}_{n}&-\mathbf{1}\\
+\operatorname{Diag}(\bm{\mu}^{*})&\operatorname{Diag}(\mathbf{w}^{*})&\mathbf{0}\\
+\mathbf{1}^{T}&\mathbf{0}^{T}&0\end{pmatrix},$
+
+(24)
+
+where $\mathbf{K}\in\mathbb{R}^{(2n+1)\times(2n+1)}$ and the perturbation enters only through the right-hand side.
+
+Lemma A.2 (Invertibility) .
+
+Under Assumptions  1 and  2 , $\mathbf{K}$ is invertible.
+
+Proof.
+
+Suppose $(\mathbf{u},\mathbf{v},\alpha)\in\mathbb{R}^{n}\times\mathbb{R}^{n}\times\mathbb{R}$ lies in the null space of $\mathbf{K}$ . The second block row gives $\mu_{i}^{*}u_{i}+w_{i}^{*}v_{i}=0$ for every $i$ . On $\mathcal{A}$ , where $w_{i}^{*}>0$ and $\mu_{i}^{*}=0$ , this forces $v_{i}=0$ , and on $\mathcal{A}^{c}$ , where $w_{i}^{*}=0$ and strict complementarity gives $\mu_{i}^{*}>0$ , it forces $u_{i}=0$ , so $\mathbf{u}^{T}\mathbf{v}=0$ . The other block rows give $2\hat{\bm{\Sigma}}\mathbf{u}-\mathbf{v}-\alpha\mathbf{1}=\mathbf{0}$ and $\mathbf{1}^{T}\mathbf{u}=0$ , and multiplying the first of these by $\mathbf{u}^{T}$ yields $2\mathbf{u}^{T}\hat{\bm{\Sigma}}\mathbf{u}=0$ , hence $\mathbf{u}=\mathbf{0}$ by Assumption  1 . Then $\mathbf{v}=-\alpha\mathbf{1}$ . A fully invested portfolio has at least one positive weight and $v_{i}=0$ on its support, so $\alpha=0$ and $\mathbf{v}=\mathbf{0}$ , and the null space is trivial.
+∎
+
+Proposition A.3 (Local derivative) .
+
+Under Assumptions  1 and  2 , the solution map is differentiable in a neighborhood of $\hat{\bm{\Sigma}}$ , and its derivative in direction $\mathbf{H}$ is the unique solution of Equation ( 24 ).
+
+Proof.
+
+Apply the implicit function theorem to the stationarity, budget and complementarity equalities, using Lemma  A.2 . By continuity, the weights on $\mathcal{A}$ and the multipliers on $\mathcal{A}^{c}$ remain positive in a sufficiently small neighborhood, and complementarity then keeps the remaining weights and multipliers at zero. The local solution of the equalities therefore also satisfies the inequalities, and by Proposition  A.1 it is the unique optimizer.
+∎
+
+A.3 Backward pass through an adjoint solve
+
+Let $\mathbf{q}=2\bm{\Sigma}^{\text{out}}\mathbf{w}^{*}$ be the gradient of the loss in Equation ( 1 ) with respect to the weights, and define $\mathbf{y}=(\mathbf{y}_{1}^{T},\mathbf{y}_{2}^{T},y_{3})^{T}\in\mathbb{R}^{2n+1}$ , with $\mathbf{y}_{1},\mathbf{y}_{2}\in\mathbb{R}^{n}$ and $y_{3}\in\mathbb{R}$ , as the solution of the adjoint system
+
+$\mathbf{K}^{T}\mathbf{y}=\begin{pmatrix}\mathbf{q}\\
+\mathbf{0}\\
+0\end{pmatrix}.$
+
+(25)
+
+For the direction $\mathbf{H}$ , Equation ( 24 ) then gives
+
+$d\ell=\mathbf{q}^{T}d\mathbf{w}=\mathbf{y}^{T}\begin{pmatrix}-2\mathbf{H}\mathbf{w}^{*}\\
+\mathbf{0}\\
+0\end{pmatrix}=-2\,\mathbf{y}_{1}^{T}\mathbf{H}\mathbf{w}^{*}.$
+
+(26)
+
+Because $\mathbf{H}$ is symmetric, this equals the Frobenius inner product $\langle\mathbf{G},\mathbf{H}\rangle_{F}$ with
+
+$\mathbf{G}=\nabla_{\hat{\bm{\Sigma}}}\ell=-\bigl(\mathbf{y}_{1}(\mathbf{w}^{*})^{T}+\mathbf{w}^{*}\mathbf{y}_{1}^{T}\bigr).$
+
+(27)
+
+This convention treats perturbations as full symmetric matrices. If the independent upper-triangular entries are used as coordinates instead, the derivative with respect to an off-diagonal entry is $2G_{ij}$ . One adjoint solve is enough, and the full Jacobian of the portfolio is never formed.
+
+A.4 Structure and interpretation of the gradient
+
+The second block row of the adjoint system reads
+
+$-\mathbf{y}_{1}+\operatorname{Diag}(\mathbf{w}^{*})\,\mathbf{y}_{2}=\mathbf{0},$
+
+(28)
+
+so $\mathbf{y}_{1}$ , like $\mathbf{w}^{*}$ , is zero outside $\mathcal{A}$ , and every entry of $\mathbf{G}$ outside $\mathcal{A}\times\mathcal{A}$ is zero. A change to any covariance entry that involves an excluded stock therefore has no first-order effect on the optimal weights, although it can still change the multipliers of the excluded stocks.
+
+The rank of $\mathbf{G}$ is limited as well, separately from where it is non-zero. As a sum of two outer products, $\mathbf{G}$ has rank at most two, so to first order everything one training example says about the forecast is carried by the two vectors $\mathbf{y}_{1}$ and $\mathbf{w}^{*}$ , and even a gradient that is non-zero for every pair of stocks cannot inform every covariance direction. Conversely, a gradient confined to the held block can still reach parameters that act on the whole matrix. For a spectral model $\hat{\bm{\Sigma}}=\mathbf{B}\bm{\Lambda}\mathbf{B}^{T}$ with $\mathbf{B}$ held fixed, differentiating with respect to the $k$ -th diagonal entry of $\bm{\Lambda}$ gives
+
+$\frac{\partial\ell}{\partial\Lambda_{kk}}=\mathbf{b}_{k}^{T}\mathbf{G}\,\mathbf{b}_{k},$
+
+(29)
+
+where $\mathbf{b}_{k}$ is column $k$ of $\mathbf{B}$ . Since $\mathbf{G}$ is zero outside $\mathcal{A}\times\mathcal{A}$ , only the entries of $\mathbf{b}_{k}$ on held stocks enter, as in Equation ( 8 ) of Section  2.1 . This derivative can be non-zero for every $k$ even when $\mathbf{G}$ is confined to a small held block, and a learned normalization adds further chain-rule terms. How much the zero-gradient region matters in practice must therefore be judged both on the covariance entries and on the network parameters, across the sequence of training examples.
+
+A.5 Points of nondifferentiability
+
+If $w_{i}^{*}=\mu_{i}^{*}=0$ for some $i$ , arbitrarily small perturbations can change the set of held stocks, and the classical Jacobian need not exist. The derivative above is valid at regular points, where this set is locally stable. Uniqueness of the portfolio follows from positive definiteness alone and holds even where smoothness fails. At a degenerate point, the derivative returned by a numerical layer depends on its differentiation and regularization conventions and is not an exact classical derivative. Recent work on nonsmooth implicit differentiation and conservative Jacobians provides a formal framework for analyzing these numerical conventions across active-set transitions  [ 64 , 65 ] . Implementation checks should therefore include solver residuals, changes of the active set and finite-difference comparisons away from such transitions.
+
+Appendix B Sample construction and training
+
+Eligible stocks, including NYSE American listings, have at least five million shares outstanding, a price from USD 10 through USD 2,000, turnover of at least 0.0005 on each of the five trailing sessions, and observations on each of the past twenty sessions. Each stock must also be present on at least 95 percent of the sessions in every 252-session span of a 1,199-session eligibility history, which is separate from the 1,200-session history that feeds each forecast. The filters use only information available at formation, and no filter relies on advance notice of delisting.
+
+Each training example draws 50 to 500 stocks and a history of 600 to 1,200 sessions; the history and its complete five-return target end before the test year. Missing past total returns are set to zero, and training uses only sampled stocks whose five target returns are all observed. The training code multiplies the loss of Equation ( 1 ) by $n$ , which rescales the loss of each example without changing which covariance entries receive a gradient. LS and LO training runs for 100 epochs of 500 batches of 32 examples with random seed 1729. It uses Adam  [ 66 ] with a constant learning rate of 0.0001 and a clipping norm of 1  [ 67 ] , and accumulates gradients over two batches before each update. Paired LS and LO fits share the training examples and the initial backbone, and the network at the end of epoch 100 is the one evaluated. For the capped model, we initialize the network with the final LO weights, reset Adam with the same settings, and replay the first 5,000 batches at $g=1.1$ for 2,500 updates.
+
+At evaluation, every method uses the same 1,200-session history from the point-in-time universe, including stocks with incomplete future returns, and missing past returns enter that history as zeros. Portfolios are executed at the next close and held at fixed weights for five sessions, so each daily portfolio return is the weighted sum of that day’s total stock returns, with the same weights on all five days. A stock whose return is missing on a holding day stays in the portfolio and contributes zero on that day; target dates after the end of the test year also contribute zero, and no transaction costs are deducted. Linear shrinkage uses the same 1,200 trailing total returns, with missing returns set to zero and each stock’s returns centered, and shrinks the sample covariance toward a scaled identity with the analytic Ledoit–Wolf intensity  [ 7 ] .
+
+B.1 Forecast reconstruction and solver implementation
+
+Let $\mathbf{V}$ hold the eigenvectors of the sample correlation matrix of the transformed returns, and let $\bm{\Lambda}$ and $\mathbf{D}$ be the diagonal matrices of cleaned eigenvalues and of cleaned volatilities, both obtained by inverting outputs of the network branches. When clipping is inactive, the forecast is
+
+$\hat{\bm{\Sigma}}=\mathbf{D}\mathbf{S}\mathbf{V}\bm{\Lambda}\mathbf{V}^{T}\mathbf{S}\mathbf{D},\qquad\mathbf{S}=\operatorname{Diag}\{\operatorname{diag}(\mathbf{V}\bm{\Lambda}\mathbf{V}^{T})\}^{-1/2},$
+
+(30)
+
+with correlation matrix $\mathbf{S}\mathbf{V}\bm{\Lambda}\mathbf{V}^{T}\mathbf{S}$ . With positive volatilities, a small positive floor on the cleaned eigenvalues $\bm{\Lambda}_{\theta}$ makes $\hat{\bm{\Sigma}}_{\theta}$ strictly positive definite, so the forward pass always has a unique optimal portfolio $\mathbf{w}^{*}(\hat{\bm{\Sigma}}_{\theta})$ . Long-only training adds a diagonal regularization term of
+$10^{-8}$ to $\hat{\bm{\Sigma}}$ and solves Eq. ( 3 ) using an active-set method implemented in TensorFlow, which verifies the relative optimality gap of each forward solution. The backward pass computes the covariance gradient in Eq. ( 7 ) at a fixed active set. Under strict complementarity, this corresponds to the exact loss gradient, whereas at degenerate points the computed gradient depends on the differentiation convention (Appendix  A.5 ). At evaluation, we use the closed-form LS solution and a shared double-precision
+LO solver for all covariance forecasts.
+
+Numerical validation of the constrained optimization layers includes optimality-gap checks and finite-difference comparisons away from changes in portfolio support and binding constraints. For the long-only formulation, the maximum relative error of the covariance gradient at a fixed active set is $5.15\times 10^{-7}$ .
+
+To quantify the sparsity of the covariance gradient, we evaluate the final LO-trained networks on 4,160 training examples. The median proportion of eligible stocks receiving strictly positive weights is 20.3%, with an interquartile range of 13.0–31.3%. The corresponding median proportion of off-diagonal covariance entries within the active block is 4.0%, with an interquartile range of 1.6–9.6%. Covariance entries outside this block receive zero direct
+gradient, while entries within the block may receive non-zero gradients.
+
+Appendix C Robustness of the main comparison
+
+Intervals for the annual experiments come from a circular block bootstrap with 5,000 replications and seed 1729. Within each test year, blocks of 13 consecutive windows are drawn circularly and concatenated, and the resampled years are then pooled. Every method uses the same draws, so each window stays paired across models and rules, and subset masks are applied after resampling.
+
+Table  3 repeats the crossed comparison of Table  1 on all 1,322 windows, on the 1,291 whose target dates all lie in the test year, and on the 836 of these whose target returns are all observed. In each set the long-only interval spans zero, while the long-short difference and the interaction ratio barely move. Table  4 pools the daily portfolio returns over the 6,487 distinct holding dates inside the test years, counting each date once with the return of the window that holds it. Its entries are annualized standard deviations over dates, and linear shrinkage is the estimator described in Appendix  B .
+
+Windows
+LS relative to LO,
+LO relative to LS,
+Interaction ratio
+
+LO evaluation (%)
+LS evaluation (%)
+
+All windows (1,322)
+$-0.90$ [ $-3.48$ , 1.94]
+$+30.08$ [18.14, 40.13]
+1.289 [1.166, 1.398]
+
+Target dates in year (1,291)
+$-0.97$ [ $-3.56$ , 1.90]
+$+30.07$ [18.06, 40.11]
+1.288 [1.165, 1.397]
+
+Also all targets observed (836)
+$-1.99$ [ $-5.01$ , 1.86]
+$+31.07$ [17.96, 40.56]
+1.285 [1.158, 1.392]
+
+Table 3: The comparison of Table  1 on all windows and on two subsets, 2000–2025. Variance differences are in percent of the variance of the training rule that matches the evaluation rule, so positive values mean higher variance for the mismatched rule. The columns report $\delta_{\mathrm{LO}}$ and $\delta_{\mathrm{LS}}$ from Equation ( 12 ) and the interaction ratio $\eta$ from Equation ( 13 ). Brackets give 95% paired block-bootstrap intervals given one training seed.
+
+Estimator
+LS evaluation
+LO evaluation
+
+LS training
+9.27
+11.56
+
+LO training
+10.43
+11.66
+
+Gross cap $g=1.1$ fine-tuning
+9.88
+11.70
+
+Linear shrinkage
+11.14
+12.83
+
+Table 4: Annualized volatility of pooled daily portfolio returns over the 6,487 distinct holding dates inside the test years, 2000–2025, in percent. Weights are held fixed within each window and no costs are deducted. The equal-weight portfolio gives 21.34%.
+
+Appendix D Construction of the five spreads
+
+The five spreads are zero-net long-short portfolios formed at each signal date. The beta, size and momentum spreads rank the $n$ eligible stocks with a valid characteristic at formation and set the upper third against the lower third, with $\lfloor n/3\rfloor$ stocks per leg and rank ties broken by the permanent security identifier, giving high minus low beta  [ 68 ] , small minus large capitalization  [ 69 ] , and winners minus losers  [ 70 ] . Beta is the slope of a regression of daily stock returns on the market return weighted by lagged capitalization, estimated over up to 252 past sessions with at least 200 valid observations. Size is market capitalization. Momentum is the return over the first 231 of the trailing 252 sessions, all of which must be observed, so the most recent 21 sessions are skipped  [ 71 ] . The industry spreads hold manufacturing against utilities and financial against nonfinancial stocks. If the long leg $\mathcal{L}_{+}$ holds $n_{+}$ stocks and the short leg $\mathcal{L}_{-}$ holds $n_{-}$ stocks, spread $k$ has weights
+
+$\mathbf{p}_{t,k}=\frac{1}{2n_{+}}\,\mathbf{1}_{\mathcal{L}_{+}}-\frac{1}{2n_{-}}\,\mathbf{1}_{\mathcal{L}_{-}},$
+
+(31)
+
+where $\mathbf{1}_{\mathcal{L}}$ is the indicator vector of the set $\mathcal{L}$ . A spread is used in a window when each leg holds at least 20 stocks.
+
+The five vectors are the columns of $\mathbf{P}_{t}$ , and the spread shares are the diagonal entries of $\mathbf{M}_{t}(\mathbf{A})$ in Equation ( 14 ) for $\mathbf{A}\in\{\hat{\bm{\Sigma}}_{t},\bm{\Sigma}_{t}^{\text{out}}\}$ . Because $\mathbf{P}_{t}^{T}\mathbf{1}=\mathbf{0}$ , every $a>0$ and $b\geq 0$ give
+
+$\mathbf{M}_{t}\bigl(a\hat{\bm{\Sigma}}_{t}+b\mathbf{1}\mathbf{1}^{T}\bigr)=\mathbf{M}_{t}\bigl(\hat{\bm{\Sigma}}_{t}\bigr),$
+
+(32)
+
+so the forecast scale $a$ and a common shock $b$ with equal loadings on all stocks drop out. The shares describe five correlated spreads; they do not split stock risk into orthogonal or exhaustive factors. For the beta spread, whose legs are the high- and low-beta thirds, Equation ( 10 ) of Section  2.2 shows which covariance blocks the spread variance depends on.
+
+The statistics in Eqs. ( 15 ) and ( 16 ) are computed over the 1,256 windows in which all five predicted and realized variance shares are defined. For the beta spread, the mean difference between predicted and realized variance shares is $+4.25$ percentage points under LS training and $+9.48$ percentage points under LO training.
+
+The hedge adds $h_{t,k}\in[-0.25,0.25]$ units of a spread to the capitalization-weighted market portfolio, chooses $h_{t,k}$ to minimize predicted variance as in Equation ( 17 ), and records the realized variance of the hedged position over the five holding days. The beta hedge uses the 1,276 windows in which the beta spread is defined, and each of the other four hedges uses all 1,322 windows. Under both forecasts, the unconstrained beta hedge ratio lies at or beyond the lower bound in every one of the 1,276 windows, so both choose $\hat{h}_{t,k}=-0.25$ and their realized hedge variances coincide. Table  2 reports all five spreads with pointwise intervals from the paired block bootstrap of Appendix  C , without adjustment for multiple comparisons.
+
+For the twenty-day comparison, we hold the spread weights and hedge ratios fixed and use only windows that end within the signal year.
+
+Spread
+Share difference (pp)
+MSE change (%)
+Hedge variance change (%)
+
+High minus low beta
+$+5.23$
+$+73.84$ [63.52, 84.48]
+0.000 [0.000, 0.000]
+
+Manufacturing minus utilities
+$-5.03$
+$+2.58$ [ $-8.25$ , 13.63]
+$+0.114$ [ $-0.001$ , 0.234]
+
+Financials minus nonfinancials
+$-1.89$
+$+21.12$ [14.35, 28.08]
+$+0.038$ [ $-0.395$ , 0.435]
+
+Small minus large
+$+0.52$
+$+21.93$ [15.49, 29.56]
+$-0.004$ [ $-0.059$ , 0.055]
+
+Winners minus losers
+$+1.16$
+$-6.00$ [ $-9.86$ , $-2.08$ ]
+$-0.380$ [ $-0.917$ , 0.007]
+
+Table 5: Risk forecasts and market hedges for the five spreads over twenty trading days (2000–2025), using the same statistics as Table  2 . The share comparisons and the beta hedge use 1,167 windows, while the other hedges use 1,213. Brackets indicate pointwise 95% paired block-bootstrap confidence intervals.
+
+56 , 57
+
+Experimental support, please
+view the build logs
+for errors. Generated by
+
+L
+A
+T
+E
+
+xml
+
+.
+
+Instructions for reporting errors
+
+We are continuing to improve HTML versions of papers, and your feedback helps enhance accessibility and mobile
+support. To report errors in the HTML that will help us improve conversion and rendering, choose any of the
+methods listed below:
+
+Click the "Report Issue" (
+
+) button, located in the page header.
+
+Tip: You can select the relevant text first, to include it in your report.
+
+Our team has already identified the following issues . We appreciate your time reviewing and reporting rendering errors we
+may not have found yet. Your efforts will help us improve the HTML versions for all readers, because disability
+should not be a barrier to accessing research. Thank you for your continued support in championing open access for
+all.
+
+Have a free development cycle? Help support accessibility at arXiv! Our collaborators at LaTeXML maintain a list of packages that need conversion , and welcome developer contributions .
+
+We gratefully acknowledge support from our major funders ,
+member institutions , ,
+and all contributors.
+
+About ·
+Help ·
+Contact ·
+Subscribe ·
+Copyright ·
+Privacy ·
+Accessibility ·
+Operational Status (opens in new tab)
+
