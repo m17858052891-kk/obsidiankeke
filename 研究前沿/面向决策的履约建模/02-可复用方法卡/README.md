@@ -221,6 +221,54 @@ created: "2026-11-04"
 - [[研究前沿/面向决策的履约建模/02-可复用方法卡/TriageConfidenceAudit-机制与接入|TriageConfidenceAudit｜机制、依赖与证据]]
 
 - [[研究前沿/面向决策的履约建模/02-可复用方法卡/LongTermRiskAllocation-机制与接入|LongTermRiskAllocation｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/SurvivalLabelShiftCensor-机制与接入|SurvivalLabelShiftCensor｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/DADF-机制与接入|DADF｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/BinarizingSurvivalCost-机制与接入|BinarizingSurvivalCost｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/KReF-机制与接入|KReF｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/EffectiveHazardDimension-机制与接入|EffectiveHazardDimension｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/MeTAPlan-机制与接入|MeTAPlan｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CEM-机制与接入|CEM｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/EpICL-机制与接入|EpICL｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/MinSu-WAM-机制与接入|MinSu-WAM｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/UnicornNet-机制与接入|UnicornNet｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/ClassCoverageFromProportions-机制与接入|ClassCoverageFromProportions｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/DiBSMTL-机制与接入|DiBSMTL｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/FedRACEP-机制与接入|FedRACEP｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/GroupMoE-机制与接入|GroupMoE｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/FinJev-机制与接入|FinJev｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/ExAbsJEPA-机制与接入|ExAbsJEPA｜机制、依赖与证据]]
+
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LaCQF-机制与接入|LaCQF｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/BayesianFusionSurvival-机制与接入|BayesianFusionSurvival｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/TemporalSurvivalDecomposition-机制与接入|TemporalSurvivalDecomposition｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/HiSAR-机制与接入|HiSAR｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CoST-机制与接入|CoST｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/LiveCast-机制与接入|LiveCast｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CensoredQTE-机制与接入|CensoredQTE｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/MissingCensorTimes-机制与接入|MissingCensorTimes｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CommonPartitionSurvivalTree-机制与接入|CommonPartitionSurvivalTree｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/MoERoutingTrajectoryInterventions-机制与接入|MoERoutingTrajectoryInterventions｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/CPI-机制与接入|CPI｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/SURE-CP-机制与接入|SURE-CP｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/OPERA-机制与接入|OPERA｜机制、依赖与证据]]
+- [[研究前沿/面向决策的履约建模/02-可复用方法卡/KDBoost-机制与接入|KDBoost｜机制、依赖与证据]]
+
 <!-- 自动索引结束 -->
 
 ## 其他方向与已有精读

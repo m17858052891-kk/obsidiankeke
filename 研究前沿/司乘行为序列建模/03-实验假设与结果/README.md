@@ -59,6 +59,57 @@
 - [[研究前沿/司乘行为序列建模/03-实验假设与结果/Vernier-首个验证|Vernier｜未运行的首验]]
 
 - [[研究前沿/司乘行为序列建模/03-实验假设与结果/ModalDelayCovariance-先压缩再构造时滞交互-首个验证|ModalDelayCovariance-先压缩再构造时滞交互｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/GAMER-首个验证|GAMER｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/IIRG-首个验证|IIRG｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/TemporalColdItemReachability-首个验证|TemporalColdItemReachability｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/SPAR-首个验证|SPAR｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/EvoRecReasoning-首个验证|EvoRecReasoning｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/BGAFlow-首个验证|BGAFlow｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/WASP-首个验证|WASP｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/IntReg-首个验证|IntReg｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/HCTM-首个验证|HCTM｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/RESELL-首个验证|RESELL｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/RECAP-首个验证|RECAP｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/TrieRec-首个验证|TrieRec｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/PositionFairAttention-首个验证|PositionFairAttention｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/PanelFlowMatching-首个验证|PanelFlowMatching｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/KuaiLiveM3-首个验证|KuaiLiveM3｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/MTSCFM-首个验证|MTSCFM｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/ImplicitPreferenceAudit-首个验证|ImplicitPreferenceAudit｜未运行的首验]]
+
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/PokeWorld-首个验证|PokeWorld｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/StaDy-首个验证|StaDy｜未运行的首验]]
+
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/DPC-首个验证|DPC｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/TDPM-首个验证|TDPM｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/CogRec-首个验证|CogRec｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/SolarDeltaAttention-首个验证|SolarDeltaAttention｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/RISEAttention-首个验证|RISEAttention｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/LPRDiff-首个验证|LPRDiff｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/PreferenceDriftBenchmark-首个验证|PreferenceDriftBenchmark｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/LinearAttentionCapacity-首个验证|LinearAttentionCapacity｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/HAT-GPT-S-首个验证|HAT-GPT-S｜未运行的首验]]
+- [[研究前沿/司乘行为序列建模/03-实验假设与结果/AptMem-首个验证|AptMem｜未运行的首验]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

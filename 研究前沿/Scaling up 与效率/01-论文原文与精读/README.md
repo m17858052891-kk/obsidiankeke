@@ -134,6 +134,62 @@
 - [[研究前沿/Scaling up 与效率/01-论文原文与精读/FPGA-SCoPE-固定权重与任务掩码切换/精读|多任务小步更新能否只分发掩码，而不频繁复制整个模型权重]]
 
 - [[研究前沿/Scaling up 与效率/01-论文原文与精读/QuantizedScaling-联合资源与误差反馈的成本边界/精读|扩深、扩大模块库和降低精度的收益，能否用一条独立幂律相加预测]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/AttentionLogitExplosion/精读|序列变长后训练发散，是否与attention表示局部依赖困难有关？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/BornAttention/精读|长序列能否用固定状态推理，准确率与状态大小代价是什么？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/ColPiPNN/精读|多向量候选检索怎样降低建图与搜索成本，是否只是实现优化或精度损失换速度？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/AttentionStatisticalLimits/精读|增加attention头何时主要增加估计误差？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/VP-OBS/精读|删减历史或候选token后，如何减少覆盖丢失与归一化偏移？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/FlashRetrieve/精读|稀疏候选检索怎样提速同时保持相同评分的精确top-k？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/GraphDDR/精读|大规模图的内存约束下如何保留局部专长和跨区信息？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/BitAwareRetrievalScaling/精读|召回embedding该扩维还是提高存储精度？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/FirePFN/精读|大规模表格ICL能否拆开上下文编码和每条查询预测，获得更好的质量成本曲线？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/RAPID/精读|蒸馏瓶颈是否来自教师过大、输入不一致或早期计算浪费？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/LeVJEPAScaling/精读|数据有限且会重复多轮时，扩参数还是增加训练遍数？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/VaSE/精读|低注意力历史被驱逐，为什么仍会使长推理崩溃？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/KVGeometryBoundary/精读|表示更均匀是否意味着更容易压缩？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/CommitKV/精读|当前注意力低的历史信息，是已无用还是下一步还会用？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/SiblingAttention/精读|同GPU并发为什么仍可能互相抢计算资源？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/LoDAttention/精读|压缩长历史时，能否避免直接丢弃token造成归一化失真？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/BitExactMaskAssignment/精读|性能重构怎样证明没有悄悄改变数值和训练轨迹？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/MSA2/精读|稀疏注意力的理论省算，怎样转化为长序列端到端省时？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/AOCL/精读|在线学习占用同一设备时，吞吐收益是否牺牲推理尾延迟？]]
+
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/DWC/精读|蒸馏每token更省算，为什么总训练反而更慢？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/SparseFeatureScaling/精读|scaling瓶颈是容量不足还是稀有事件从未出现？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/MaskedInputSoftQ/精读|数据有限时扩大模型或重复训练，怎样区分容量瓶颈、记忆与新数据价值？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/CalibratedVariancePropagation/精读|不确定性推理能否避免几十次完整前向？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/MultimodalMixtureScaling/精读|混入更多数据源时，收益来自新信息还是稀释/竞争，如何分配参数与数据预算？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/FLOPLatencyReversal/精读|减少 FLOPs 是否真的降低部署延迟？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/Tessera/精读|长序列降算力怎样同时约束丢失的信息量与实际时延？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/GALA/精读|多层KV的共同部分能否只保存一次？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/InjectedKnowledgeScaling/精读|增加总样本量时，固定频次的稀有模式能否仍被模型学会？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/CalKVRepairAudit/精读|压缩补偿的增益来自历史内容还是通用适配？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/QuadraticFeatureLearningScaling/精读|增加特征学习能力后，模型量与数据量还能互换吗？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/ScalingQuadrupedWorldModels/精读|数据和参数扩展曲线能否预判真实环境收益？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/TileKV/精读|缓存命中为什么仍会拖慢同批请求，压缩字节为什么可能更慢？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/RecScale/精读|序列模型扩大计算深度时，是否必须同比扩大独立参数量？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/PoissonAttentionInitialization/精读|稀疏MoE的浅层专家为什么路由均衡却不再有效学习？]]
+- [[研究前沿/Scaling up 与效率/01-论文原文与精读/MemoryLengthAwareStatePruning/精读|压缩长序列状态时，短窗口的重要性评分是否误删长期记忆？]]
+
 <!-- 自动索引结束 -->
 
 ## 复用库内精读

@@ -97,6 +97,128 @@
 - [[研究前沿/训练目标与数据反馈/02-可复用方法卡/OSPO-群体优势与单步派单训练-机制与接入|OSPO-群体优势与单步派单训练｜机制、依赖与证据]]
 
 - [[研究前沿/训练目标与数据反馈/02-可复用方法卡/LLM-DD-语义与正交标签混合的数据蒸馏-机制与接入|LLM-DD-语义与正交标签混合的数据蒸馏｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/RefineThenCalibrate-机制与接入|RefineThenCalibrate｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/Bootleg-机制与接入|Bootleg｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TabRSI-机制与接入|TabRSI｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/SemiPrune-机制与接入|SemiPrune｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CIndexIllusion-机制与接入|CIndexIllusion｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TieHandlingAudit-机制与接入|TieHandlingAudit｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/RetrievalGroundedCredit-机制与接入|RetrievalGroundedCredit｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/AdaOPD-机制与接入|AdaOPD｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/FeedbackBudgetTTA-机制与接入|FeedbackBudgetTTA｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ReferenceCalibratedUnlearning-机制与接入|ReferenceCalibratedUnlearning｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MIB-Fair-机制与接入|MIB-Fair｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/DUL-机制与接入|DUL｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MedScope-机制与接入|MedScope｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MarketingSynth-机制与接入|MarketingSynth｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/HAFAR-机制与接入|HAFAR｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/SuGA-机制与接入|SuGA｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CanonicalTargeting-机制与接入|CanonicalTargeting｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/DSKD-机制与接入|DSKD｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MultiTeacherPretraining-机制与接入|MultiTeacherPretraining｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TreeKD-机制与接入|TreeKD｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/RubricEmbeddings-机制与接入|RubricEmbeddings｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/PretrainingAcceptanceGate-机制与接入|PretrainingAcceptanceGate｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TRACE-机制与接入|TRACE｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CrispyDrug-机制与接入|CrispyDrug｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/IRISOPD-机制与接入|IRISOPD｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/PUTreatment-机制与接入|PUTreatment｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ActionContrastDPO-机制与接入|ActionContrastDPO｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/NetworkLocalizedDR-机制与接入|NetworkLocalizedDR｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/AssessThenAnswer-机制与接入|AssessThenAnswer｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MATE-机制与接入|MATE｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/RIDE-机制与接入|RIDE｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/PairFlow-机制与接入|PairFlow｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/VISTA-机制与接入|VISTA｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/IdentitySwapAudit-机制与接入|IdentitySwapAudit｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CFPIdentification-机制与接入|CFPIdentification｜机制、依赖与证据]]
+
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ReActOPSD-机制与接入|ReActOPSD｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ModalityWeightAudit-机制与接入|ModalityWeightAudit｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/LayerwiseReplayGeneralization-机制与接入|LayerwiseReplayGeneralization｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/FocalSwap-机制与接入|FocalSwap｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MajorityPseudoLabelAudit-机制与接入|MajorityPseudoLabelAudit｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/FLIC-机制与接入|FLIC｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TRSD-机制与接入|TRSD｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CausalDeduplicatedOPD-机制与接入|CausalDeduplicatedOPD｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ReciprocalLabelDiffusion-机制与接入|ReciprocalLabelDiffusion｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/FixedQueryIndexAudit-机制与接入|FixedQueryIndexAudit｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/PATTokenizer-机制与接入|PATTokenizer｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/PLOOSurvivalAdjustment-机制与接入|PLOOSurvivalAdjustment｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ECOS-机制与接入|ECOS｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/FedMADS-机制与接入|FedMADS｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CrossDomainAttribution-机制与接入|CrossDomainAttribution｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/OnPolicyInfluence-机制与接入|OnPolicyInfluence｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/BSTEPP-机制与接入|BSTEPP｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MahalanobisMarginAudit-机制与接入|MahalanobisMarginAudit｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/StructuralBiasGauge-机制与接入|StructuralBiasGauge｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TemporalPseudoLabelAudit-机制与接入|TemporalPseudoLabelAudit｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MOSAIC-机制与接入|MOSAIC｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/GlobalAnchoredLearning-机制与接入|GlobalAnchoredLearning｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/APTE-机制与接入|APTE｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ActivationNormalizationPlasticity-机制与接入|ActivationNormalizationPlasticity｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TAIL-机制与接入|TAIL｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TeacherReachability-机制与接入|TeacherReachability｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CATE-MNAR-机制与接入|CATE-MNAR｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/DC-PML-机制与接入|DC-PML｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/PPAT-机制与接入|PPAT｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ConstraintAwareSyntheticTabular-机制与接入|ConstraintAwareSyntheticTabular｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/FW-Swap-机制与接入|FW-Swap｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/MINT-机制与接入|MINT｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/SelfConsistentLookaheadMarginals-机制与接入|SelfConsistentLookaheadMarginals｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ScarceLabelsEqualCompute-机制与接入|ScarceLabelsEqualCompute｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/REAL-机制与接入|REAL｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/TwoTowerPopularityGeometry-机制与接入|TwoTowerPopularityGeometry｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/EndogenousContexts-机制与接入|EndogenousContexts｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/RobustTabularPrior-机制与接入|RobustTabularPrior｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/DRQuantileUnmeasuredConfounding-机制与接入|DRQuantileUnmeasuredConfounding｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/FalOTS-机制与接入|FalOTS｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CausalGroupDecomposition-机制与接入|CausalGroupDecomposition｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/Cox-OPD-机制与接入|Cox-OPD｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/EarlyGainsCheckpointRisk-机制与接入|EarlyGainsCheckpointRisk｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/ReHedge-机制与接入|ReHedge｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/CounterfactualResponseIdentifiability-机制与接入|CounterfactualResponseIdentifiability｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/SampleFrequencies-机制与接入|SampleFrequencies｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/AvailabilityBias-机制与接入|AvailabilityBias｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/OPDRecoveryTransferForgetting-机制与接入|OPDRecoveryTransferForgetting｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/LabelNoiseMatrixSensing-机制与接入|LabelNoiseMatrixSensing｜机制、依赖与证据]]
+- [[研究前沿/训练目标与数据反馈/02-可复用方法卡/EarlyOfflineConversionEvaluation-机制与接入|EarlyOfflineConversionEvaluation｜机制、依赖与证据]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

@@ -163,6 +163,165 @@
 - [[研究前沿/模型自进化/03-实验假设与结果/PONIX-批内一致性驱动的专家扩容-首个验证|PONIX-批内一致性驱动的专家扩容｜未运行的首验]]
 
 - [[研究前沿/模型自进化/03-实验假设与结果/CREST-路由误差与专家容量的受控拆分-首个验证|CREST-路由误差与专家容量的受控拆分｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/MAEM-首个验证|MAEM｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ISA-Distill-首个验证|ISA-Distill｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/FrontierSD-首个验证|FrontierSD｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ADAPT-Misevolution-首个验证|ADAPT-Misevolution｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/CritiqueWheel-首个验证|CritiqueWheel｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/CogArch-首个验证|CogArch｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ActiveSamplingChangePoint-首个验证|ActiveSamplingChangePoint｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ECR-LoRA-首个验证|ECR-LoRA｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/GoodHypothesisSelection-首个验证|GoodHypothesisSelection｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/RouteThenRefine-首个验证|RouteThenRefine｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/EmbodiEvo-首个验证|EmbodiEvo｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/TraffiCL-首个验证|TraffiCL｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/Photon-首个验证|Photon｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ARFAResidualRouting-首个验证|ARFAResidualRouting｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/SelfModificationMatchedBudgets-首个验证|SelfModificationMatchedBudgets｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/EWC-IA3-首个验证|EWC-IA3｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/VerifiedKernelMemoryScaling-首个验证|VerifiedKernelMemoryScaling｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/TRACEECG-首个验证|TRACEECG｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/SLED-LoRA-首个验证|SLED-LoRA｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/OccRoute-首个验证|OccRoute｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/FrozenRouterViews-首个验证|FrozenRouterViews｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/MOSAIC-首个验证|MOSAIC｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/CaliPath-首个验证|CaliPath｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/RSInfer-首个验证|RSInfer｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/StageGateRSI-首个验证|StageGateRSI｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/WaitingForGodel-首个验证|WaitingForGodel｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/Proteus-首个验证|Proteus｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/DistractionIF-首个验证|DistractionIF｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ProceduralMemoryDistillation-首个验证|ProceduralMemoryDistillation｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ConflictGuide-首个验证|ConflictGuide｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ECGRSI-首个验证|ECGRSI｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/WebVibe-首个验证|WebVibe｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/PVBoost-首个验证|PVBoost｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/PreVision-首个验证|PreVision｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/SpikeRSI-首个验证|SpikeRSI｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/SWEBP-首个验证|SWEBP｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/SWO-首个验证|SWO｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/UPO-首个验证|UPO｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/BRaiNEditing-首个验证|BRaiNEditing｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/EvolvingBeliefMemory-首个验证|EvolvingBeliefMemory｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/QuLoRA-首个验证|QuLoRA｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/CoEvoRSI-首个验证|CoEvoRSI｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/TPSDA-首个验证|TPSDA｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/CARPO-首个验证|CARPO｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/LIMBO-首个验证|LIMBO｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/PAIRS-首个验证|PAIRS｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/EvidenceFlip-首个验证|EvidenceFlip｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/HarnessAD-首个验证|HarnessAD｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/LRM-首个验证|LRM｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/Repo2Reproduce-首个验证|Repo2Reproduce｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/SCodeExperience-首个验证|SCodeExperience｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/CausalNarrative-首个验证|CausalNarrative｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/COREMAS-首个验证|COREMAS｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/CORA-首个验证|CORA｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/LatentFailureDiagnosis-首个验证|LatentFailureDiagnosis｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/RouteDumb-首个验证|RouteDumb｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/MinRSIStability-首个验证|MinRSIStability｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/ContextBoundArtifacts-首个验证|ContextBoundArtifacts｜未运行的首验]]
+
+- [[研究前沿/模型自进化/03-实验假设与结果/AOPSI-首个验证|AOPSI｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/CoherenceProjection-首个验证|CoherenceProjection｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/AnytimeEvolutionStopping-首个验证|AnytimeEvolutionStopping｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/ComponentRepairAudit-首个验证|ComponentRepairAudit｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/SimulatorRankPreservation-首个验证|SimulatorRankPreservation｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/KrumOrchestration-首个验证|KrumOrchestration｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/NOVA-首个验证|NOVA｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/HumanGovernedRSIHarness-首个验证|HumanGovernedRSIHarness｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/ReAgent-首个验证|ReAgent｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/AutoResearchArena-首个验证|AutoResearchArena｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/AnydevAuto-首个验证|AnydevAuto｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/RSI4SBench-首个验证|RSI4SBench｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/IterativePromptDistillation-首个验证|IterativePromptDistillation｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/JudgeFolio-首个验证|JudgeFolio｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/DRAFT-首个验证|DRAFT｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/Armil-首个验证|Armil｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/ADAGE-蓝图与经验记忆的独立对照|ADAGE｜蓝图和记忆的独立对照，未运行]]
+- [[研究前沿/模型自进化/03-实验假设与结果/RSIR-首个验证|RSIR｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/EvolutionaryContextSearch-首个验证|EvolutionaryContextSearch｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/TAILS-首个验证|TAILS｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/IMABO-首个验证|IMABO｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/AutoLR-首个验证|AutoLR｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/SelfImprovementDetectionGap-首个验证|SelfImprovementDetectionGap｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/GatedRobotRSI-首个验证|GatedRobotRSI｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/EGBO-首个验证|EGBO｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/ReferenceOpenSetLabelShift-首个验证|ReferenceOpenSetLabelShift｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/AutoModelX-首个验证|AutoModelX｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/SearchPathology-首个验证|SearchPathology｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/PopEvo-首个验证|PopEvo｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/CF-AHD-首个验证|CF-AHD｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/LabEvolve-首个验证|LabEvolve｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/ForthAndBack-首个验证|ForthAndBack｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/VR-WhitenLoRA-首个验证|VR-WhitenLoRA｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/ROSA-首个验证|ROSA｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/RSI-Exam-1.0-首个验证|RSI-Exam-1.0｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/TopoLearner-首个验证|TopoLearner｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/RetrospectiveVerifierDistillation-首个验证|RetrospectiveVerifierDistillation｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/GuardedEvaluationPolicyRewriting-首个验证|GuardedEvaluationPolicyRewriting｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/EvoUSR-首个验证|EvoUSR｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/FROST-首个验证|FROST｜未运行的首验]]
+- [[研究前沿/模型自进化/03-实验假设与结果/AdaBFM-首个验证|AdaBFM｜未运行的首验]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

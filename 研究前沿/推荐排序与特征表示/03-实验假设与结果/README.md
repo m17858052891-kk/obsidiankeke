@@ -57,6 +57,59 @@
 - [[研究前沿/推荐排序与特征表示/03-实验假设与结果/DecisionModelsRerank-首个验证|DecisionModelsRerank｜未运行的首验]]
 
 - [[研究前沿/推荐排序与特征表示/03-实验假设与结果/MultiConstraintVideoRerank-首个验证|MultiConstraintVideoRerank｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/TRM-SemanticTokens-首个验证|TRM-SemanticTokens｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/MultiDecoderOneRec-首个验证|MultiDecoderOneRec｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/RGCC-首个验证|RGCC｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/JobPerson-首个验证|JobPerson｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/CLoSS-首个验证|CLoSS｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/BusinessControllableARRerank-首个验证|BusinessControllableARRerank｜未运行的首验]] **（来源已撤回，仅历史）**
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/RoBlock-首个验证|RoBlock｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/MLCC-首个验证|MLCC｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/LIA-首个验证|LIA｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/LoGReranker-首个验证|LoGReranker｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/TRACESR-首个验证|TRACESR｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/BoundedPersonalization-首个验证|BoundedPersonalization｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/GroundedBridgeReranking-首个验证|GroundedBridgeReranking｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/FamiliarityAdjustment-首个验证|FamiliarityAdjustment｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/VLIR-首个验证|VLIR｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/BAD-首个验证|BAD｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/LeadRec-首个验证|LeadRec｜未运行的首验]]
+
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/SAEFeatureIntervention-首个验证|SAEFeatureIntervention｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/InflatedRankingStability-首个验证|InflatedRankingStability｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/RGCDRep-首个验证|RGCDRep｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/KnowsTFM-首个验证|KnowsTFM｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/BreakingTheTie-首个验证|BreakingTheTie｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/BPBC-首个验证|BPBC｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/TabFMEmbeddingAudit-首个验证|TabFMEmbeddingAudit｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/ADEPT-首个验证|ADEPT｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/SCENE-首个验证|SCENE｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/TabularLanguagePredictor-首个验证|TabularLanguagePredictor｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/AgentCR-首个验证|AgentCR｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/TablesAsGraphs-首个验证|TablesAsGraphs｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/OntologyGTJEPA-首个验证|OntologyGTJEPA｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/Diffusion-GR2-首个验证|Diffusion-GR2｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/EQUIP-首个验证|EQUIP｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/GRAM-RR-首个验证|GRAM-RR｜未运行的首验]]
+- [[研究前沿/推荐排序与特征表示/03-实验假设与结果/MissingAwareMatrixMultiplication-首个验证|MissingAwareMatrixMultiplication｜未运行的首验]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

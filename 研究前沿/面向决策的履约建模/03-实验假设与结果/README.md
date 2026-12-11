@@ -187,6 +187,54 @@ created: "2026-11-04"
 - [[研究前沿/面向决策的履约建模/03-实验假设与结果/TriageConfidenceAudit-首个验证|TriageConfidenceAudit｜未运行的首验]]
 
 - [[研究前沿/面向决策的履约建模/03-实验假设与结果/LongTermRiskAllocation-首个验证|LongTermRiskAllocation｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/SurvivalLabelShiftCensor-首个验证|SurvivalLabelShiftCensor｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/DADF-首个验证|DADF｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/BinarizingSurvivalCost-首个验证|BinarizingSurvivalCost｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/KReF-首个验证|KReF｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/EffectiveHazardDimension-首个验证|EffectiveHazardDimension｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/MeTAPlan-首个验证|MeTAPlan｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CEM-首个验证|CEM｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/EpICL-首个验证|EpICL｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/MinSu-WAM-首个验证|MinSu-WAM｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/UnicornNet-首个验证|UnicornNet｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/ClassCoverageFromProportions-首个验证|ClassCoverageFromProportions｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/DiBSMTL-首个验证|DiBSMTL｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/FedRACEP-首个验证|FedRACEP｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/GroupMoE-首个验证|GroupMoE｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/FinJev-首个验证|FinJev｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/ExAbsJEPA-首个验证|ExAbsJEPA｜未运行的首验]]
+
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LaCQF-首个验证|LaCQF｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/BayesianFusionSurvival-首个验证|BayesianFusionSurvival｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/TemporalSurvivalDecomposition-首个验证|TemporalSurvivalDecomposition｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/HiSAR-首个验证|HiSAR｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CoST-首个验证|CoST｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/LiveCast-首个验证|LiveCast｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CensoredQTE-首个验证|CensoredQTE｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/MissingCensorTimes-首个验证|MissingCensorTimes｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CommonPartitionSurvivalTree-首个验证|CommonPartitionSurvivalTree｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/MoERoutingTrajectoryInterventions-首个验证|MoERoutingTrajectoryInterventions｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/CPI-首个验证|CPI｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/SURE-CP-首个验证|SURE-CP｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/OPERA-首个验证|OPERA｜未运行的首验]]
+- [[研究前沿/面向决策的履约建模/03-实验假设与结果/KDBoost-首个验证|KDBoost｜未运行的首验]]
+
 <!-- 自动索引结束 -->
 
 [[研究前沿/_运行记录/README|历史批次与核验记录]]

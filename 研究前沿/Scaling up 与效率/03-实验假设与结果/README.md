@@ -104,6 +104,63 @@
 - [[研究前沿/Scaling up 与效率/03-实验假设与结果/FPGA-SCoPE-固定权重与任务掩码切换-首个验证|FPGA-SCoPE-固定权重与任务掩码切换｜未运行的首验]]
 
 - [[研究前沿/Scaling up 与效率/03-实验假设与结果/QuantizedScaling-联合资源与误差反馈的成本边界-首个验证|QuantizedScaling-联合资源与误差反馈的成本边界｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/AttentionLogitExplosion-首个验证|AttentionLogitExplosion｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/BornAttention-首个验证|BornAttention｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/ColPiPNN-首个验证|ColPiPNN｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/AttentionStatisticalLimits-首个验证|AttentionStatisticalLimits｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/VP-OBS-首个验证|VP-OBS｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/FlashRetrieve-首个验证|FlashRetrieve｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/GraphDDR-首个验证|GraphDDR｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/BitAwareRetrievalScaling-首个验证|BitAwareRetrievalScaling｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/FirePFN-首个验证|FirePFN｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/RAPID-首个验证|RAPID｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/LeVJEPAScaling-首个验证|LeVJEPAScaling｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/VaSE-首个验证|VaSE｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/KVGeometryBoundary-首个验证|KVGeometryBoundary｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/CommitKV-首个验证|CommitKV｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/SiblingAttention-首个验证|SiblingAttention｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/LoDAttention-首个验证|LoDAttention｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/BitExactMaskAssignment-首个验证|BitExactMaskAssignment｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/MSA2-首个验证|MSA2｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/AOCL-首个验证|AOCL｜未运行的首验]]
+
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/DWC-首个验证|DWC｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/SparseFeatureScaling-首个验证|SparseFeatureScaling｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/MaskedInputSoftQ-首个验证|MaskedInputSoftQ｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/CalibratedVariancePropagation-首个验证|CalibratedVariancePropagation｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/MultimodalMixtureScaling-首个验证|MultimodalMixtureScaling｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/FLOPLatencyReversal-首个验证|FLOPLatencyReversal｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/Tessera-首个验证|Tessera｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/GALA-首个验证|GALA｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/InjectedKnowledgeScaling-首个验证|InjectedKnowledgeScaling｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/CalKVRepairAudit-首个验证|CalKVRepairAudit｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/OGR-候选排序与奖励分离验证|OGR｜候选、排序、奖励的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/QuadraticFeatureLearningScaling-首个验证|QuadraticFeatureLearningScaling｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/ScalingQuadrupedWorldModels-首个验证|ScalingQuadrupedWorldModels｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/TileKV-首个验证|TileKV｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/RecScale-首个验证|RecScale｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/PoissonAttentionInitialization-首个验证|PoissonAttentionInitialization｜未运行的首验]]
+- [[研究前沿/Scaling up 与效率/03-实验假设与结果/MemoryLengthAwareStatePruning-首个验证|MemoryLengthAwareStatePruning｜未运行的首验]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

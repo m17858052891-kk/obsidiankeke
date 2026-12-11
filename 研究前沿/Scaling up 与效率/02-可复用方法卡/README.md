@@ -104,6 +104,63 @@
 - [[研究前沿/Scaling up 与效率/02-可复用方法卡/FPGA-SCoPE-固定权重与任务掩码切换-机制与接入|FPGA-SCoPE-固定权重与任务掩码切换｜机制、依赖与证据]]
 
 - [[研究前沿/Scaling up 与效率/02-可复用方法卡/QuantizedScaling-联合资源与误差反馈的成本边界-机制与接入|QuantizedScaling-联合资源与误差反馈的成本边界｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/AttentionLogitExplosion-机制与接入|AttentionLogitExplosion｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/BornAttention-机制与接入|BornAttention｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/ColPiPNN-机制与接入|ColPiPNN｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/AttentionStatisticalLimits-机制与接入|AttentionStatisticalLimits｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/VP-OBS-机制与接入|VP-OBS｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/FlashRetrieve-机制与接入|FlashRetrieve｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/GraphDDR-机制与接入|GraphDDR｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/BitAwareRetrievalScaling-机制与接入|BitAwareRetrievalScaling｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/FirePFN-机制与接入|FirePFN｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/RAPID-机制与接入|RAPID｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/LeVJEPAScaling-机制与接入|LeVJEPAScaling｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/VaSE-机制与接入|VaSE｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/KVGeometryBoundary-机制与接入|KVGeometryBoundary｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/CommitKV-机制与接入|CommitKV｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/SiblingAttention-机制与接入|SiblingAttention｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/LoDAttention-机制与接入|LoDAttention｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/BitExactMaskAssignment-机制与接入|BitExactMaskAssignment｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/MSA2-机制与接入|MSA2｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/AOCL-机制与接入|AOCL｜机制、依赖与证据]]
+
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/DWC-机制与接入|DWC｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/SparseFeatureScaling-机制与接入|SparseFeatureScaling｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/MaskedInputSoftQ-机制与接入|MaskedInputSoftQ｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/CalibratedVariancePropagation-机制与接入|CalibratedVariancePropagation｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/MultimodalMixtureScaling-机制与接入|MultimodalMixtureScaling｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/FLOPLatencyReversal-机制与接入|FLOPLatencyReversal｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/Tessera-机制与接入|Tessera｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/GALA-机制与接入|GALA｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/InjectedKnowledgeScaling-机制与接入|InjectedKnowledgeScaling｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/CalKVRepairAudit-机制与接入|CalKVRepairAudit｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/OGR-自条件规划与预测奖励边界|OGR｜自条件规划与预测奖励]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/QuadraticFeatureLearningScaling-机制与接入|QuadraticFeatureLearningScaling｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/ScalingQuadrupedWorldModels-机制与接入|ScalingQuadrupedWorldModels｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/TileKV-机制与接入|TileKV｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/RecScale-机制与接入|RecScale｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/PoissonAttentionInitialization-机制与接入|PoissonAttentionInitialization｜机制、依赖与证据]]
+- [[研究前沿/Scaling up 与效率/02-可复用方法卡/MemoryLengthAwareStatePruning-机制与接入|MemoryLengthAwareStatePruning｜机制、依赖与证据]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

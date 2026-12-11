@@ -57,6 +57,59 @@
 - [[研究前沿/推荐排序与特征表示/02-可复用方法卡/DecisionModelsRerank-机制与接入|DecisionModelsRerank｜机制、依赖与证据]]
 
 - [[研究前沿/推荐排序与特征表示/02-可复用方法卡/MultiConstraintVideoRerank-机制与接入|MultiConstraintVideoRerank｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/TRM-SemanticTokens-机制与接入|TRM-SemanticTokens｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/MultiDecoderOneRec-机制与接入|MultiDecoderOneRec｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/RGCC-机制与接入|RGCC｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/JobPerson-机制与接入|JobPerson｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/CLoSS-机制与接入|CLoSS｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/BusinessControllableARRerank-机制与接入|BusinessControllableARRerank｜机制、依赖与证据]] **（来源已撤回，仅历史）**
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/RoBlock-机制与接入|RoBlock｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/MLCC-机制与接入|MLCC｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/LIA-机制与接入|LIA｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/LoGReranker-机制与接入|LoGReranker｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/TRACESR-机制与接入|TRACESR｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/BoundedPersonalization-机制与接入|BoundedPersonalization｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/GroundedBridgeReranking-机制与接入|GroundedBridgeReranking｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/FamiliarityAdjustment-机制与接入|FamiliarityAdjustment｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/VLIR-机制与接入|VLIR｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/BAD-机制与接入|BAD｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/LeadRec-机制与接入|LeadRec｜机制、依赖与证据]]
+
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/SAEFeatureIntervention-机制与接入|SAEFeatureIntervention｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/InflatedRankingStability-机制与接入|InflatedRankingStability｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/RGCDRep-机制与接入|RGCDRep｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/KnowsTFM-机制与接入|KnowsTFM｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/BreakingTheTie-机制与接入|BreakingTheTie｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/BPBC-机制与接入|BPBC｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/TabFMEmbeddingAudit-机制与接入|TabFMEmbeddingAudit｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/ADEPT-机制与接入|ADEPT｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/SCENE-机制与接入|SCENE｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/TabularLanguagePredictor-机制与接入|TabularLanguagePredictor｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/AgentCR-机制与接入|AgentCR｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/TablesAsGraphs-机制与接入|TablesAsGraphs｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/OntologyGTJEPA-机制与接入|OntologyGTJEPA｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/Diffusion-GR2-机制与接入|Diffusion-GR2｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/EQUIP-机制与接入|EQUIP｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/GRAM-RR-机制与接入|GRAM-RR｜机制、依赖与证据]]
+- [[研究前沿/推荐排序与特征表示/02-可复用方法卡/MissingAwareMatrixMultiplication-机制与接入|MissingAwareMatrixMultiplication｜机制、依赖与证据]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->

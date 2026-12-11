@@ -25,6 +25,11 @@ created: 2026-11-18
 - `"automated experimentation" machine learning reproducibility`
 - `"sequence modeling" multi-scenario prediction scaling laws`
 
+- `"algorithm discovery" LLM`
+- `"automated discovery" "blueprint"`
+- `"program evolution" "machine learning"`
+- `"experiment memory" "model optimization"`
+
 ## 论文准入与第一步验证
 
 主读依据是创新模块、机制和可信证据，保留医疗、推荐、广告、运筹和机器学习中的可迁移工作。记录能改以上哪个动作或模型、原文证据位置、第一步对照的样本与基线、只改的因素、主指标与失败判据。已有线上收益和现成业务数据仅用于适配说明。原文结果与本地未运行假设分别标注。

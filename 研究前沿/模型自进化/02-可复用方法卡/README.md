@@ -163,6 +163,166 @@
 - [[研究前沿/模型自进化/02-可复用方法卡/PONIX-批内一致性驱动的专家扩容-机制与接入|PONIX-批内一致性驱动的专家扩容｜机制、依赖与证据]]
 
 - [[研究前沿/模型自进化/02-可复用方法卡/CREST-路由误差与专家容量的受控拆分-机制与接入|CREST-路由误差与专家容量的受控拆分｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/MAEM-机制与接入|MAEM｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ISA-Distill-机制与接入|ISA-Distill｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/FrontierSD-机制与接入|FrontierSD｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ADAPT-Misevolution-机制与接入|ADAPT-Misevolution｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/CritiqueWheel-机制与接入|CritiqueWheel｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/CogArch-机制与接入|CogArch｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ActiveSamplingChangePoint-机制与接入|ActiveSamplingChangePoint｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ECR-LoRA-机制与接入|ECR-LoRA｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/GoodHypothesisSelection-机制与接入|GoodHypothesisSelection｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/RouteThenRefine-机制与接入|RouteThenRefine｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/EmbodiEvo-机制与接入|EmbodiEvo｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/TraffiCL-机制与接入|TraffiCL｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/Photon-机制与接入|Photon｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ARFAResidualRouting-机制与接入|ARFAResidualRouting｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/SelfModificationMatchedBudgets-机制与接入|SelfModificationMatchedBudgets｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/EWC-IA3-机制与接入|EWC-IA3｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/VerifiedKernelMemoryScaling-机制与接入|VerifiedKernelMemoryScaling｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/TRACEECG-机制与接入|TRACEECG｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/SLED-LoRA-机制与接入|SLED-LoRA｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/OccRoute-机制与接入|OccRoute｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/FrozenRouterViews-机制与接入|FrozenRouterViews｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/MOSAIC-机制与接入|MOSAIC｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/CaliPath-机制与接入|CaliPath｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/RSInfer-机制与接入|RSInfer｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/StageGateRSI-机制与接入|StageGateRSI｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/WaitingForGodel-机制与接入|WaitingForGodel｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/Proteus-机制与接入|Proteus｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/DistractionIF-机制与接入|DistractionIF｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ProceduralMemoryDistillation-机制与接入|ProceduralMemoryDistillation｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ConflictGuide-机制与接入|ConflictGuide｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ECGRSI-机制与接入|ECGRSI｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/WebVibe-机制与接入|WebVibe｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/PVBoost-机制与接入|PVBoost｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/PreVision-机制与接入|PreVision｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/SpikeRSI-机制与接入|SpikeRSI｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/SWEBP-机制与接入|SWEBP｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/SWO-机制与接入|SWO｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/UPO-机制与接入|UPO｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/BRaiNEditing-机制与接入|BRaiNEditing｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/EvolvingBeliefMemory-机制与接入|EvolvingBeliefMemory｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/QuLoRA-机制与接入|QuLoRA｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/CoEvoRSI-机制与接入|CoEvoRSI｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/TPSDA-机制与接入|TPSDA｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/CARPO-机制与接入|CARPO｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/LIMBO-机制与接入|LIMBO｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/PAIRS-机制与接入|PAIRS｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/EvidenceFlip-机制与接入|EvidenceFlip｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/HarnessAD-机制与接入|HarnessAD｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/LRM-机制与接入|LRM｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/Repo2Reproduce-机制与接入|Repo2Reproduce｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/SCodeExperience-机制与接入|SCodeExperience｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/CausalNarrative-机制与接入|CausalNarrative｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/COREMAS-机制与接入|COREMAS｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/CORA-机制与接入|CORA｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/LatentFailureDiagnosis-机制与接入|LatentFailureDiagnosis｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/RouteDumb-机制与接入|RouteDumb｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/MinRSIStability-机制与接入|MinRSIStability｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/ContextBoundArtifacts-机制与接入|ContextBoundArtifacts｜机制、依赖与证据]]
+
+- [[研究前沿/模型自进化/02-可复用方法卡/AOPSI-机制与接入|AOPSI｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/CoherenceProjection-机制与接入|CoherenceProjection｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/AnytimeEvolutionStopping-机制与接入|AnytimeEvolutionStopping｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/ComponentRepairAudit-机制与接入|ComponentRepairAudit｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/SimulatorRankPreservation-机制与接入|SimulatorRankPreservation｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/KrumOrchestration-机制与接入|KrumOrchestration｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/NOVA-机制与接入|NOVA｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/HumanGovernedRSIHarness-机制与接入|HumanGovernedRSIHarness｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/ReAgent-机制与接入|ReAgent｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/AutoResearchArena-机制与接入|AutoResearchArena｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/AnydevAuto-机制与接入|AnydevAuto｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/RSI4SBench-机制与接入|RSI4SBench｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/IterativePromptDistillation-机制与接入|IterativePromptDistillation｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/JudgeFolio-机制与接入|JudgeFolio｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/DRAFT-机制与接入|DRAFT｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/Armil-机制与接入|Armil｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/ADAGE-蓝图作为模型演化候选|ADAGE｜蓝图表示与接口约束]]
+- [[研究前沿/模型自进化/02-可复用方法卡/ADAGE-与实验谱系关联的经验Wiki|ADAGE｜实验谱系与知识复用]]
+- [[研究前沿/模型自进化/02-可复用方法卡/RSIR-机制与接入|RSIR｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/EvolutionaryContextSearch-机制与接入|EvolutionaryContextSearch｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/TAILS-机制与接入|TAILS｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/IMABO-机制与接入|IMABO｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/AutoLR-机制与接入|AutoLR｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/SelfImprovementDetectionGap-机制与接入|SelfImprovementDetectionGap｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/GatedRobotRSI-机制与接入|GatedRobotRSI｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/EGBO-机制与接入|EGBO｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/ReferenceOpenSetLabelShift-机制与接入|ReferenceOpenSetLabelShift｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/AutoModelX-机制与接入|AutoModelX｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/SearchPathology-机制与接入|SearchPathology｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/PopEvo-机制与接入|PopEvo｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/CF-AHD-机制与接入|CF-AHD｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/LabEvolve-机制与接入|LabEvolve｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/ForthAndBack-机制与接入|ForthAndBack｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/VR-WhitenLoRA-机制与接入|VR-WhitenLoRA｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/ROSA-机制与接入|ROSA｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/RSI-Exam-1.0-机制与接入|RSI-Exam-1.0｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/TopoLearner-机制与接入|TopoLearner｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/RetrospectiveVerifierDistillation-机制与接入|RetrospectiveVerifierDistillation｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/GuardedEvaluationPolicyRewriting-机制与接入|GuardedEvaluationPolicyRewriting｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/EvoUSR-机制与接入|EvoUSR｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/FROST-机制与接入|FROST｜机制、依赖与证据]]
+- [[研究前沿/模型自进化/02-可复用方法卡/AdaBFM-机制与接入|AdaBFM｜机制、依赖与证据]]
+
 <!-- 自动索引结束 -->
 
 <!-- 全库方法索引开始 -->
